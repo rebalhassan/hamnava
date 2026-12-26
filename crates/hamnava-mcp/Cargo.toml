@@ -1,0 +1,32 @@
+[package]
+name = "hamnava-mcp"
+version = "0.1.0"
+edition.workspace = true
+# rmcp needs a newer compiler than the workspace floor.
+rust-version = "1.88"
+publish.workspace = true
+license.workspace = true
+
+[features]
+test-server = []
+
+[dependencies]
+tokio = { workspace = true, default-features = false, features = ["process", "io-util", "net", "rt", "macros"] }
+serde = { workspace = true, default-features = false, features = ["derive"] }
+serde_json = { workspace = true, default-features = false, features = ["std"] }
+thiserror = { workspace = true, default-features = false }
+tracing = { workspace = true, default-features = false }
+
+rmcp = { workspace = true, default-features = false, features = ["client", "auth", "transport-streamable-http-client-reqwest", "reqwest"] }
+# Same version rmcp uses; the workspace's 0.12 has a different client type.
+reqwest = { version = "0.13", default-features = false }
+url.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[[bin]]
+name = "fake-mcp-server"
+path = "src/bin/fake-mcp-server.rs"
+required-features = ["test-server"]

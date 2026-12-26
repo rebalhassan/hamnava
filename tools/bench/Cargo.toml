@@ -1,0 +1,37 @@
+[package]
+name = "bench"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+futures-util = { version = "0.3.34", default-features = false, features = ["async-await"] }
+# s6_held_body: the one spike that runs on every platform.
+reqwest.workspace = true
+bytes.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+image.workspace = true
+# s7_speech_socket: times the app's own speech provider.
+hamnava-audio = { path = "../../crates/hamnava-audio", default-features = false, features = ["tts"] }
+hamnava-net = { path = "../../crates/hamnava-net", default-features = false }
+hamnava-secrets = { path = "../../crates/hamnava-secrets", default-features = false }
+
+# The spikes exercise Linux-only APIs (layer-shell, evdev, portals, PipeWire);
+# on other targets each binary compiles to an empty `main`.
+[target.'cfg(target_os = "linux")'.dependencies]
+tauri = { version = "2", features = [] }
+gtk-layer-shell = { version = "0.8", features = ["v0_6"] }
+gtk = "0.18"
+gdk = "0.18"
+evdev = "0.12"
+ashpd = { version = "0.12.3", features = ["tokio"] }
+pipewire = "0.10.1"

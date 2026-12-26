@@ -1,0 +1,11 @@
+# `cargo audit` does not read deny.toml. These repeat its zip exceptions; the
+# reason is there. Remove both once tauri-plugin-updater is 2.14 or newer.
+[advisories]
+ignore = [
+  "RUSTSEC-2026-0367",
+  "RUSTSEC-2026-0368",
+  "RUSTSEC-2026-0369",
+  "RUSTSEC-2026-0429",
+  "RUSTSEC-2026-0545",
+  "RUSTSEC-2026-0548",
+]

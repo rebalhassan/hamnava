@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "panel-hit-test-capability",
+  "description": "Cursor polling and click-through for the panel on Windows and macOS only.",
+  "windows": ["panel"],
+  "platforms": ["windows", "macOS"],
+  "permissions": [
+    "core:window:allow-cursor-position",
+    "core:window:allow-outer-position",
+    "core:window:allow-scale-factor",
+    "core:window:allow-set-ignore-cursor-events"
+  ]
+}

@@ -1,0 +1,4910 @@
+{
+  "hash": "56296a0c0b8c743de10d17249cc87fb845929de735cccad7ce4bc2277a4a0b59",
+  "cards": [
+    {
+      "id": "arrow3d",
+      "mode": "3d",
+      "kind": "part",
+      "domain": "general",
+      "call": "kit3d.arrow3d",
+      "summary": "A 3D arrow from one point to another with a cone head: a vector, velocity, force or field direction.",
+      "aliases": [
+        "vector",
+        "force arrow",
+        "3d arrow",
+        "direction arrow",
+        "velocity arrow",
+        "pointer"
+      ],
+      "answers": [
+        "show a force acting on a body",
+        "draw a velocity vector",
+        "point along a field direction"
+      ],
+      "anchors": [
+        {
+          "name": "tail",
+          "note": "the start point, from"
+        },
+        {
+          "name": "tip",
+          "note": "the arrowhead, to"
+        },
+        {
+          "name": "mid",
+          "note": "halfway along the arrow"
+        }
+      ],
+      "params": [
+        {
+          "name": "from",
+          "note": "[x, y, z] metres: the tail"
+        },
+        {
+          "name": "to",
+          "note": "[x, y, z] metres: the tip; must differ from from"
+        },
+        {
+          "name": "radius",
+          "note": "metres: the shaft's radius; the head is 2 radii wide",
+          "default": "0.01"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray, anchors",
+          "note": "placement: metres, degrees, a material preset name"
+        }
+      ],
+      "facts": "A closed solid at real size in metres. The head is 4 radii long, or half the arrow if the arrow is shorter.",
+      "example": "kit3d.arrow3d({id: 'force', from: [0, 0, 0], to: [0.3, 0.2, 0], radius: 0.01, material: {preset: 'paint', color: '#e74c3c'}})"
+    },
+    {
+      "id": "atom",
+      "call": "kit.atom",
+      "mode": "2d",
+      "kind": "part",
+      "domain": "chemistry",
+      "summary": "Bohr model of any element: nucleus with proton and neutron counts, electrons on their shells; ions too.",
+      "aliases": [
+        "bohr model",
+        "atomic structure",
+        "electron shells",
+        "electron configuration",
+        "electron arrangement",
+        "valence electrons",
+        "ion",
+        "protons neutrons electrons",
+        "element"
+      ],
+      "answers": [
+        "how are the electrons arranged in a sodium atom",
+        "what is inside an atom",
+        "why does chlorine gain an electron to become an ion",
+        "how many valence electrons does oxygen have"
+      ],
+      "anchors": [
+        {
+          "name": "nucleus",
+          "note": "the nucleus (protons and neutrons)"
+        },
+        {
+          "name": "protons",
+          "note": "the proton count in the nucleus"
+        },
+        {
+          "name": "neutrons",
+          "note": "the neutron count in the nucleus"
+        },
+        {
+          "name": "shell1",
+          "note": "the first (innermost) shell; shell2, shell3 ... up to shell7 for each shell drawn"
+        },
+        {
+          "name": "shell2",
+          "note": "the second shell"
+        },
+        {
+          "name": "shell3",
+          "note": "the third shell"
+        },
+        {
+          "name": "outer",
+          "note": "the outer (valence) shell"
+        },
+        {
+          "name": "valence",
+          "note": "one outer-shell (valence) electron"
+        }
+      ],
+      "params": [
+        {
+          "name": "element",
+          "note": "symbol 'Na', name 'sodium' or atomic number 11 (1-118); 'Na+' or 'O2-' gives the ion"
+        },
+        {
+          "name": "charge",
+          "note": "ion charge: + removes outer electrons, - adds them",
+          "range": [
+            -4,
+            4
+          ],
+          "default": "0"
+        },
+        {
+          "name": "valence",
+          "note": "true colours the outer-shell electrons copper",
+          "default": "false"
+        },
+        {
+          "name": "label",
+          "note": "false hides the symbol, name and shell counts under the atom",
+          "default": "true"
+        },
+        {
+          "name": "o",
+          "note": "place: {slot, at, span}"
+        }
+      ],
+      "facts": "Shell occupancy for all 118 elements from ground-state configurations (K 2,8,8,1; Fe 2,8,14,2; Cr 2,8,13,1; Cu 2,8,18,1). Neutrons = mass number of the most common isotope minus Z. Ions lose electrons from the outermost shell first.",
+      "example": "const na = kit.atom('Na', {valence: true}); kit.leader('1 valence electron', na + '.valence')"
+    },
+    {
+      "id": "axes3d",
+      "call": "kit.axes3d",
+      "mode": "2d",
+      "kind": "part",
+      "domain": "math",
+      "summary": "An x-y-z axis triad that says which way is which in an oblique 3D drawing.",
+      "aliases": [
+        "axes",
+        "coordinate system",
+        "xyz",
+        "3d axes",
+        "direction triad"
+      ],
+      "answers": [
+        "which way is x y and z",
+        "show the coordinate axes",
+        "what direction does the field point"
+      ],
+      "anchors": [
+        {
+          "name": "x",
+          "note": "tip of the x arrow"
+        },
+        {
+          "name": "y",
+          "note": "tip of the y arrow (into the page)"
+        },
+        {
+          "name": "z",
+          "note": "tip of the z arrow (up)"
+        }
+      ],
+      "params": [
+        {
+          "name": "o",
+          "note": "place: {slot, at, span}; a corner slot keeps it out of the way"
+        }
+      ],
+      "example": "const a = kit.axes3d({slot: 'top-left'}); kit.leader('up', a + '.z')"
+    },
+    {
+      "id": "ball-stick",
+      "mode": "3d",
+      "kind": "part",
+      "domain": "chemistry",
+      "call": "kit3d.ballStick",
+      "summary": "A molecule from atoms and bonds in CPK colours: ball-and-stick or space-filling.",
+      "aliases": [
+        "molecule",
+        "ball and stick",
+        "space filling",
+        "CPK model",
+        "atoms and bonds",
+        "water molecule"
+      ],
+      "answers": [
+        "show a water molecule",
+        "draw methane or CO2 as atoms and bonds",
+        "make a space-filling model"
+      ],
+      "anchors": [
+        {
+          "name": "atom0",
+          "note": "first atom (atom1, atom2 ... in list order, or its name)"
+        }
+      ],
+      "params": [
+        {
+          "name": "atoms",
+          "note": "[{el: 'C', at: [x, y, z], name?}] metres, el a symbol such as H C N O"
+        },
+        {
+          "name": "bonds",
+          "note": "[[i, j, order?]] atom indices, order 1-3; omitted: inferred from distance"
+        },
+        {
+          "name": "style",
+          "note": "'ballStick' (balls 0.3 * vdW radius) or 'spaceFill' (full vdW radius)",
+          "default": "ballStick"
+        },
+        {
+          "name": "id, at, rotate, parent, explode, xray, anchors",
+          "note": "placement: metres, degrees"
+        }
+      ],
+      "facts": "Real scale: bond lengths are ~1e-10 m. Colours are CPK (H white, C grey, N blue, O red). Water: O-H 0.96e-10 m, H-O-H 104.5 degrees.",
+      "example": "kit3d.ballStick({id: 'water', atoms: [{el: 'O', at: [0, 0, 0], name: 'oxygen'}, {el: 'H', at: [0.7596e-10, 0.5871e-10, 0]}, {el: 'H', at: [-0.7596e-10, 0.5871e-10, 0]}]})"
+    },
+    {
+      "id": "belt-drive",
+      "domain": "mechanics",
+      "kind": "mechanism",
+      "summary": "Two pulleys joined by a belt: same direction, speed in the inverse ratio of their radii.",
+      "aliases": [
+        "pulley",
+        "belt",
+        "chain drive",
+        "timing belt",
+        "bicycle chain"
+      ],
+      "answers": [
+        "how does a bicycle chain work",
+        "how does a belt drive work"
+      ],
+      "anchors": [],
+      "params": [
+        {
+          "name": "driver, driven",
+          "note": "pulley ids"
+        },
+        {
+          "name": "radii",
+          "note": "[driver, driven] metres"
+        },
+        {
+          "name": "rpm",
+          "note": "driver speed"
+        }
+      ],
+      "facts": "Draw the belt itself with kit3d.pipe around both pulleys.",
+      "example": "kit3d.disc({id: 'p1', radius: 0.05, thickness: 0.02, axis: 'z'}); kit3d.disc({id: 'p2', radius: 0.1, thickness: 0.02, axis: 'z', at: [0.3, 0, 0]}); kit3d.beltDrive({driver: 'p1', driven: 'p2', radii: [0.05, 0.1], rpm: 30})",
+      "mode": "3d",
+      "call": "kit3d.beltDrive"
+    },
+    {
+      "id": "blob",
+      "mode": "3d",
+      "kind": "part",
+      "domain": "general",
+      "call": "kit3d.blob",
+      "summary": "A smooth blobby solid from overlapping balls: organs, cells, nuclei, droplets, clouds.",
+      "aliases": [
+        "metaball",
+        "organ",
+        "cell body",
+        "droplet",
+        "nucleus",
+        "heart shape",
+        "amoeba"
+      ],
+      "answers": [
+        "draw a cell with a nucleus",
+        "show two droplets merging",
+        "make a lumpy organ like a stomach"
+      ],
+      "anchors": [
+        {
+          "name": "ball0",
+          "note": "centre of the first ball; ball1, ball2... follow, or each ball's own name"
+        }
+      ],
+      "params": [
+        {
+          "name": "balls",
+          "note": "[{at: [x, y, z], r, name?}, ...] metres; up to 64. Close balls merge into one body"
+        },
+        {
+          "name": "resolution",
+          "note": "grid cells on the longest side; more is smoother and slower",
+          "range": [
+            16,
+            96
+          ],
+          "default": "48"
+        },
+        {
+          "name": "smooth",
+          "note": "how widely balls blend: 0.5 tight, 2 wide",
+          "range": [
+            0.5,
+            2
+          ],
+          "default": "1"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray, anchors",
+          "note": "placement: metres, degrees, a material preset name"
+        }
+      ],
+      "facts": "One closed solid with smooth normals. A lone ball is a sphere of radius r; neighbours bulge it a little.",
+      "example": "kit3d.blob({id: 'organ', balls: [{at: [0, 0, 0], r: 0.05}, {at: [0.06, 0.02, 0], r: 0.04}, {at: [-0.04, -0.04, 0.01], r: 0.035}], material: {preset: 'paint', color: '#c46a6a'}})"
+    },
+    {
+      "id": "block3d",
+      "call": "kit.block3d",
+      "mode": "2d",
+      "kind": "part",
+      "domain": "general",
+      "summary": "A solid block drawn in oblique 3D, only for a real solid object (a plate, a trace, a chip, a brick).",
+      "aliases": [
+        "solid",
+        "cuboid",
+        "box shape",
+        "slab",
+        "chip",
+        "plate",
+        "brick"
+      ],
+      "answers": [
+        "how thick is a copper trace",
+        "what shape is a microchip die",
+        "show me the size of this plate"
+      ],
+      "anchors": [
+        {
+          "name": "top",
+          "note": "centre of the top face"
+        },
+        {
+          "name": "front",
+          "note": "centre of the front face"
+        },
+        {
+          "name": "side",
+          "note": "centre of the right side face"
+        },
+        {
+          "name": "base",
+          "note": "middle of the bottom front edge"
+        }
+      ],
+      "params": [
+        {
+          "name": "size",
+          "note": "[width, height, depth] in any unit; scaled to fit"
+        },
+        {
+          "name": "color",
+          "note": "one of the kit colours; default copper"
+        },
+        {
+          "name": "id, slot, at, span",
+          "note": "place it, in the same object"
+        }
+      ],
+      "facts": "Never use for a field, a force or an idea.",
+      "example": "const b = kit.block3d({size: [4, 0.4, 3], color: 'copper'}); kit.dimension(b, 'height', '35 µm'); kit.leader('copper trace', b + '.top')"
+    },
+    {
+      "id": "bolts",
+      "domain": "mechanics",
+      "summary": "A ring of hex bolt heads on a flange: real detail for every joint.",
+      "aliases": [
+        "bolt circle",
+        "fasteners",
+        "screws",
+        "nuts",
+        "flange bolts"
+      ],
+      "answers": [
+        "add bolts to a flange",
+        "show how parts are fastened"
+      ],
+      "anchors": [],
+      "params": [
+        {
+          "name": "count, radius, size, length",
+          "note": "how many, circle radius, head size, height (metres)"
+        },
+        {
+          "name": "axis",
+          "note": "the flange's axis"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray, anchors",
+          "note": "placement: metres, degrees, a material preset name"
+        }
+      ],
+      "example": "kit3d.bolts({id: 'flange-bolts', count: 8, radius: 0.08, size: 0.012, at: [0, 0.02, 0]})",
+      "mode": "3d",
+      "kind": "part",
+      "call": "kit3d.bolts"
+    },
+    {
+      "id": "box",
+      "domain": "mechanics",
+      "summary": "A box with rounded edges: a block, base plate, crankcase, battery, any boxy part.",
+      "aliases": [
+        "block",
+        "plate",
+        "base",
+        "cuboid",
+        "enclosure",
+        "slab"
+      ],
+      "answers": [
+        "make a base plate",
+        "show an engine block"
+      ],
+      "anchors": [
+        {
+          "name": "top",
+          "note": "centre of the top face (every part has center top bottom left right front back)"
+        }
+      ],
+      "params": [
+        {
+          "name": "size",
+          "note": "[width, height, depth] metres"
+        },
+        {
+          "name": "round",
+          "note": "edge radius"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray, anchors",
+          "note": "placement: metres, degrees, a material preset name"
+        }
+      ],
+      "example": "kit3d.box({id: 'base', size: [0.4, 0.03, 0.25], material: {preset: 'paint', color: '#2f3a48'}})",
+      "mode": "3d",
+      "kind": "part",
+      "call": "kit3d.box"
+    },
+    {
+      "id": "branch",
+      "mode": "3d",
+      "kind": "part",
+      "domain": "general",
+      "call": "kit3d.branch",
+      "summary": "A forking tree of tapered tubes: dendrites, bronchi, roots, plants, blood-vessel trees.",
+      "aliases": [
+        "tree",
+        "dendrite",
+        "bronchial tree",
+        "roots",
+        "vessel tree",
+        "fractal tree"
+      ],
+      "answers": [
+        "show the bronchi in the lung",
+        "draw a neuron dendrites",
+        "make a branching tree"
+      ],
+      "anchors": [
+        {
+          "name": "base",
+          "note": "trunk start"
+        },
+        {
+          "name": "tip",
+          "note": "end of the main stem"
+        }
+      ],
+      "params": [
+        {
+          "name": "depth",
+          "note": "levels of forking",
+          "range": [
+            0,
+            6
+          ],
+          "default": "4"
+        },
+        {
+          "name": "length",
+          "note": "trunk length, metres",
+          "default": "0.1"
+        },
+        {
+          "name": "radius",
+          "note": "trunk radius, metres",
+          "default": "0.05 * length"
+        },
+        {
+          "name": "angle",
+          "note": "degrees between child and parent",
+          "range": [
+            1,
+            89
+          ],
+          "default": "30"
+        },
+        {
+          "name": "ratio",
+          "note": "radius and length per level",
+          "range": [
+            0.4,
+            0.95
+          ],
+          "default": "0.75"
+        },
+        {
+          "name": "seed",
+          "note": "same seed, same tree",
+          "default": "1"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray, anchors",
+          "note": "placement: metres, degrees, a material preset name"
+        }
+      ],
+      "facts": "One merged solid, 2 forks per limb, growing up +y. Rotate it to grow sideways or down.",
+      "example": "kit3d.branch({id: 'tree', depth: 4, length: 0.1, angle: 32, seed: 3, color: '#8a5a3c'})"
+    },
+    {
+      "id": "cam",
+      "domain": "mechanics",
+      "kind": "mechanism",
+      "summary": "A turning cam that lifts a follower: valve trains, music boxes, automata.",
+      "aliases": [
+        "camshaft",
+        "cam follower",
+        "valve lift",
+        "tappet",
+        "eccentric"
+      ],
+      "answers": [
+        "how does a camshaft open valves",
+        "how does a cam work"
+      ],
+      "anchors": [],
+      "params": [
+        {
+          "name": "cam, follower",
+          "note": "ids"
+        },
+        {
+          "name": "lift",
+          "note": "metres"
+        },
+        {
+          "name": "profile",
+          "note": "eccentric (smooth) or dwell (rise, hold, fall)"
+        },
+        {
+          "name": "rpm, along",
+          "note": "speed and the follower's direction"
+        }
+      ],
+      "example": "kit3d.disc({id: 'lobe', radius: 0.03, thickness: 0.015, axis: 'z'}); kit3d.shaft({id: 'valve', radius: 0.004, length: 0.1, at: [0, 0.08, 0]}); kit3d.cam({cam: 'lobe', follower: 'valve', lift: 0.01, rpm: 30})",
+      "mode": "3d",
+      "call": "kit3d.cam"
+    },
+    {
+      "id": "capsule",
+      "mode": "3d",
+      "kind": "part",
+      "domain": "general",
+      "call": "kit3d.capsule",
+      "summary": "A round bar with hemispherical ends: a pill, bacterium, rounded rod, pod or capsule body.",
+      "aliases": [
+        "pill",
+        "rounded cylinder",
+        "bacterium",
+        "bacillus",
+        "pod",
+        "lozenge"
+      ],
+      "answers": [
+        "show a rod-shaped bacterium",
+        "make a pill shape",
+        "draw a rounded rod"
+      ],
+      "anchors": [
+        {
+          "name": "start",
+          "note": "tip at the low end of the axis"
+        },
+        {
+          "name": "end",
+          "note": "tip at the high end"
+        }
+      ],
+      "params": [
+        {
+          "name": "radius",
+          "note": "metres",
+          "default": "0.02"
+        },
+        {
+          "name": "length",
+          "note": "tip to tip, metres, at least 2 * radius",
+          "default": "4 * radius"
+        },
+        {
+          "name": "axis",
+          "note": "x, y or z",
+          "default": "y"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray, anchors",
+          "note": "placement: metres, degrees, a material preset name"
+        }
+      ],
+      "facts": "A closed solid at real size in metres. length equal to 2 * radius makes a sphere.",
+      "example": "kit3d.capsule({id: 'cell', radius: 0.5e-6, length: 3e-6, axis: 'x', material: {preset: 'paint', color: '#6aa84f'}})"
+    },
+    {
+      "id": "charge",
+      "call": "kit.charge",
+      "mode": "2d",
+      "kind": "part",
+      "domain": "physics",
+      "summary": "A positive or negative point charge with its electric field lines pointing out (+) or in (−).",
+      "aliases": [
+        "electric charge",
+        "proton",
+        "electron",
+        "electric field",
+        "field lines",
+        "static electricity"
+      ],
+      "answers": [
+        "why do opposite charges attract",
+        "what does an electric field look like",
+        "what is static electricity"
+      ],
+      "anchors": [
+        {
+          "name": "center",
+          "note": "the charge itself"
+        },
+        {
+          "name": "top",
+          "note": "top edge of the charge"
+        },
+        {
+          "name": "bottom",
+          "note": "bottom edge of the charge"
+        },
+        {
+          "name": "left",
+          "note": "left edge of the charge"
+        },
+        {
+          "name": "right",
+          "note": "right edge of the charge"
+        }
+      ],
+      "params": [
+        {
+          "name": "sign",
+          "note": "'+' or '-'"
+        },
+        {
+          "name": "field",
+          "note": "false hides the field lines"
+        },
+        {
+          "name": "o",
+          "note": "place: {slot, at, span}"
+        }
+      ],
+      "example": "const p = kit.charge('+', {slot: 'left'}); const n = kit.charge('-', {slot: 'right'}); kit.arrow(p + '.right', n + '.left', {label: 'attract'})"
+    },
+    {
+      "id": "circuit",
+      "call": "kit.circuit",
+      "mode": "2d",
+      "kind": "part",
+      "domain": "electronics",
+      "summary": "A circuit schematic from a list of parts round a loop, with parallel branches, meters and optional current flow.",
+      "aliases": [
+        "circuit diagram",
+        "schematic",
+        "electric circuit",
+        "series circuit",
+        "parallel circuit",
+        "wiring diagram",
+        "battery and bulb",
+        "LED circuit",
+        "ammeter",
+        "voltmeter",
+        "resistor",
+        "switch",
+        "current flow"
+      ],
+      "answers": [
+        "why does my LED need a resistor",
+        "how do christmas lights stay on when one bulb breaks",
+        "why does the light go off when I flip the switch",
+        "how do I measure the voltage across a bulb"
+      ],
+      "anchors": [
+        {
+          "name": "positive",
+          "note": "the source's + terminal, where conventional current leaves"
+        },
+        {
+          "name": "negative",
+          "note": "the source's - terminal, where current returns"
+        },
+        {
+          "name": "source",
+          "note": "the battery, cell or supply"
+        },
+        {
+          "name": "battery",
+          "note": "the battery, by its id (a cell is 'cell', a dc or ac supply 'supply')"
+        },
+        {
+          "name": "sw1",
+          "note": "the first switch; every part is an anchor by its id"
+        },
+        {
+          "name": "r1",
+          "note": "the first resistor (r2, r3 next)"
+        },
+        {
+          "name": "led1",
+          "note": "the first LED"
+        }
+      ],
+      "params": [
+        {
+          "name": "parts",
+          "note": "the loop in the order current meets it, with one source: 'battery', 'cell', 'dc', 'ac', 'resistor', 'variable-resistor', 'lamp', 'led', 'diode', 'switch', 'button', 'capacitor', 'fuse', 'ammeter', 'motor', 'buzzer', 'ground' (last). An entry may be an object {type, id, value} like {type: 'resistor', value: '330 Ω'} or {type: 'battery', volts: 9}"
+        },
+        {
+          "name": "{parallel: [[...], [...]]}",
+          "note": "an entry that splits into 2-4 branches of 1-3 parts each; gets id p1, p2 and anchors split1, join1 (where it splits and rejoins)"
+        },
+        {
+          "name": "{type: 'voltmeter', across: 'r1'}",
+          "note": "a voltmeter across a part (or a group 'p1', or the 'battery'), drawn outside the loop; anchor v1. An ammeter goes in the loop"
+        },
+        {
+          "name": "closed",
+          "note": "switch or button: true closes it (default open, so no current)"
+        },
+        {
+          "name": "reverse",
+          "note": "diode or LED: true turns it against the current, so it blocks"
+        },
+        {
+          "name": "cells",
+          "note": "battery: cells shown",
+          "range": [
+            2,
+            4
+          ],
+          "default": "2"
+        },
+        {
+          "name": "flow",
+          "note": "true animates conventional current (+ to -), 'electron' animates electrons (- to +); stops where the loop is open"
+        },
+        {
+          "name": "style",
+          "note": "'iec' box resistors (default) or 'us' zigzag"
+        },
+        {
+          "name": "ids",
+          "note": "parts are named r1, r2, vr1, lamp1, led1, d1, sw1, button1, c1, fuse1, a1 (ammeter), v1 (voltmeter), motor1, buzzer1; pass id to name one"
+        }
+      ],
+      "facts": "Conventional current leaves the + terminal (the long plate of a cell) and runs clockwise. A diode or LED triangle points anode to cathode, the way current passes; reversed, it blocks. An ammeter is in series, a voltmeter in parallel across what it measures. Parallel branches share the voltage; one open branch leaves the others lit. A capacitor blocks steady DC. Lamps are a circle with a cross (IEC); resistors are boxes (IEC) or zigzags (US).",
+      "example": "const c = kit.circuit({parts: ['battery', 'switch', {type: 'resistor', value: '330 Ω'}, 'led']}); kit.leader('limits the current', c + '.r1')"
+    },
+    {
+      "id": "circular-flow",
+      "call": "kit.circularFlow",
+      "mode": "2d",
+      "kind": "part",
+      "domain": "economics",
+      "summary": "Circular flow of income: households and firms, goods and factor markets, money and goods flowing in opposite loops.",
+      "aliases": [
+        "circular flow",
+        "circular flow of income",
+        "circular flow model",
+        "how the economy works",
+        "households and firms",
+        "product market",
+        "factor market",
+        "flow of money"
+      ],
+      "answers": [
+        "how does money move around the economy",
+        "where does my salary come from and where does it go",
+        "how do households and businesses depend on each other",
+        "what is the difference between the product market and the factor market"
+      ],
+      "anchors": [
+        {
+          "name": "firms",
+          "note": "the firms box (businesses that make goods and services)"
+        },
+        {
+          "name": "households",
+          "note": "the households box (people who own labour, land and capital)"
+        },
+        {
+          "name": "productMarket",
+          "note": "the market for goods and services (top)"
+        },
+        {
+          "name": "factorMarket",
+          "note": "the market for factors of production (bottom)"
+        },
+        {
+          "name": "goodsSold",
+          "note": "goods and services going from firms to the product market"
+        },
+        {
+          "name": "goodsBought",
+          "note": "goods and services going from the product market to households"
+        },
+        {
+          "name": "spending",
+          "note": "households' spending going into the product market"
+        },
+        {
+          "name": "revenue",
+          "note": "firms' revenue coming from the product market"
+        },
+        {
+          "name": "factorsSold",
+          "note": "labour, land and capital going from households to the factor market"
+        },
+        {
+          "name": "factorsHired",
+          "note": "labour, land and capital going from the factor market to firms"
+        },
+        {
+          "name": "wages",
+          "note": "wages, rent and profit paid by firms into the factor market"
+        },
+        {
+          "name": "income",
+          "note": "income coming to households from the factor market"
+        },
+        {
+          "name": "key",
+          "note": "the colour key in the middle"
+        }
+      ],
+      "params": [
+        {
+          "name": "money",
+          "note": "name of the money flows in the key, like 'dollars' or 'euros'",
+          "default": "'money'"
+        }
+      ],
+      "facts": "Two loops in opposite directions. Inner (real) loop, clockwise: firms sell goods and services through the product market to households; households sell labour, land and capital through the factor market to firms. Outer (money) loop, anticlockwise: households spend in the product market, which is firms' revenue; firms pay wages, rent and profit through the factor market, which is households' income.",
+      "example": "const e = kit.circularFlow(); kit.leader('your pay is a firm\\'s cost', e + '.income')"
+    },
+    {
+      "id": "compare",
+      "call": "kit.compare",
+      "mode": "2d",
+      "kind": "board",
+      "domain": "general",
+      "summary": "A whole board comparing two things side by side, with a few points on each.",
+      "aliases": [
+        "versus",
+        "vs",
+        "difference",
+        "comparison",
+        "pros and cons",
+        "contrast"
+      ],
+      "answers": [
+        "what is the difference between AC and DC",
+        "mitosis vs meiosis",
+        "TCP or UDP which is better"
+      ],
+      "anchors": [],
+      "params": [
+        {
+          "name": "title",
+          "note": "the subject in 3 to 6 words"
+        },
+        {
+          "name": "left",
+          "note": "{name, points: [2-4 short points]}"
+        },
+        {
+          "name": "right",
+          "note": "{name, points: [2-4 short points]}"
+        },
+        {
+          "name": "caption",
+          "note": "the one sentence to remember"
+        }
+      ],
+      "example": "kit.compare({title: 'AC vs DC', left: {name: 'AC', points: ['direction flips 50 times a second', 'transformers step it up or down']}, right: {name: 'DC', points: ['flows one way only', 'what batteries give']}, caption: 'Both move charge; only AC keeps changing direction.'})"
+    },
+    {
+      "id": "cost-curves",
+      "call": "kit.costCurves",
+      "mode": "2d",
+      "kind": "part",
+      "domain": "economics",
+      "summary": "A firm's cost curves: MC cutting ATC and AVC at their minimums; with a price, profit or loss at MC = MR.",
+      "aliases": [
+        "marginal cost",
+        "average total cost",
+        "average variable cost",
+        "cost curves",
+        "MC ATC AVC",
+        "shutdown point",
+        "break-even point",
+        "profit maximisation",
+        "perfect competition firm"
+      ],
+      "answers": [
+        "why does marginal cost go through the lowest point of average cost",
+        "how much should a business produce to make the most profit",
+        "when should a firm shut down instead of producing at a loss",
+        "why does it get cheaper per unit to make more, then dearer"
+      ],
+      "anchors": [
+        {
+          "name": "mc",
+          "note": "on the marginal cost curve, rising part"
+        },
+        {
+          "name": "atc",
+          "note": "on the average total cost curve"
+        },
+        {
+          "name": "avc",
+          "note": "on the average variable cost curve"
+        },
+        {
+          "name": "afc",
+          "note": "on the average fixed cost curve (on ATC's left part when AFC is not drawn)"
+        },
+        {
+          "name": "minAtc",
+          "note": "lowest ATC, where MC cuts it: the break-even point"
+        },
+        {
+          "name": "minAvc",
+          "note": "lowest AVC, where MC cuts it: the shutdown point"
+        },
+        {
+          "name": "minMc",
+          "note": "lowest MC, where diminishing returns set in"
+        },
+        {
+          "name": "profitMax",
+          "note": "where MC = MR (the price line), the output that maximises profit (minAtc without a price)"
+        },
+        {
+          "name": "priceLine",
+          "note": "on the P = MR line (minAtc without a price)"
+        },
+        {
+          "name": "profit",
+          "note": "inside the shaded profit or loss box (minAtc without a price)"
+        },
+        {
+          "name": "costAxis",
+          "note": "the vertical cost and price axis"
+        },
+        {
+          "name": "quantityAxis",
+          "note": "the horizontal output axis"
+        }
+      ],
+      "params": [
+        {
+          "name": "price",
+          "note": "market price for a price-taking firm: draws P = MR, output where MC = MR, and shades profit (above ATC) or loss",
+          "range": [
+            4.5,
+            20
+          ]
+        },
+        {
+          "name": "afc",
+          "note": "true also draws average fixed cost (AFC = ATC - AVC)",
+          "default": "false"
+        },
+        {
+          "name": "good",
+          "note": "what the firm makes, for the output axis: 'bikes' gives 'Output of bikes'"
+        }
+      ],
+      "facts": "From TC = 20 + 12q - 2.4q^2 + 0.24q^3: AVC min 6 at q = 5; ATC min about 9.6 at q about 6.1; MC min 4 at q about 3.3. MC is U-shaped and cuts AVC and ATC at their lowest points; the gap ATC - AVC is AFC, which shrinks as output grows. Price above min ATC: profit; between min AVC and min ATC: loss but keep producing; below min AVC: shut down.",
+      "example": "const f = kit.costCurves(); kit.leader('MC cuts ATC at its lowest point', f + '.minAtc')"
+    },
+    {
+      "id": "crank-slider",
+      "domain": "mechanics",
+      "kind": "mechanism",
+      "summary": "Crank, connecting rod and piston moving as one: the heart of every piston engine, pump and compressor.",
+      "aliases": [
+        "piston",
+        "connecting rod",
+        "crankshaft",
+        "slider crank",
+        "reciprocating engine"
+      ],
+      "answers": [
+        "how does a piston engine work",
+        "how does a crankshaft turn up and down motion into rotation",
+        "show a piston moving"
+      ],
+      "anchors": [],
+      "params": [
+        {
+          "name": "crank, rod, piston",
+          "note": "ids, same parent; rod built centred along +y; piston origin at its wrist pin"
+        },
+        {
+          "name": "radius, length",
+          "note": "crank throw and rod length (metres); stroke = 2 x radius"
+        },
+        {
+          "name": "rpm, along, phase",
+          "note": "speed, slide direction (default y), crank angle offset in degrees for multi-cylinder"
+        }
+      ],
+      "example": "kit3d.group({id: 'eng'}); kit3d.disc({id: 'crank', parent: 'eng', radius: 0.05, thickness: 0.02, axis: 'z', material: 'steel'}); kit3d.box({id: 'rod', parent: 'eng', size: [0.016, 0.14, 0.01], material: 'steelDark'}); kit3d.lathe({id: 'piston', parent: 'eng', profile: [[0, -0.02], [0.035, -0.02], [0.035, 0.03], [0, 0.03]], material: 'aluminiumMachined'}); kit3d.crankSlider({crank: 'crank', rod: 'rod', piston: 'piston', radius: 0.04, length: 0.14, rpm: 30})",
+      "mode": "3d",
+      "call": "kit3d.crankSlider"
+    },
+    {
+      "id": "cycle",
+      "call": "kit.cycle",
+      "mode": "2d",
+      "kind": "board",
+      "domain": "general",
+      "summary": "A whole board for a loop: 3 to 6 stages around a circle that keeps repeating, with an optional centre.",
+      "aliases": [
+        "loop",
+        "cycle",
+        "circular process",
+        "feedback loop",
+        "life cycle",
+        "repeating"
+      ],
+      "answers": [
+        "how does the water cycle work",
+        "what is the life cycle of a butterfly",
+        "how does a four stroke engine keep running"
+      ],
+      "anchors": [],
+      "params": [
+        {
+          "name": "title",
+          "note": "the subject in 3 to 6 words"
+        },
+        {
+          "name": "steps",
+          "note": "3 to 6 of {name, note}, in loop order"
+        },
+        {
+          "name": "center",
+          "note": "optional word in the middle: what keeps going round"
+        },
+        {
+          "name": "caption",
+          "note": "the one sentence to remember"
+        }
+      ],
+      "example": "kit.cycle({title: 'The water cycle', steps: [{name: 'Evaporate', note: 'sun heats seas into vapour'}, {name: 'Condense', note: 'vapour cools into cloud droplets'}, {name: 'Precipitate', note: 'heavy droplets fall as rain'}, {name: 'Collect', note: 'rivers carry water back to sea'}], center: 'water', caption: 'The same water goes round again and again.'})"
+    },
+    {
+      "id": "data-stack",
+      "call": "kit.dataStack",
+      "mode": "2d",
+      "kind": "part",
+      "domain": "computing",
+      "summary": "A stack data structure (last in, first out): items piled in a bin, the top marked, push or pop animated.",
+      "aliases": [
+        "stack",
+        "lifo",
+        "last in first out",
+        "call stack",
+        "push and pop",
+        "undo stack",
+        "stack data structure",
+        "stack overflow"
+      ],
+      "answers": [
+        "how does the undo button remember what I did",
+        "what is a call stack in programming",
+        "why is a stack called last in first out",
+        "how does my browser's back button work"
+      ],
+      "anchors": [
+        {
+          "name": "top",
+          "note": "the top item (after the operation)"
+        },
+        {
+          "name": "bottom",
+          "note": "the floor of the stack, under the first item pushed"
+        },
+        {
+          "name": "item1",
+          "note": "items by number from the bottom, as listed"
+        },
+        {
+          "name": "new",
+          "note": "with push or pop: the item that moved"
+        },
+        {
+          "name": "op",
+          "note": "with an op: the middle of the operation's arrow"
+        }
+      ],
+      "params": [
+        {
+          "name": "items",
+          "note": "0 to 8 short items, bottom first: the last one is the top"
+        },
+        {
+          "name": "op",
+          "note": "'push', 'pop' or 'peek': shows that one operation happening"
+        },
+        {
+          "name": "value",
+          "note": "what push adds"
+        },
+        {
+          "name": "items count",
+          "note": "at most 8, or 7 when pushing",
+          "range": [
+            0,
+            8
+          ]
+        }
+      ],
+      "facts": "Push adds on top; pop removes the top, the item pushed most recently (LIFO); peek reads the top without removing it. Popping an empty stack is an underflow.",
+      "example": "const s = kit.dataStack({items: ['main()', 'drawPage()', 'drawImage()'], op: 'push', value: 'loadFile()'}); kit.leader('the function running now', s + '.top')"
+    },
+    {
+      "id": "disc",
+      "domain": "mechanics",
+      "summary": "A flat round disc with chamfered edges, optionally with a centre hole: a flywheel, pulley, wheel, flange.",
+      "aliases": [
+        "flywheel",
+        "pulley",
+        "wheel",
+        "flange",
+        "washer",
+        "crank web"
+      ],
+      "answers": [
+        "show a flywheel",
+        "make a pulley",
+        "draw a wheel"
+      ],
+      "anchors": [
+        {
+          "name": "rim",
+          "note": "a point on the edge"
+        },
+        {
+          "name": "start",
+          "note": "one face"
+        },
+        {
+          "name": "end",
+          "note": "other face"
+        }
+      ],
+      "params": [
+        {
+          "name": "radius, thickness",
+          "note": "metres"
+        },
+        {
+          "name": "hole",
+          "note": "centre hole radius"
+        },
+        {
+          "name": "axis",
+          "note": "x, y or z"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray, anchors",
+          "note": "placement: metres, degrees, a material preset name"
+        }
+      ],
+      "facts": "Round parts run along axis (x, y or z; default y).",
+      "example": "kit3d.disc({id: 'flywheel', radius: 0.15, thickness: 0.03, hole: 0.02, axis: 'z', material: 'castIron'})",
+      "mode": "3d",
+      "kind": "part",
+      "call": "kit3d.disc"
+    },
+    {
+      "id": "displace",
+      "mode": "3d",
+      "kind": "part",
+      "domain": "general",
+      "call": "kit3d.displace",
+      "summary": "Roughens a part you built with smooth seeded noise: rocks, lumpy organs, rough planets from any shape.",
+      "aliases": [
+        "roughen",
+        "noise",
+        "lumpy",
+        "rock",
+        "terrain bumps",
+        "irregular",
+        "deform"
+      ],
+      "answers": [
+        "make a rock from a sphere",
+        "make an organ look lumpy and organic",
+        "roughen a smooth shape"
+      ],
+      "anchors": [],
+      "params": [
+        {
+          "name": "part",
+          "note": "id of an existing part (build it first); its meshes are changed in place"
+        },
+        {
+          "name": "amount",
+          "note": "metres a vertex can move in or out along its normal; keep it under about a quarter of the part's width"
+        },
+        {
+          "name": "scale",
+          "note": "metres across one lump",
+          "default": "half the part's size"
+        },
+        {
+          "name": "seed",
+          "note": "same seed gives the same shape",
+          "default": "1"
+        }
+      ],
+      "facts": "Returns the part id and keeps the solid closed. Call it once per part: calling it again roughens the already rough shape further.",
+      "example": "kit3d.capsule({id: 'rock', radius: 0.1, length: 0.28, material: 'rock'}); kit3d.displace({part: 'rock', amount: 0.02, scale: 0.08, seed: 4})"
+    },
+    {
+      "id": "double-helix",
+      "mode": "3d",
+      "kind": "part",
+      "domain": "biology",
+      "call": "kit3d.doubleHelix",
+      "summary": "A DNA-like double helix: two twisted strands joined by base-pair rungs, with major and minor grooves.",
+      "aliases": [
+        "dna",
+        "dna helix",
+        "double helix",
+        "b-dna",
+        "dna strand",
+        "nucleic acid"
+      ],
+      "answers": [
+        "show the DNA double helix",
+        "draw base pairs on a DNA strand",
+        "show the major and minor grooves"
+      ],
+      "anchors": [
+        {
+          "name": "start",
+          "note": "the first end of the first strand"
+        },
+        {
+          "name": "end",
+          "note": "the last end of the first strand"
+        }
+      ],
+      "params": [
+        {
+          "name": "turns",
+          "note": "full turns of the helix (about 10.5 base pairs each)",
+          "range": [
+            0.1,
+            200
+          ],
+          "default": "2"
+        },
+        {
+          "name": "radius",
+          "note": "metres: the helix radius (real B-DNA is about 1e-9)",
+          "default": "1e-9"
+        },
+        {
+          "name": "rise",
+          "note": "metres per base pair (real B-DNA is 3.4e-10)",
+          "default": "3.4e-10"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray",
+          "note": "placement: metres, degrees, a material preset name"
+        }
+      ],
+      "facts": "Real size in metres: a turn is about 3.4e-9 m tall and 2e-9 m across. Strands sit 0.4 turns apart, so the grooves are unequal. The rungs are the base pairs.",
+      "example": "kit3d.doubleHelix({id: 'dna', turns: 2, radius: 0.01, rise: 0.0034, material: {preset: 'paint', color: '#4a90d9'}})"
+    },
+    {
+      "id": "electron-cloud",
+      "mode": "3d",
+      "kind": "part",
+      "domain": "chemistry",
+      "call": "kit3d.electronCloud",
+      "summary": "A hydrogen-like orbital as a cloud of points sampled from |psi|^2, with a nucleus: s, p and d shapes.",
+      "aliases": [
+        "atomic orbital",
+        "electron density",
+        "probability cloud",
+        "s orbital",
+        "p orbital",
+        "d orbital"
+      ],
+      "answers": [
+        "show the 1s orbital of hydrogen",
+        "what does a p orbital look like",
+        "draw the electron cloud of an atom"
+      ],
+      "anchors": [
+        {
+          "name": "nucleus",
+          "note": "the centre"
+        }
+      ],
+      "params": [
+        {
+          "name": "orbital",
+          "note": "'1s' '2s' '2p' '3s' '3p' '3d'; also 2px/2py/2pz, 3dz2/3dxz/3dyz/3dxy/3dx2-y2",
+          "default": "1s"
+        },
+        {
+          "name": "count",
+          "note": "points",
+          "range": [
+            1,
+            20000
+          ],
+          "default": "4000"
+        },
+        {
+          "name": "seed",
+          "note": "integer: same seed, same cloud",
+          "default": "1"
+        },
+        {
+          "name": "scale",
+          "note": "multiplier of real size (Bohr radius 5.29e-11 m)",
+          "default": "1"
+        },
+        {
+          "name": "id, at, rotate, parent, explode, xray, anchors",
+          "note": "placement: metres, degrees"
+        }
+      ],
+      "facts": "Hydrogen-like (Z = 1) densities, sizes in Bohr radii: 1s peaks at 1 a0; 2s has one radial node at 2 a0; p orbitals have two lobes of opposite sign (orange +, blue -) and a node plane.",
+      "example": "kit3d.electronCloud({id: 'p', orbital: '2p', count: 6000, seed: 3})"
+    },
+    {
+      "id": "ellipsoid",
+      "mode": "3d",
+      "kind": "part",
+      "domain": "general",
+      "call": "kit3d.ellipsoid",
+      "summary": "A sphere stretched by three radii: an egg, a rugby ball, an oblate planet or a squashed bead.",
+      "aliases": [
+        "egg",
+        "spheroid",
+        "oblate sphere",
+        "rugby ball",
+        "stretched sphere",
+        "ovoid"
+      ],
+      "answers": [
+        "show an egg-shaped body",
+        "draw a flattened planet",
+        "make a stretched ball"
+      ],
+      "anchors": [
+        {
+          "name": "top",
+          "note": "the pole at +y"
+        },
+        {
+          "name": "bottom",
+          "note": "the pole at -y"
+        }
+      ],
+      "params": [
+        {
+          "name": "radii",
+          "note": "[x, y, z] semi-axes in metres; equal radii make a sphere"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray, anchors",
+          "note": "placement: metres, degrees, a material preset name"
+        }
+      ],
+      "facts": "A closed solid at real size in metres. Equal radii make a sphere; the three radii are the half-lengths along x, y and z.",
+      "example": "kit3d.ellipsoid({id: 'egg', radii: [0.03, 0.045, 0.03], material: {preset: 'paint', color: '#e8d9b5'}})"
+    },
+    {
+      "id": "extrude",
+      "domain": "mechanics",
+      "summary": "A flat outline given depth, with optional holes: brackets, plates, cams, wings, profiles.",
+      "aliases": [
+        "bracket",
+        "profile",
+        "plate with holes",
+        "outline",
+        "cam lobe",
+        "wing"
+      ],
+      "answers": [
+        "make a bracket",
+        "show a cam",
+        "extrude a shape"
+      ],
+      "anchors": [],
+      "params": [
+        {
+          "name": "outline",
+          "note": "[[x, y], ...] metres"
+        },
+        {
+          "name": "holes",
+          "note": "list of outlines"
+        },
+        {
+          "name": "depth",
+          "note": "along +z, metres"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray, anchors",
+          "note": "placement: metres, degrees, a material preset name"
+        }
+      ],
+      "example": "kit3d.extrude({id: 'bracket', outline: [[0, 0], [0.1, 0], [0.1, 0.02], [0.02, 0.02], [0.02, 0.08], [0, 0.08]], depth: 0.03, material: 'aluminium'})",
+      "mode": "3d",
+      "kind": "part",
+      "call": "kit3d.extrude"
+    },
+    {
+      "id": "field-lines",
+      "mode": "3d",
+      "kind": "part",
+      "domain": "physics",
+      "call": "kit3d.fieldLines",
+      "summary": "Electric field lines of point charges as thin tubes from + to -, with red and blue charge balls.",
+      "aliases": [
+        "electric field",
+        "dipole field",
+        "point charges",
+        "lines of force"
+      ],
+      "answers": [
+        "show the field of a dipole",
+        "draw electric field lines between two charges"
+      ],
+      "anchors": [
+        {
+          "name": "charge0",
+          "note": "first charge (charge1, charge2 ... in list order)"
+        }
+      ],
+      "params": [
+        {
+          "name": "charges",
+          "note": "[{at: [x, y, z], q}] metres, q in any unit (sign and relative size matter)"
+        },
+        {
+          "name": "lines",
+          "note": "field lines per unit charge",
+          "range": [
+            1,
+            40
+          ],
+          "default": "8"
+        },
+        {
+          "name": "radius",
+          "note": "line thickness, metres",
+          "default": "0.0025 * span"
+        },
+        {
+          "name": "span",
+          "note": "half-width of the box lines stay in, metres",
+          "default": "3 * farthest charge"
+        },
+        {
+          "name": "id, at, rotate, parent, explode, xray, anchors",
+          "note": "placement: metres, degrees"
+        }
+      ],
+      "facts": "Lines follow E = sum q r / |r|^3: they leave + and end on -, never cross,. With only negative charges the lines run out from them to the box edge.",
+      "example": "kit3d.fieldLines({id: 'dipole', charges: [{at: [-0.15, 0, 0], q: 1}, {at: [0.15, 0, 0], q: -1}]})"
+    },
+    {
+      "id": "flow",
+      "domain": "physics",
+      "kind": "mechanism",
+      "summary": "Particles streaming along a path: air through a duct, blood through a vessel, current, coolant.",
+      "aliases": [
+        "airflow",
+        "particles",
+        "stream",
+        "current",
+        "fluid flow",
+        "blood flow"
+      ],
+      "answers": [
+        "show air flowing through an engine",
+        "show blood flow",
+        "animate a current"
+      ],
+      "anchors": [],
+      "params": [
+        {
+          "name": "points",
+          "note": "the path, [[x, y, z], ...] metres"
+        },
+        {
+          "name": "count, color, size",
+          "note": "particles"
+        },
+        {
+          "name": "speed",
+          "note": "metres per second, or a slider name"
+        },
+        {
+          "name": "parent",
+          "note": "a part to move with"
+        }
+      ],
+      "example": "kit3d.flow({points: [[-0.3, 0, 0], [0, 0.05, 0], [0.3, 0, 0]], count: 150, color: '#7fd3ff', speed: 0.2})",
+      "mode": "3d",
+      "call": "kit3d.flow"
+    },
+    {
+      "id": "follow",
+      "mode": "3d",
+      "kind": "mechanism",
+      "domain": "general",
+      "call": "kit3d.follow",
+      "summary": "Moves a part along a smooth path at a steady speed: blood cells in a vessel, a train on a track, signals.",
+      "aliases": [
+        "travel along path",
+        "move along curve",
+        "track",
+        "conveyor",
+        "flow along"
+      ],
+      "answers": [
+        "show blood cells flowing through a vessel",
+        "make a train go round a track",
+        "send a signal down an axon"
+      ],
+      "anchors": [],
+      "params": [
+        {
+          "name": "part",
+          "note": "id of the part that moves"
+        },
+        {
+          "name": "points",
+          "note": "[[x, y, z], ...] metres, at least 2; or the id of a pipe part (follows its start, mid, end)"
+        },
+        {
+          "name": "speed",
+          "note": "metres per second, number or slider name"
+        },
+        {
+          "name": "loop",
+          "note": "true: start again at the end; repeat the first point last for a smooth ring"
+        },
+        {
+          "name": "align",
+          "note": "true: turns the part so its +x faces the way it travels",
+          "default": "false"
+        }
+      ],
+      "facts": "Constant speed by arc length. Send one call per moving part, with different speeds or start points via a longer path. Without loop it stops at the end.",
+      "example": "kit3d.pipe({id: 'vessel', points: [[-0.5, 0, 0], [0, 0.1, 0], [0.5, 0, 0]], radius: 0.03}); kit3d.capsule({id: 'cell', radius: 0.01, length: 0.03, axis: 'x'}); kit3d.follow({part: 'cell', points: 'vessel', speed: 0.2, loop: true, align: true})"
+    },
+    {
+      "id": "four-stroke-engine",
+      "mode": "3d",
+      "kind": "scene",
+      "domain": "mechanics",
+      "call": "kit3d.fourStrokeEngine",
+      "summary": "A whole cut-open four-stroke piston engine running: pistons, rods, crankshaft, camshaft, valves, spark, stroke readout.",
+      "aliases": [
+        "car engine",
+        "internal combustion engine",
+        "petrol engine",
+        "otto cycle",
+        "four stroke",
+        "piston engine"
+      ],
+      "answers": [
+        "how does a car engine work",
+        "what are the four strokes of an engine",
+        "show me an engine running"
+      ],
+      "anchors": [],
+      "params": [
+        {
+          "name": "cylinders",
+          "note": "1 to 4, inline, firing 1-3-4-2",
+          "range": [
+            1,
+            4
+          ],
+          "default": "1"
+        },
+        {
+          "name": "speed",
+          "note": "crank rpm or a slider name; show it slow",
+          "default": "30"
+        },
+        {
+          "name": "cutaway",
+          "note": "front half removed",
+          "default": "true"
+        },
+        {
+          "name": "id",
+          "note": "prefix of part ids: <id>-piston1, -rod1, -journal, -camshaft, -intake1, -exhaust1, -plug1"
+        }
+      ],
+      "facts": "Intake, compression, power, exhaust: two crank turns per cycle, so the camshaft turns at half crank speed. The spark fires at the top of compression. Already labelled and framed: narrate over it.",
+      "example": "kit3d.fourStrokeEngine({id: 'engine', cylinders: 1, speed: 30})"
+    },
+    {
+      "id": "gear",
+      "domain": "mechanics",
+      "summary": "A spur or helical gear with real tooth shape from tooth count and module; mesh two with gear-pair.",
+      "aliases": [
+        "cog",
+        "spur gear",
+        "gearwheel",
+        "helical gear",
+        "sprocket"
+      ],
+      "answers": [
+        "how do gears work",
+        "show two meshing gears"
+      ],
+      "anchors": [
+        {
+          "name": "pitch",
+          "note": "a point on the pitch circle, where teeth meet"
+        }
+      ],
+      "params": [
+        {
+          "name": "teeth",
+          "note": "tooth count",
+          "range": [
+            6,
+            200
+          ],
+          "default": "24"
+        },
+        {
+          "name": "module",
+          "note": "tooth size, metres; pitch diameter = teeth x module",
+          "default": "0.002"
+        },
+        {
+          "name": "width, bore, helix, spokes",
+          "note": "face width, centre hole radius, helix angle rad, spoke count"
+        },
+        {
+          "name": "axis",
+          "note": "x, y or z"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray, anchors",
+          "note": "placement: metres, degrees, a material preset name"
+        }
+      ],
+      "facts": "Meshing gears sit (teeth1 + teeth2) x module / 2 apart; the driven one turns backwards at teeth1/teeth2 the speed.",
+      "example": "kit3d.gear({id: 'small', teeth: 12, module: 0.004, width: 0.012, axis: 'z', material: 'steel'}); kit3d.gear({id: 'big', teeth: 36, module: 0.004, width: 0.012, axis: 'z', at: [0.096, 0, 0], material: 'brass'}); kit3d.spin({part: 'small', rpm: 30}); kit3d.gearPair({driver: 'small', driven: 'big'})",
+      "mode": "3d",
+      "kind": "part",
+      "call": "kit3d.gear"
+    },
+    {
+      "id": "gear-pair",
+      "domain": "mechanics",
+      "kind": "mechanism",
+      "summary": "Makes two meshing gears turn together: the driven one runs backwards at the tooth ratio.",
+      "aliases": [
+        "gear train",
+        "gear ratio",
+        "meshing gears",
+        "gearbox",
+        "reduction gear"
+      ],
+      "answers": [
+        "how does a gearbox work",
+        "what is a gear ratio",
+        "why do gears turn opposite ways"
+      ],
+      "anchors": [],
+      "params": [
+        {
+          "name": "driver, driven",
+          "note": "gear ids (chains: the driven of one pair can drive the next)"
+        },
+        {
+          "name": "rpm",
+          "note": "driver speed, if nothing spins it yet"
+        }
+      ],
+      "example": "kit3d.gear({id: 'a', teeth: 16, module: 0.004, axis: 'z'}); kit3d.gear({id: 'b', teeth: 32, module: 0.004, axis: 'z', at: [0.096, 0, 0], material: 'brass'}); kit3d.gearPair({driver: 'a', driven: 'b', rpm: 20})",
+      "mode": "3d",
+      "call": "kit3d.gearPair"
+    },
+    {
+      "id": "grid3d",
+      "mode": "3d",
+      "kind": "part",
+      "domain": "general",
+      "call": "kit3d.grid3d",
+      "summary": "A reference grid on the floor with x, y and z axes from the origin, for scale and orientation.",
+      "aliases": [
+        "graph paper",
+        "reference grid",
+        "coordinate axes",
+        "axes",
+        "floor grid",
+        "xyz axes"
+      ],
+      "answers": [
+        "show the coordinate axes",
+        "draw a grid for scale",
+        "mark the origin in 3D"
+      ],
+      "anchors": [
+        {
+          "name": "origin",
+          "note": "the point where the axes meet"
+        },
+        {
+          "name": "xEnd",
+          "note": "tip of the red x axis"
+        },
+        {
+          "name": "yEnd",
+          "note": "tip of the green y axis, straight up"
+        },
+        {
+          "name": "zEnd",
+          "note": "tip of the blue z axis"
+        }
+      ],
+      "params": [
+        {
+          "name": "size",
+          "note": "full width of the grid, metres",
+          "default": "1"
+        },
+        {
+          "name": "step",
+          "note": "spacing between grid lines, metres (rounded to fit size)",
+          "default": "size / 10"
+        },
+        {
+          "name": "axes",
+          "note": "true draws the x, y and z axes; false draws only the grid",
+          "default": "true"
+        },
+        {
+          "name": "id, at, rotate, parent",
+          "note": "placement: metres and degrees"
+        }
+      ],
+      "facts": "Lines, not solids: the grid lies flat on y = 0 and the axes run from the origin to size / 2 in each positive direction.",
+      "example": "kit3d.grid3d({id: 'ref', size: 0.4, step: 0.04})"
+    },
+    {
+      "id": "heightfield",
+      "mode": "3d",
+      "kind": "part",
+      "domain": "earth",
+      "call": "kit3d.heightfield",
+      "summary": "Terrain as a closed block: a surface from a grid of heights with side walls and a flat base.",
+      "aliases": [
+        "terrain",
+        "landscape",
+        "height map",
+        "relief",
+        "ground model"
+      ],
+      "answers": [
+        "show a hilly landscape",
+        "draw terrain with a highest point",
+        "make a relief model"
+      ],
+      "anchors": [
+        {
+          "name": "highest",
+          "note": "the top point of the terrain"
+        },
+        {
+          "name": "lowest",
+          "note": "the lowest point of the top surface"
+        }
+      ],
+      "params": [
+        {
+          "name": "width",
+          "note": "metres along x",
+          "default": "1"
+        },
+        {
+          "name": "depth",
+          "note": "metres along z",
+          "default": "1"
+        },
+        {
+          "name": "heights",
+          "note": "[[...], ...]: rows along z, columns along x, metres"
+        },
+        {
+          "name": "f",
+          "note": "(x, z) => y, sampled on a grid instead of heights; bad values become 0"
+        },
+        {
+          "name": "resolution",
+          "note": "grid points per side when using f",
+          "range": [
+            2,
+            200
+          ],
+          "default": "32"
+        },
+        {
+          "name": "base",
+          "note": "metres: height of the flat bottom",
+          "default": "10% below the lowest"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color",
+          "note": "placement and material"
+        }
+      ],
+      "facts": "A closed solid: top, four walls, flat bottom. Heights are absolute y in metres; centred on x and z.",
+      "example": "kit3d.heightfield({id: 'hills', width: 2, depth: 2, f: (x, z) => 0.3 * Math.exp(-(x * x + z * z) * 3), base: -0.1})"
+    },
+    {
+      "id": "helix",
+      "mode": "3d",
+      "kind": "part",
+      "domain": "general",
+      "call": "kit3d.helix",
+      "summary": "A round wire coiled around an axis, like a spring, coil or helical tube; rounded at both ends.",
+      "aliases": [
+        "coil",
+        "spiral",
+        "spring",
+        "helical wire",
+        "corkscrew",
+        "solenoid winding"
+      ],
+      "answers": [
+        "show a coiled spring",
+        "draw a helical wire",
+        "make a corkscrew shape"
+      ],
+      "anchors": [
+        {
+          "name": "start",
+          "note": "the first end of the coil, at y = 0"
+        },
+        {
+          "name": "end",
+          "note": "the last end of the coil"
+        }
+      ],
+      "params": [
+        {
+          "name": "radius",
+          "note": "metres: the coil's radius to the wire's centre",
+          "default": "0.02"
+        },
+        {
+          "name": "pitch",
+          "note": "metres of rise per turn; more than 2 * wire",
+          "default": "0.01"
+        },
+        {
+          "name": "turns",
+          "note": "number of turns",
+          "range": [
+            0.5,
+            200
+          ],
+          "default": "3"
+        },
+        {
+          "name": "wire",
+          "note": "metres: the wire's own radius; less than radius",
+          "default": "0.002"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray, anchors",
+          "note": "placement: metres, degrees, a material preset name"
+        }
+      ],
+      "facts": "A closed solid along the y axis, starting at y = 0. Total height is pitch * turns plus the wire's diameter.",
+      "example": "kit3d.helix({id: 'coil', radius: 0.02, pitch: 0.012, turns: 4, wire: 0.002, material: {preset: 'paint', color: '#b87333'}})"
+    },
+    {
+      "id": "hub",
+      "call": "kit.hub",
+      "mode": "2d",
+      "kind": "board",
+      "domain": "general",
+      "summary": "A whole board with one thing in the centre and 2 to 6 parts or connections around it.",
+      "aliases": [
+        "hub and spoke",
+        "mind map",
+        "parts of",
+        "components",
+        "connections",
+        "made of"
+      ],
+      "answers": [
+        "what is a computer made of",
+        "what does the liver connect to",
+        "what are the parts of a plant cell"
+      ],
+      "anchors": [],
+      "params": [
+        {
+          "name": "title",
+          "note": "the subject in 3 to 6 words"
+        },
+        {
+          "name": "center",
+          "note": "{name, note}: the one thing"
+        },
+        {
+          "name": "parts",
+          "note": "2 to 6 of {name, note, link}; link labels its arrow"
+        },
+        {
+          "name": "flow",
+          "note": "'out' (default) or 'in': which way the arrows point"
+        },
+        {
+          "name": "caption",
+          "note": "the one sentence to remember"
+        }
+      ],
+      "example": "kit.hub({title: 'What a CPU talks to', center: {name: 'CPU', note: 'runs every instruction'}, parts: [{name: 'RAM', note: 'holds running programs', link: 'reads'}, {name: 'Storage', note: 'keeps files when off', link: 'loads'}, {name: 'GPU', note: 'draws the screen', link: 'sends'}], caption: 'The CPU sits in the middle of everything.'})"
+    },
+    {
+      "id": "lathe",
+      "domain": "mechanics",
+      "summary": "A solid of revolution from a closed [radius, y] outline: pistons, nozzles, bottles, bells, spinners.",
+      "aliases": [
+        "turned part",
+        "revolve",
+        "solid of revolution",
+        "piston",
+        "nozzle",
+        "vase"
+      ],
+      "answers": [
+        "how do I make a round machined part",
+        "show a piston",
+        "make a rocket nozzle"
+      ],
+      "anchors": [
+        {
+          "name": "start",
+          "note": "lowest point on the axis"
+        },
+        {
+          "name": "end",
+          "note": "highest point on the axis"
+        }
+      ],
+      "params": [
+        {
+          "name": "profile",
+          "note": "closed outline of [radius, y] points in metres; the last joins the first"
+        },
+        {
+          "name": "axis",
+          "note": "x, y or z"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray, anchors",
+          "note": "placement: metres, degrees, a material preset name"
+        }
+      ],
+      "facts": "Every part is a closed solid at real size in metres; the model is scaled to fit the view. Round parts run along axis (x, y or z; default y).",
+      "example": "kit3d.lathe({id: 'piston', profile: [[0, 0], [0.04, 0], [0.04, 0.05], [0.036, 0.06], [0, 0.06]], material: 'aluminiumMachined'})",
+      "mode": "3d",
+      "kind": "part",
+      "call": "kit3d.lathe"
+    },
+    {
+      "id": "lattice",
+      "mode": "3d",
+      "kind": "part",
+      "domain": "chemistry",
+      "call": "kit3d.lattice",
+      "summary": "A crystal unit cell, repeated: simple, body- or face-centred cubic, rock salt (NaCl) or diamond.",
+      "aliases": [
+        "unit cell",
+        "crystal structure",
+        "NaCl crystal",
+        "fcc",
+        "bcc",
+        "salt crystal"
+      ],
+      "answers": [
+        "show the structure of table salt",
+        "what is a face-centred cubic cell",
+        "draw a diamond crystal lattice"
+      ],
+      "anchors": [
+        {
+          "name": "origin",
+          "note": "the corner at 0, 0, 0"
+        },
+        {
+          "name": "corner",
+          "note": "the far corner, repeat * a along each axis"
+        }
+      ],
+      "params": [
+        {
+          "name": "type",
+          "note": "'sc', 'bcc', 'fcc', 'nacl' or 'diamond'",
+          "default": "nacl"
+        },
+        {
+          "name": "a",
+          "note": "cell edge, metres",
+          "default": "real value per type (nacl 5.64e-10)"
+        },
+        {
+          "name": "repeat",
+          "note": "cells along each axis",
+          "range": [
+            1,
+            4
+          ],
+          "default": "1"
+        },
+        {
+          "name": "elements",
+          "note": "[first, second] symbols; diamond with two is zincblende"
+        },
+        {
+          "name": "id, at, rotate, parent, explode, xray, anchors",
+          "note": "placement: metres, degrees"
+        }
+      ],
+      "facts": "Atoms at every site in the closed cell, shared corners counted once: fcc 14 atoms (8 corners + 6 faces), bcc 9, sc 8, NaCl 14 Na + 13 Cl, diamond 18.",
+      "example": "kit3d.lattice({id: 'salt', type: 'nacl'})"
+    },
+    {
+      "id": "layered-sphere",
+      "mode": "3d",
+      "kind": "part",
+      "domain": "earth",
+      "call": "kit3d.layeredSphere",
+      "summary": "Concentric solid shells: Earth's interior by default; the Sun's layers or an onion with your own.",
+      "aliases": [
+        "earth interior",
+        "core mantle crust",
+        "earth layers",
+        "onion",
+        "sun layers",
+        "cross section of a planet"
+      ],
+      "answers": [
+        "show the layers inside the Earth",
+        "cut a planet in half to show its core",
+        "draw the layers of the Sun"
+      ],
+      "anchors": [
+        {
+          "name": "inner-core",
+          "note": "one anchor per layer, named after it (spaces become dashes), mid-layer on the cut plane"
+        }
+      ],
+      "params": [
+        {
+          "name": "layers",
+          "note": "[{name, r, color}, ...] from the centre outward, r in metres",
+          "default": "Earth: inner core 1221 km to crust 6371 km"
+        },
+        {
+          "name": "cut",
+          "note": "remove the front half with a cutaway to show the inside",
+          "default": "true"
+        },
+        {
+          "name": "id, at, rotate, parent, anchors",
+          "note": "placement of the group; layer parts are named <id>-<layer>, e.g. earth-crust"
+        }
+      ],
+      "facts": "Returns a group id; each layer is a closed sphere part named <id>-<layer name> for labels. Real Earth radii: inner core 1221 km, outer core 3480 km, lower mantle to 5701 km, upper mantle to 6336 km, crust to 6371 km.",
+      "example": "kit3d.layeredSphere({id: 'earth'}); kit3d.label('crust', 'earth.crust')"
+    },
+    {
+      "id": "layers",
+      "call": "kit.layers",
+      "mode": "2d",
+      "kind": "part",
+      "domain": "general",
+      "summary": "A cross-section of 1 to 8 horizontal bands, edge to edge, each with a label, note, colour and thickness.",
+      "aliases": [
+        "cross section",
+        "cutaway",
+        "strata",
+        "bands",
+        "slice",
+        "layers of the earth",
+        "pcb stackup"
+      ],
+      "answers": [
+        "what is inside the earth",
+        "what does a circuit board look like in cross section",
+        "what are the layers of skin"
+      ],
+      "anchors": [
+        {
+          "name": "top",
+          "note": "the top edge of the stack"
+        },
+        {
+          "name": "bottom",
+          "note": "the bottom edge of the stack"
+        },
+        {
+          "name": "band1",
+          "note": "the first (top) band; band2, band3... follow down"
+        }
+      ],
+      "params": [
+        {
+          "name": "bands",
+          "note": "1 to 8 of {label, note, color, weight}; weight is the band's share of height"
+        },
+        {
+          "name": "o",
+          "note": "place: {slot, at, span}"
+        }
+      ],
+      "example": "const g = kit.layers([{label: 'Crust', note: '5-70 km of rock', weight: 0.5}, {label: 'Mantle', note: 'hot rock that slowly flows', color: 'copper'}, {label: 'Core', note: 'iron and nickel', color: 'gold'}]); kit.leader('thinnest under the oceans', g + '.band1')"
+    },
+    {
+      "id": "link",
+      "domain": "mechanics",
+      "summary": "A flat bar with round ends and pivot holes, from its origin along +x: a crank arm, lever or linkage bar.",
+      "aliases": [
+        "lever",
+        "crank arm",
+        "linkage bar",
+        "connecting link",
+        "arm"
+      ],
+      "answers": [
+        "show a lever",
+        "make a linkage"
+      ],
+      "anchors": [
+        {
+          "name": "start",
+          "note": "pivot at the origin"
+        },
+        {
+          "name": "end",
+          "note": "far pivot"
+        },
+        {
+          "name": "mid",
+          "note": "middle"
+        }
+      ],
+      "params": [
+        {
+          "name": "length, width, thickness",
+          "note": "metres"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray, anchors",
+          "note": "placement: metres, degrees, a material preset name"
+        }
+      ],
+      "example": "kit3d.link({id: 'lever', length: 0.2, material: 'steel'})",
+      "mode": "3d",
+      "kind": "part",
+      "call": "kit3d.link"
+    },
+    {
+      "id": "linkage4bar",
+      "domain": "mechanics",
+      "kind": "mechanism",
+      "summary": "A four-bar linkage: crank, coupler and rocker solved together each frame (wipers, pumps, legs).",
+      "aliases": [
+        "four bar linkage",
+        "rocker",
+        "coupler",
+        "windscreen wiper",
+        "mechanism linkage"
+      ],
+      "answers": [
+        "how does a windscreen wiper move",
+        "what is a four bar linkage"
+      ],
+      "anchors": [],
+      "params": [
+        {
+          "name": "crank, coupler, rocker",
+          "note": "kit3d.link ids; crank and rocker pivots stay where placed"
+        },
+        {
+          "name": "lengths",
+          "note": "[crank, coupler, rocker] metres"
+        },
+        {
+          "name": "rpm",
+          "note": "crank speed"
+        }
+      ],
+      "example": "kit3d.link({id: 'c1', length: 0.05}); kit3d.link({id: 'c2', length: 0.16}); kit3d.link({id: 'c3', length: 0.12, at: [0.15, 0, 0]}); kit3d.linkage4bar({crank: 'c1', coupler: 'c2', rocker: 'c3', lengths: [0.05, 0.16, 0.12], rpm: 20})",
+      "mode": "3d",
+      "call": "kit3d.linkage4bar"
+    },
+    {
+      "id": "membrane",
+      "mode": "3d",
+      "kind": "part",
+      "domain": "biology",
+      "call": "kit3d.membrane",
+      "summary": "A hollow double-walled ellipsoid shell: cell membrane, nuclear envelope, eggshell, bubble wall.",
+      "aliases": [
+        "cell membrane",
+        "nuclear envelope",
+        "eggshell",
+        "hollow shell",
+        "cell wall",
+        "vesicle"
+      ],
+      "answers": [
+        "show a cell membrane around the cytoplasm",
+        "draw an egg shell cut open",
+        "show the nuclear envelope"
+      ],
+      "anchors": [
+        {
+          "name": "outer",
+          "note": "point on the outer surface, +x side"
+        },
+        {
+          "name": "inner",
+          "note": "point on the inner surface, +x side"
+        }
+      ],
+      "params": [
+        {
+          "name": "radii",
+          "note": "one number, or [x, y, z] outer radii, metres",
+          "default": "0.05"
+        },
+        {
+          "name": "thickness",
+          "note": "wall thickness, metres, below the smallest radius",
+          "default": "0.1 * smallest radius"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray, anchors",
+          "note": "placement: metres, degrees, a material preset name"
+        }
+      ],
+      "facts": "One closed solid with an empty cavity (outer wall facing out, inner wall facing in). X-ray is on by default so it turns to glass; put parts inside it and call kit3d.cutaway to see them.",
+      "example": "kit3d.membrane({id: 'cell', radii: [0.06, 0.04, 0.04], thickness: 0.004, material: {preset: 'paint', color: '#e5c07b'}})"
+    },
+    {
+      "id": "molecule",
+      "call": "kit.molecule",
+      "mode": "2d",
+      "kind": "part",
+      "domain": "chemistry",
+      "summary": "Structural formula of a common molecule (water, CO2, methane, ethanol, benzene, glucose...) with its bonds.",
+      "aliases": [
+        "structural formula",
+        "displayed formula",
+        "lewis structure",
+        "chemical bonds",
+        "covalent bond",
+        "double bond",
+        "lone pairs",
+        "molecular shape",
+        "compound"
+      ],
+      "answers": [
+        "why is a water molecule bent",
+        "what bonds hold carbon dioxide together",
+        "what does an alcohol molecule look like",
+        "how many bonds does carbon make"
+      ],
+      "anchors": [
+        {
+          "name": "O",
+          "note": "an atom by its symbol; numbered when there are several (C1, C2, H1, H2, ...)"
+        },
+        {
+          "name": "H1",
+          "note": "the first hydrogen"
+        },
+        {
+          "name": "H2",
+          "note": "the second hydrogen"
+        },
+        {
+          "name": "O-H1",
+          "note": "a bond, named by the atoms it joins (C1-C2, C-O, ...)"
+        },
+        {
+          "name": "O-H2",
+          "note": "the other O-H bond"
+        },
+        {
+          "name": "lonePair1",
+          "note": "a lone pair, with lonePairs: true (lonePair1, lonePair2, ... in atom order)"
+        },
+        {
+          "name": "center",
+          "note": "the middle of the molecule"
+        }
+      ],
+      "params": [
+        {
+          "name": "name",
+          "note": "a name or formula: water, carbon dioxide, methane, ammonia, oxygen, nitrogen, hydrogen, chlorine, hydrogen chloride, hydrogen fluoride, carbon monoxide, ozone, hydrogen peroxide, hydrogen sulfide, sulfur dioxide, sulfuric acid, nitric acid, methanol, ethanol, ethane, propane, ethene, ethyne, formaldehyde, acetic acid, urea, benzene, glucose"
+        },
+        {
+          "name": "lonePairs",
+          "note": "true draws the lone pairs as dot pairs",
+          "default": "false"
+        },
+        {
+          "name": "label",
+          "note": "false hides the name and formula under it",
+          "default": "true"
+        },
+        {
+          "name": "o",
+          "note": "place: {slot, at, span}"
+        }
+      ],
+      "facts": "Bonds per atom: H 1, C 4, N 3, O 2, halogens 1 (N+ 4, O+ 3, O− 1). Water 104.5°, ammonia 107°, CO2 and ethyne linear, ethene and benzene 120°; tetrahedral carbon (109.5°) is drawn flat as a cross. Glucose is the α-D Haworth ring.",
+      "example": "const w = kit.molecule('water', {lonePairs: true}); kit.leader('lone pairs push the H atoms together', w + '.lonePair1')"
+    },
+    {
+      "id": "morph",
+      "mode": "3d",
+      "kind": "mechanism",
+      "domain": "general",
+      "call": "kit3d.morph",
+      "summary": "Blends one part's shape into another's over time: growth, metamorphosis, a cell dividing, before and after.",
+      "aliases": [
+        "transform shape",
+        "metamorphosis",
+        "blend shapes",
+        "grow into",
+        "shape change"
+      ],
+      "answers": [
+        "show a tadpole becoming a frog",
+        "how does a cell change shape",
+        "transform one shape into another"
+      ],
+      "anchors": [],
+      "params": [
+        {
+          "name": "part",
+          "note": "id of the part that changes"
+        },
+        {
+          "name": "to",
+          "note": "id of the shape it becomes; that part is hidden"
+        },
+        {
+          "name": "duration",
+          "note": "seconds one way",
+          "default": "2"
+        },
+        {
+          "name": "loop",
+          "note": "once (stays at the end) or pingpong (back and forth)",
+          "default": "once"
+        }
+      ],
+      "facts": "Both parts must come from the same builder with the same segments (same vertex count), e.g. two capsules or two lathes with equally long profiles; otherwise it throws.",
+      "example": "kit3d.capsule({id: 'round', radius: 0.05, length: 0.1}); kit3d.capsule({id: 'rod', radius: 0.03, length: 0.3, at: [0.3, 0, 0]}); kit3d.morph({part: 'round', to: 'rod', duration: 3, loop: 'pingpong'})"
+    },
+    {
+      "id": "network",
+      "call": "kit.network",
+      "mode": "2d",
+      "kind": "part",
+      "domain": "computing",
+      "summary": "A computer network of device icons and links: star, bus, ring, mesh or tree, or your own nodes and links.",
+      "aliases": [
+        "network topology",
+        "lan",
+        "home network",
+        "computer network",
+        "star topology",
+        "mesh network",
+        "ring network",
+        "bus topology",
+        "router and switch",
+        "wifi network",
+        "internet connection"
+      ],
+      "answers": [
+        "how does my home wifi connect to the internet",
+        "what is the difference between a star and a mesh network",
+        "what does a router actually do",
+        "how does data get from my laptop to a website"
+      ],
+      "anchors": [
+        {
+          "name": "center",
+          "note": "the hub of a star, the middle of a bus, else the middle of the picture"
+        },
+        {
+          "name": "node1",
+          "note": "devices by number in the order given; each device also answers to its own name ('Router', 'PC 1')"
+        },
+        {
+          "name": "node2",
+          "note": "the second device"
+        },
+        {
+          "name": "link1",
+          "note": "the middle of each cable or Wi-Fi link, by number"
+        }
+      ],
+      "params": [
+        {
+          "name": "topology",
+          "note": "'star', 'bus', 'ring', 'mesh' or 'tree'; with no nodes it draws a typical example"
+        },
+        {
+          "name": "nodes",
+          "note": "device names, or {name, type}; type is guessed from the name (laptop, phone, desktop, server, router, switch, ap, cloud, firewall)"
+        },
+        {
+          "name": "links",
+          "note": "with no topology: pairs to join, ['Router', 'Laptop'] or 'Router - Laptop'; Wi-Fi links (to an ap) are dashed"
+        },
+        {
+          "name": "packet",
+          "note": "[from, to] to send a packet along the route between two devices, again and again; packets takes a list of routes"
+        },
+        {
+          "name": "count",
+          "note": "devices in a default topology",
+          "range": [
+            3,
+            8
+          ],
+          "default": "5"
+        }
+      ],
+      "facts": "Star: every device cables to one switch. Bus: one shared backbone with terminators. Ring: each device joins two neighbours. Mesh: every pair joined. Tree: a router feeds switches that feed devices. Packets follow the fewest-hop route.",
+      "example": "const n = kit.network({topology: 'star', packet: ['PC 1', 'Server']}); kit.leader('every cable runs to the switch', n + '.Switch')"
+    },
+    {
+      "id": "number-line",
+      "call": "kit.numberLine",
+      "mode": "2d",
+      "kind": "part",
+      "domain": "math",
+      "summary": "A number line with auto ticks, marked points, shaded inequalities (open/closed ends) and hops for + and −.",
+      "aliases": [
+        "number line",
+        "integers",
+        "negative numbers",
+        "inequality",
+        "interval",
+        "fractions on a line",
+        "counting on",
+        "solution set"
+      ],
+      "answers": [
+        "how do I show x > 3 on a number line",
+        "what is -3 + 5",
+        "where does 3/4 go between 0 and 1",
+        "what is the difference between an open and a closed circle"
+      ],
+      "anchors": [
+        {
+          "name": "n0",
+          "note": "the tick at 0; every tick has one: n3, n-2, n2_5 for 2.5, n0_75 for 3/4"
+        },
+        {
+          "name": "shade",
+          "note": "the middle of the shaded interval (shade2 for a second one)"
+        },
+        {
+          "name": "low",
+          "note": "the left end of the shaded interval: its open or closed circle"
+        },
+        {
+          "name": "high",
+          "note": "the right end of the shaded interval: its open or closed circle"
+        }
+      ],
+      "params": [
+        {
+          "name": "from, to",
+          "note": "the ends of the line; left out, they fit the points, shading and hops",
+          "default": "-5, 5"
+        },
+        {
+          "name": "step",
+          "note": "the gap between ticks, like 1, 0.5, 10; left out, a tidy one is chosen"
+        },
+        {
+          "name": "denominator",
+          "note": "ticks in fractions of 1, labelled as fractions: 4 gives 1/4, 1/2, 3/4",
+          "range": [
+            2,
+            12
+          ]
+        },
+        {
+          "name": "points",
+          "note": "up to 8 marked numbers: 2, '3/4', -1.5 or {value, label, color, open}; anchors p1, p2..."
+        },
+        {
+          "name": "shade",
+          "note": "an inequality to shade: 'x >= 2', '-1 < x <= 3', 'x < 0 or x > 4'"
+        },
+        {
+          "name": "hops",
+          "note": "a sum to show as hops: '-3 + 5', '2 - 7', '-1 + (-3)'; anchors hop1, hop2..., begin, result"
+        }
+      ],
+      "facts": "A closed (filled) circle means the end is included (≤, ≥); an open circle means it is not (<, >). An arrow on the shading means it goes on forever. Adding a positive number hops right; subtracting hops left; adding a negative hops left.",
+      "example": "const n = kit.numberLine({shade: '-1 < x <= 3'}); kit.leader('open circle: −1 is not included', n + '.low')"
+    },
+    {
+      "id": "orbit",
+      "mode": "3d",
+      "kind": "mechanism",
+      "domain": "space",
+      "call": "kit3d.orbit",
+      "summary": "Moves a part round a focus on a Kepler ellipse: moons, planets, satellites. Fast at periapsis.",
+      "aliases": [
+        "orbital motion",
+        "kepler orbit",
+        "revolve",
+        "planet orbit",
+        "satellite orbit"
+      ],
+      "answers": [
+        "how does the moon orbit the earth",
+        "why are planets faster when close to the sun",
+        "show a satellite orbit"
+      ],
+      "anchors": [],
+      "params": [
+        {
+          "name": "part",
+          "note": "id of the body that moves"
+        },
+        {
+          "name": "around",
+          "note": "id or [x, y, z] of the focus (the central body); default the origin"
+        },
+        {
+          "name": "a, e",
+          "note": "semi-major axis (metres) and eccentricity 0..0.99",
+          "range": [
+            0,
+            0.99
+          ],
+          "default": "e 0"
+        },
+        {
+          "name": "period",
+          "note": "seconds per orbit, number or slider name"
+        },
+        {
+          "name": "phase, inclination",
+          "note": "degrees: start position, plane tilt"
+        },
+        {
+          "name": "axis",
+          "note": "orbit plane normal x, y or z",
+          "default": "y"
+        }
+      ],
+      "facts": "The part's resting position is replaced by the orbit. Closest point at +x of the focus. Stack orbits for a moon of a moon.",
+      "example": "kit3d.capsule({id: 'sun', radius: 0.1, length: 0.2, material: 'brass'}); kit3d.capsule({id: 'planet', radius: 0.03, length: 0.06, material: 'steel'}); kit3d.orbit({part: 'planet', around: 'sun', a: 0.6, e: 0.4, period: 8})"
+    },
+    {
+      "id": "orbit-ring",
+      "mode": "3d",
+      "kind": "part",
+      "domain": "space",
+      "call": "kit3d.orbitRing",
+      "summary": "A thin closed ring along an elliptical orbit, with the central body at one focus.",
+      "aliases": [
+        "orbit",
+        "elliptical orbit",
+        "orbital path",
+        "kepler orbit",
+        "planet path"
+      ],
+      "answers": [
+        "show a planet's orbit around the sun",
+        "draw an elliptical orbit",
+        "show periapsis and apoapsis"
+      ],
+      "anchors": [
+        {
+          "name": "focus",
+          "note": "the origin, where the central body sits"
+        },
+        {
+          "name": "periapsis",
+          "note": "closest point to the focus"
+        },
+        {
+          "name": "apoapsis",
+          "note": "farthest point from the focus"
+        }
+      ],
+      "params": [
+        {
+          "name": "a",
+          "note": "semi-major axis, metres",
+          "default": "1"
+        },
+        {
+          "name": "e",
+          "note": "eccentricity: 0 is a circle, 0.95 is very elongated",
+          "range": [
+            0,
+            0.95
+          ],
+          "default": "0"
+        },
+        {
+          "name": "tube",
+          "note": "metres: ring radius, under the periapsis distance",
+          "default": "a / 500"
+        },
+        {
+          "name": "axis",
+          "note": "x, y or z: the normal of the orbit's plane",
+          "default": "y"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray, anchors",
+          "note": "placement: metres, degrees, a material preset name"
+        }
+      ],
+      "facts": "A closed solid tube. Periapsis is a(1 - e) from the focus, apoapsis a(1 + e).",
+      "example": "kit3d.orbitRing({id: 'orbit', a: 1, e: 0.4, tube: 0.004, material: {preset: 'paint', color: '#f1c40f'}})"
+    },
+    {
+      "id": "oscillator",
+      "mode": "3d",
+      "kind": "mechanism",
+      "domain": "physics",
+      "call": "kit3d.oscillator",
+      "summary": "A damped, optionally driven spring-mass: the part bobs about its place (RK4). Pendulum-like, resonance.",
+      "aliases": [
+        "spring mass",
+        "harmonic oscillator",
+        "vibration",
+        "resonance",
+        "damped oscillation",
+        "bob"
+      ],
+      "answers": [
+        "what is simple harmonic motion",
+        "show resonance",
+        "how does damping stop a spring bouncing"
+      ],
+      "anchors": [],
+      "params": [
+        {
+          "name": "part",
+          "note": "id of the mass that moves"
+        },
+        {
+          "name": "along",
+          "note": "axis it moves along: x, y or z",
+          "default": "x"
+        },
+        {
+          "name": "mass, k",
+          "note": "kg and spring constant N/m (period = 2 pi sqrt(mass / k))",
+          "default": "1, 40"
+        },
+        {
+          "name": "damping",
+          "note": "N s/m; 0 never stops, large stops without bobbing",
+          "default": "0.5"
+        },
+        {
+          "name": "amplitude",
+          "note": "start displacement, metres",
+          "default": "0.1"
+        },
+        {
+          "name": "driveFreq, driveForce",
+          "note": "Hz and N of a push on it; near sqrt(k/mass)/(2 pi) is resonance",
+          "default": "0"
+        }
+      ],
+      "facts": "Each number may be a slider name. Draw the spring yourself (kit3d.spring) if you want one; this moves only the mass.",
+      "example": "kit3d.box({id: 'block', size: [0.08, 0.08, 0.08], material: 'brass'}); kit3d.oscillator({part: 'block', along: 'y', mass: 1, k: 40, damping: 0.3, amplitude: 0.1})"
+    },
+    {
+      "id": "packet",
+      "call": "kit.packet",
+      "mode": "2d",
+      "kind": "part",
+      "domain": "computing",
+      "summary": "A network packet: IPv4, IPv6, TCP, UDP or Ethernet header fields and payload, or data wrapped in headers.",
+      "aliases": [
+        "packet",
+        "packet header",
+        "ip header",
+        "tcp header",
+        "udp header",
+        "ethernet frame",
+        "frame",
+        "encapsulation",
+        "protocol header",
+        "datagram",
+        "segment"
+      ],
+      "answers": [
+        "what is actually inside a packet sent over the internet",
+        "how does data get wrapped in headers as it goes down the network layers",
+        "what information is in an IP header",
+        "how does a router know where to send my data"
+      ],
+      "anchors": [
+        {
+          "name": "header",
+          "note": "the middle of the header"
+        },
+        {
+          "name": "data",
+          "note": "the payload (the data carried)"
+        },
+        {
+          "name": "field1",
+          "note": "fields by number; each also answers to its name in camelCase: sourcePort, destinationAddress, timeToLive (ttl), flags"
+        },
+        {
+          "name": "sourcePort",
+          "note": "a field by name (tcp and udp)"
+        },
+        {
+          "name": "destinationPort",
+          "note": "a field by name (tcp and udp)"
+        },
+        {
+          "name": "sequenceNumber",
+          "note": "a field by name (tcp)"
+        }
+      ],
+      "params": [
+        {
+          "name": "preset",
+          "note": "'ipv4', 'ipv6', 'tcp', 'udp' or 'ethernet': the real protocol's fields in order"
+        },
+        {
+          "name": "fields",
+          "note": "your own instead: [{name: 'Type', bits: 8}, ...] (32-bit rows) or [{name: 'Dest', bytes: 6}, ...] (one row)"
+        },
+        {
+          "name": "view",
+          "note": "'fields' (default) or 'encapsulation': data wrapped in transport, IP and Ethernet headers"
+        },
+        {
+          "name": "transport",
+          "note": "with encapsulation: 'tcp' (default) or 'udp'"
+        },
+        {
+          "name": "data",
+          "note": "what the payload is called, like 'HTTP request'",
+          "default": "'Data'"
+        }
+      ],
+      "facts": "IPv4: 20-byte header (5 words) plus options; TTL drops by 1 at each router. TCP: 20-byte header; flags are CWR ECE URG ACK PSH RST SYN FIN. UDP: 8-byte header. Ethernet II: 6-byte destination and source MACs, 2-byte EtherType, 46-1500 bytes payload, 4-byte FCS (preamble not shown).",
+      "example": "const p = kit.packet({preset: 'tcp'}); kit.leader('which app gets it, like 443 for HTTPS', p + '.destinationPort')"
+    },
+    {
+      "id": "ph-scale",
+      "call": "kit.phScale",
+      "mode": "2d",
+      "kind": "part",
+      "domain": "chemistry",
+      "summary": "The pH scale 0-14 in universal indicator colours, neutral 7 marked, with everyday substances placed on it.",
+      "aliases": [
+        "ph",
+        "acidity",
+        "alkalinity",
+        "acids and bases",
+        "universal indicator",
+        "litmus",
+        "acidic",
+        "alkaline",
+        "basic"
+      ],
+      "answers": [
+        "is lemon juice more acidic than coffee",
+        "what does the pH number mean",
+        "why is bleach dangerous to touch",
+        "what colour does universal indicator turn"
+      ],
+      "anchors": [
+        {
+          "name": "ph0",
+          "note": "the pH 0 cell (ph0 to ph14 for each number)"
+        },
+        {
+          "name": "ph7",
+          "note": "the pH 7 cell"
+        },
+        {
+          "name": "ph14",
+          "note": "the pH 14 cell"
+        },
+        {
+          "name": "neutral",
+          "note": "pH 7, neutral"
+        },
+        {
+          "name": "acidic",
+          "note": "the acidic side (below 7)"
+        },
+        {
+          "name": "alkaline",
+          "note": "the alkaline (basic) side (above 7)"
+        },
+        {
+          "name": "lemonJuice",
+          "note": "each marker by its name in camelCase (bleach, pureWater, myLabel)"
+        }
+      ],
+      "params": [
+        {
+          "name": "markers",
+          "note": "true for a common set, or a list of names and {ph, label}: battery acid, stomach acid, lemon juice, cola, vinegar, orange juice, tomato juice, acid rain, black coffee, rain, milk, pure water, blood, seawater, baking soda, milk of magnesia, ammonia, bleach, drain cleaner"
+        },
+        {
+          "name": "o",
+          "note": "place: {slot, at, span}"
+        }
+      ],
+      "facts": "pH < 7 acidic, 7 neutral, > 7 alkaline (basic); each step is 10x in hydrogen-ion concentration. Approximate pH: stomach acid 1.5, lemon juice 2, vinegar 2.9, coffee 5, rain 5.6, milk 6.6, pure water 7, blood 7.4, seawater 8.1, baking soda 8.3, ammonia 11.6, bleach 12.5.",
+      "example": "const s = kit.phScale({markers: ['lemon juice', 'pure water', 'bleach']}); kit.leader('10x more acidic per step', s + '.acidic')"
+    },
+    {
+      "id": "pipe",
+      "domain": "mechanics",
+      "summary": "A capped round pipe along a smooth path of points: pipes, hoses, fuel lines, wires, cables.",
+      "aliases": [
+        "hose",
+        "fuel line",
+        "wire",
+        "cable",
+        "tube path",
+        "conduit"
+      ],
+      "answers": [
+        "route a pipe between two parts",
+        "show a fuel line",
+        "draw a cable"
+      ],
+      "anchors": [
+        {
+          "name": "start",
+          "note": "first point"
+        },
+        {
+          "name": "end",
+          "note": "last point"
+        },
+        {
+          "name": "mid",
+          "note": "middle point"
+        }
+      ],
+      "params": [
+        {
+          "name": "points",
+          "note": "[[x, y, z], ...] metres, at least two"
+        },
+        {
+          "name": "radius",
+          "note": "metres"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray, anchors",
+          "note": "placement: metres, degrees, a material preset name"
+        }
+      ],
+      "facts": "Route from port to port along the structure, never through a part.",
+      "example": "kit3d.pipe({id: 'line', points: [[0, 0, 0], [0.1, 0.05, 0], [0.2, 0.05, 0.05]], radius: 0.006, material: 'copper'})",
+      "mode": "3d",
+      "kind": "part",
+      "call": "kit3d.pipe"
+    },
+    {
+      "id": "planet",
+      "mode": "3d",
+      "kind": "part",
+      "domain": "space",
+      "call": "kit3d.planet",
+      "summary": "A textured planet, moon or sun at real size, with optional tilted rings and an atmosphere glow.",
+      "aliases": [
+        "earth",
+        "jupiter",
+        "saturn",
+        "mars",
+        "moon",
+        "sun",
+        "gas giant"
+      ],
+      "answers": [
+        "show Saturn with its rings",
+        "draw the Earth with its axial tilt",
+        "compare the planets of the solar system"
+      ],
+      "anchors": [
+        {
+          "name": "north",
+          "note": "north pole, leaning with the axial tilt"
+        },
+        {
+          "name": "south",
+          "note": "south pole"
+        },
+        {
+          "name": "equator",
+          "note": "point on the equator"
+        }
+      ],
+      "params": [
+        {
+          "name": "name",
+          "note": "mercury..neptune, moon, sun",
+          "default": "earth"
+        },
+        {
+          "name": "radius",
+          "note": "metres; default real (Earth 6.371e6)",
+          "default": "real"
+        },
+        {
+          "name": "bands",
+          "note": "latitude stripes on gas giants",
+          "range": [
+            0,
+            60
+          ],
+          "default": "per planet"
+        },
+        {
+          "name": "rings",
+          "note": "true adds rings",
+          "default": "saturn only"
+        },
+        {
+          "name": "atmosphere",
+          "note": "glow shell",
+          "default": "earth, venus, mars"
+        },
+        {
+          "name": "tilt",
+          "note": "axial tilt in degrees",
+          "default": "real"
+        },
+        {
+          "name": "id, at, rotate, parent, explode, anchors",
+          "note": "placement, metres"
+        }
+      ],
+      "facts": "Real radius and axial tilt per body. Rings are a thin closed solid in the equator plane; the atmosphere is a larger transparent shell.",
+      "example": "kit3d.planet({id: 'saturn', name: 'saturn'})"
+    },
+    {
+      "id": "plot",
+      "call": "kit.plot",
+      "mode": "2d",
+      "kind": "part",
+      "domain": "math",
+      "summary": "A graph of y = f(x) that traces itself in, with optional sample dots, a ghost line and axis labels.",
+      "aliases": [
+        "graph",
+        "chart",
+        "function",
+        "curve",
+        "line graph",
+        "sine curve",
+        "exponential"
+      ],
+      "answers": [
+        "what does exponential growth look like",
+        "graph of sin x",
+        "how does speed change over time"
+      ],
+      "anchors": [
+        {
+          "name": "origin",
+          "note": "where the axes meet"
+        },
+        {
+          "name": "start",
+          "note": "the first point of the curve"
+        },
+        {
+          "name": "end",
+          "note": "the last point of the curve"
+        },
+        {
+          "name": "peak",
+          "note": "the highest point of the curve"
+        },
+        {
+          "name": "trough",
+          "note": "the lowest point of the curve"
+        }
+      ],
+      "params": [
+        {
+          "name": "fn",
+          "note": "a function of x, like x => Math.sin(x); must stay finite"
+        },
+        {
+          "name": "x",
+          "note": "[from, to]",
+          "default": "[0, 1]"
+        },
+        {
+          "name": "dots",
+          "note": "how many sample dots"
+        },
+        {
+          "name": "ghost",
+          "note": "true shows the whole curve faintly first"
+        },
+        {
+          "name": "label, xLabel, yLabel",
+          "note": "short text for the curve and axes"
+        }
+      ],
+      "example": "const p = kit.plot(x => Math.sin(x), {x: [0, 6.28], label: 'y = sin x', xLabel: 'x'}); kit.leader('highest point', p + '.peak')"
+    },
+    {
+      "id": "plume",
+      "domain": "physics",
+      "summary": "A glowing exhaust plume with turbulence and shock diamonds from a nozzle: rockets, jets, afterburners.",
+      "aliases": [
+        "exhaust",
+        "rocket flame",
+        "jet exhaust",
+        "afterburner",
+        "thrust",
+        "shock diamonds"
+      ],
+      "answers": [
+        "how does a rocket engine work",
+        "show rocket exhaust",
+        "what are shock diamonds"
+      ],
+      "anchors": [],
+      "params": [
+        {
+          "name": "radius",
+          "note": "nozzle exit radius, metres"
+        },
+        {
+          "name": "length",
+          "note": "metres, default 12 x radius"
+        },
+        {
+          "name": "kind",
+          "note": "rocket or jet"
+        },
+        {
+          "name": "power",
+          "note": "throttle 0..1, or a slider name"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray, anchors",
+          "note": "placement: metres, degrees, a material preset name"
+        }
+      ],
+      "facts": "Points down -Y from at: put at on the nozzle exit and rotate to aim it. Not counted when the view is fitted.",
+      "example": "kit3d.lathe({id: 'nozzle', profile: [[0.04, 0.3], [0.06, 0.3], [0.03, 0.2], [0.12, 0], [0.11, 0], [0.025, 0.2], [0.04, 0.29]], material: 'inconel'}); kit3d.plume({id: 'exhaust', radius: 0.11, length: 1.4, power: 1})",
+      "mode": "3d",
+      "kind": "part",
+      "call": "kit3d.plume"
+    },
+    {
+      "id": "ppf",
+      "call": "kit.ppf",
+      "mode": "2d",
+      "kind": "part",
+      "domain": "economics",
+      "summary": "Production possibility frontier: bowed-out curve, inefficient point inside, unattainable outside, growth shift.",
+      "aliases": [
+        "production possibility frontier",
+        "production possibilities curve",
+        "PPC",
+        "PPF",
+        "opportunity cost",
+        "trade-off",
+        "guns and butter",
+        "scarcity",
+        "economic growth"
+      ],
+      "answers": [
+        "what is opportunity cost",
+        "why can't a country just make more of everything",
+        "what does economic growth look like on a graph",
+        "why does making more of one thing cost more and more of another"
+      ],
+      "anchors": [
+        {
+          "name": "frontier",
+          "note": "on the frontier curve, upper part"
+        },
+        {
+          "name": "efficient",
+          "note": "point A on the frontier: all resources used"
+        },
+        {
+          "name": "efficient2",
+          "note": "point B on the frontier, more of the x good than A"
+        },
+        {
+          "name": "inefficient",
+          "note": "the point inside the frontier: idle or wasted resources"
+        },
+        {
+          "name": "unattainable",
+          "note": "the point outside the frontier: not possible with today's resources"
+        },
+        {
+          "name": "newFrontier",
+          "note": "on the shifted-out frontier after growth (the frontier without growth)"
+        },
+        {
+          "name": "opportunityCost",
+          "note": "the drop in the y good to get more of the x good, between A and B"
+        },
+        {
+          "name": "xIntercept",
+          "note": "all resources on the x good"
+        },
+        {
+          "name": "yIntercept",
+          "note": "all resources on the y good"
+        },
+        {
+          "name": "xAxis",
+          "note": "the horizontal axis (the x good)"
+        },
+        {
+          "name": "yAxis",
+          "note": "the vertical axis (the y good)"
+        }
+      ],
+      "params": [
+        {
+          "name": "x, y",
+          "note": "names of the two goods, for the axes",
+          "default": "'Consumer goods', 'Capital goods'"
+        },
+        {
+          "name": "growth",
+          "note": "true draws a second frontier shifted outward (more resources or better technology)",
+          "default": "false"
+        },
+        {
+          "name": "cost",
+          "note": "true marks the opportunity cost between A and B: the y good given up for more x",
+          "default": "true"
+        },
+        {
+          "name": "points",
+          "note": "false hides the inside and outside points and their names",
+          "default": "true"
+        }
+      ],
+      "facts": "The frontier is concave (bowed out) because resources are not equally good at making both goods, so opportunity cost rises along it. Points on it are efficient, inside are inefficient (unemployment, idle factories), outside are unattainable. Growth shifts the whole frontier out. The slope at a point is the opportunity cost of one more unit of the x good.",
+      "example": "const f = kit.ppf({x: 'Pizza', y: 'Robots'}); kit.leader('to get more pizza, give up robots', f + '.opportunityCost')"
+    },
+    {
+      "id": "pulse",
+      "mode": "3d",
+      "kind": "mechanism",
+      "domain": "biology",
+      "call": "kit3d.pulse",
+      "summary": "Swells and relaxes a part at a rate per minute: a beating heart (lub-dub) or a breathing lung.",
+      "aliases": [
+        "heartbeat",
+        "breathing",
+        "throb",
+        "beat",
+        "inflate and deflate"
+      ],
+      "answers": [
+        "how does the heart beat",
+        "show lungs breathing",
+        "make something pulse"
+      ],
+      "anchors": [],
+      "params": [
+        {
+          "name": "part",
+          "note": "id of the part that swells"
+        },
+        {
+          "name": "rate",
+          "note": "per minute: heartbeat 72, breaths 14; number or slider name"
+        },
+        {
+          "name": "amount",
+          "note": "scale change, 0 to 0.5",
+          "range": [
+            0,
+            0.5
+          ],
+          "default": "0.1"
+        },
+        {
+          "name": "shape",
+          "note": "beat (sharp lub-dub) or breath (smooth sine)",
+          "default": "beat"
+        }
+      ],
+      "facts": "Scales about the part's origin from its rest scale, so it returns to the exact rest size each cycle. Slow it down to show it.",
+      "example": "kit3d.capsule({id: 'heart', radius: 0.05, length: 0.12, material: {preset: 'paint', color: '#b3262e'}}); kit3d.pulse({part: 'heart', rate: 72, amount: 0.15})"
+    },
+    {
+      "id": "queue",
+      "call": "kit.queue",
+      "mode": "2d",
+      "kind": "part",
+      "domain": "computing",
+      "summary": "A queue data structure (first in, first out): items in a line, front and rear marked, enqueue or dequeue animated.",
+      "aliases": [
+        "queue",
+        "fifo",
+        "first in first out",
+        "enqueue and dequeue",
+        "print queue",
+        "message queue",
+        "waiting line",
+        "buffer",
+        "job queue"
+      ],
+      "answers": [
+        "how does a printer decide which document to print first",
+        "what does first in first out mean",
+        "how do computers handle requests waiting in line",
+        "what is the difference between a stack and a queue"
+      ],
+      "anchors": [
+        {
+          "name": "front",
+          "note": "the item served next (after the operation)"
+        },
+        {
+          "name": "rear",
+          "note": "the item that joined last"
+        },
+        {
+          "name": "item1",
+          "note": "items by number from the front, as listed"
+        },
+        {
+          "name": "new",
+          "note": "with enqueue or dequeue: the item that moved"
+        },
+        {
+          "name": "op",
+          "note": "with an op: the middle of the operation's arrow"
+        }
+      ],
+      "params": [
+        {
+          "name": "items",
+          "note": "0 to 7 short items, front first"
+        },
+        {
+          "name": "op",
+          "note": "'enqueue' (joins at the rear), 'dequeue' (leaves from the front) or 'peek'"
+        },
+        {
+          "name": "value",
+          "note": "what enqueue adds"
+        },
+        {
+          "name": "items count",
+          "note": "at most 7, or 6 when enqueueing",
+          "range": [
+            0,
+            7
+          ]
+        }
+      ],
+      "facts": "Enqueue adds at the rear; dequeue removes from the front, the item that has waited longest (FIFO); peek reads the front without removing it.",
+      "example": "const q = kit.queue({items: ['report.pdf', 'photo.jpg', 'essay.docx'], op: 'enqueue', value: 'ticket.pdf'}); kit.leader('printing now', q + '.front')"
+    },
+    {
+      "id": "reaction",
+      "call": "kit.reaction",
+      "mode": "2d",
+      "kind": "part",
+      "domain": "chemistry",
+      "summary": "A chemical equation, reactants → products with coefficients and states, checked atom by atom for balance.",
+      "aliases": [
+        "chemical equation",
+        "balanced equation",
+        "balancing equations",
+        "word equation",
+        "reactants and products",
+        "chemical reaction",
+        "reversible reaction",
+        "combustion",
+        "neutralisation"
+      ],
+      "answers": [
+        "what happens when hydrogen burns in oxygen",
+        "how do I balance a chemical equation",
+        "what is made when an acid reacts with a base",
+        "why must atoms be the same on both sides of an equation"
+      ],
+      "anchors": [
+        {
+          "name": "reactant1",
+          "note": "the first reactant (reactant2, reactant3 ... for the others)"
+        },
+        {
+          "name": "reactant2",
+          "note": "the second reactant"
+        },
+        {
+          "name": "product1",
+          "note": "the first product (product2 ... for the others)"
+        },
+        {
+          "name": "arrow",
+          "note": "the reaction arrow"
+        },
+        {
+          "name": "status",
+          "note": "the balanced / not balanced line"
+        }
+      ],
+      "params": [
+        {
+          "name": "equation",
+          "note": "text like '2H2 + O2 -> 2H2O'; states (s) (l) (g) (aq); ions as Cu^{2+} or Na+; <=> for reversible"
+        },
+        {
+          "name": "label",
+          "note": "text above the arrow: 'heat', 'catalyst', 'light'"
+        },
+        {
+          "name": "below",
+          "note": "text under the arrow, like 'ΔH = −286 kJ/mol'"
+        },
+        {
+          "name": "tally",
+          "note": "true counts each element on both sides under the equation",
+          "default": "false"
+        },
+        {
+          "name": "o",
+          "note": "place: {slot, at, span}"
+        }
+      ],
+      "facts": "Parses formulas with brackets and hydrates (Ca(OH)2, CuSO4·5H2O) and counts atoms per element times coefficient on each side; also checks charge. An unbalanced equation is drawn with a red 'not balanced' line naming the elements that differ.",
+      "example": "const r = kit.reaction('2H2(g) + O2(g) -> 2H2O(l)', {tally: true}); kit.leader('coefficient: 2 molecules', r + '.reactant1')"
+    },
+    {
+      "id": "ribbon",
+      "mode": "3d",
+      "kind": "part",
+      "domain": "biology",
+      "call": "kit3d.ribbon",
+      "summary": "A flat ribbon along a curve, optional arrowhead: protein beta strands and alpha-helix cartoons.",
+      "aliases": [
+        "beta strand",
+        "alpha helix ribbon",
+        "protein cartoon",
+        "ribbon diagram"
+      ],
+      "answers": [
+        "draw a beta strand arrow",
+        "make an alpha helix cartoon"
+      ],
+      "anchors": [
+        {
+          "name": "start",
+          "note": "first point"
+        },
+        {
+          "name": "end",
+          "note": "last point (the arrow tip)"
+        }
+      ],
+      "params": [
+        {
+          "name": "points",
+          "note": "[[x, y, z], ...] metres; a smooth curve passes through them"
+        },
+        {
+          "name": "width",
+          "note": "metres",
+          "default": "0.02"
+        },
+        {
+          "name": "thickness",
+          "note": "metres",
+          "default": "0.2 * width"
+        },
+        {
+          "name": "arrow",
+          "note": "head 1.8 * width wide, narrowing to a point",
+          "default": "false"
+        },
+        {
+          "name": "twist",
+          "note": "degrees of roll about the curve over its length",
+          "default": "0"
+        },
+        {
+          "name": "segments",
+          "note": "rings along the curve",
+          "range": [
+            10,
+            400
+          ]
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray, anchors",
+          "note": "placement, material"
+        }
+      ],
+      "facts": "A closed solid with flat ends. Helix: points [r cos t, 0.15 t / 2pi, r sin t].",
+      "example": "kit3d.ribbon({id: 'strand', points: [[0, 0, 0], [0.1, 0.02, 0], [0.2, 0, 0], [0.3, 0.02, 0]], width: 0.04, arrow: true})"
+    },
+    {
+      "id": "right-triangle",
+      "call": "kit.rightTriangle",
+      "mode": "2d",
+      "kind": "part",
+      "domain": "math",
+      "summary": "A true-to-scale right triangle with θ, sides named opposite/adjacent/hypotenuse, Pythagoras and SOH CAH TOA.",
+      "aliases": [
+        "right angled triangle",
+        "pythagoras",
+        "pythagorean theorem",
+        "trigonometry",
+        "soh cah toa",
+        "hypotenuse",
+        "opposite and adjacent",
+        "sin cos tan"
+      ],
+      "answers": [
+        "which side is the opposite and which is the adjacent",
+        "how do I find the missing side of a right triangle",
+        "what does soh cah toa mean",
+        "what is the hypotenuse"
+      ],
+      "anchors": [
+        {
+          "name": "hypotenuse",
+          "note": "the middle of the longest side, across from the right angle"
+        },
+        {
+          "name": "opposite",
+          "note": "the middle of the side across from θ"
+        },
+        {
+          "name": "adjacent",
+          "note": "the middle of the side next to θ that is not the hypotenuse"
+        },
+        {
+          "name": "theta",
+          "note": "inside the angle θ"
+        },
+        {
+          "name": "rightAngle",
+          "note": "the right-angle square"
+        },
+        {
+          "name": "otherAngle",
+          "note": "inside the third angle (90° − θ)"
+        },
+        {
+          "name": "A",
+          "note": "corner A, bottom left (B is the top, C the right angle)"
+        }
+      ],
+      "params": [
+        {
+          "name": "opposite, adjacent, hypotenuse",
+          "note": "lengths relative to θ; give two and the third is worked out, or all three to check them"
+        },
+        {
+          "name": "degrees",
+          "note": "the size of θ, when you give one length or none",
+          "range": [
+            1,
+            89
+          ]
+        },
+        {
+          "name": "theta",
+          "note": "where θ sits: 'A' (bottom left, default) or 'B' (top); moving it swaps opposite and adjacent"
+        },
+        {
+          "name": "ratios",
+          "note": "true writes sin, cos and tan of θ beside it, with the numbers when lengths are known"
+        },
+        {
+          "name": "roles",
+          "note": "false hides the words hypotenuse, opposite, adjacent",
+          "default": "true"
+        },
+        {
+          "name": "letters",
+          "note": "true labels the corners A, B, C"
+        }
+      ],
+      "facts": "The hypotenuse is always across from the right angle and is the longest side. Opposite is across from θ; adjacent touches θ. a² + b² = c². sin θ = opp/hyp, cos θ = adj/hyp, tan θ = opp/adj (SOH CAH TOA). The two acute angles add to 90°.",
+      "example": "const t = kit.rightTriangle({opposite: 3, adjacent: 4, ratios: true}); kit.leader('always the longest side', t + '.hypotenuse')"
+    },
+    {
+      "id": "rotor",
+      "domain": "mechanics",
+      "summary": "A ring of twisted, cambered airfoil blades: a fan, propeller, compressor or turbine stage.",
+      "aliases": [
+        "fan",
+        "propeller",
+        "turbine",
+        "compressor stage",
+        "impeller",
+        "blades"
+      ],
+      "answers": [
+        "how does a jet engine work",
+        "show a fan",
+        "make a propeller"
+      ],
+      "anchors": [
+        {
+          "name": "tip",
+          "note": "blade tip radius"
+        },
+        {
+          "name": "hub",
+          "note": "blade root radius"
+        }
+      ],
+      "params": [
+        {
+          "name": "count",
+          "note": "blade count",
+          "range": [
+            2,
+            80
+          ],
+          "default": "24"
+        },
+        {
+          "name": "inner, outer",
+          "note": "root and tip radius, metres"
+        },
+        {
+          "name": "chord, twist, pitch, camber, thick",
+          "note": "blade shape; chord can be [root, tip]"
+        },
+        {
+          "name": "axis",
+          "note": "x, y or z"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray, anchors",
+          "note": "placement: metres, degrees, a material preset name"
+        }
+      ],
+      "example": "kit3d.rotor({id: 'fan', count: 18, inner: 0.15, outer: 0.6, twist: 0.7, axis: 'z', material: 'titanium'}); kit3d.spin({part: 'fan', rpm: 20})",
+      "mode": "3d",
+      "kind": "part",
+      "call": "kit3d.rotor"
+    },
+    {
+      "id": "sequence",
+      "call": "kit.sequence",
+      "mode": "2d",
+      "kind": "part",
+      "domain": "computing",
+      "summary": "A sequence diagram: lifelines (Browser, DNS, Server...) and the messages between them in time order, replies dashed.",
+      "aliases": [
+        "sequence diagram",
+        "client server diagram",
+        "request response",
+        "message flow",
+        "handshake",
+        "tcp handshake",
+        "http request",
+        "login flow",
+        "protocol exchange",
+        "uml sequence"
+      ],
+      "answers": [
+        "what happens when I type a URL into my browser",
+        "how does the TCP three-way handshake work",
+        "what happens when I log in to a website",
+        "how does a web page get from the server to me"
+      ],
+      "anchors": [
+        {
+          "name": "actor1",
+          "note": "the lifelines' name boxes by number, left to right; each also answers to its name ('Browser', 'DNS')"
+        },
+        {
+          "name": "actor2",
+          "note": "the second lifeline"
+        },
+        {
+          "name": "msg1",
+          "note": "the middle of each message arrow, by number in time order"
+        },
+        {
+          "name": "msg2",
+          "note": "the second message"
+        }
+      ],
+      "params": [
+        {
+          "name": "actors",
+          "note": "2 to 6 lifeline names, left to right; left out, they come from the messages in order"
+        },
+        {
+          "name": "messages",
+          "note": "1 to 16, in order: 'Browser -> DNS: where is example.com?' ('-->' for a reply), or {from, to, label, reply: true}; from = to is a self-call"
+        },
+        {
+          "name": "activations",
+          "note": "false hides the bars that show a lifeline busy between a request and its reply",
+          "default": "true"
+        },
+        {
+          "name": "numbered",
+          "note": "true puts 1, 2, 3 before the labels",
+          "default": "false"
+        }
+      ],
+      "facts": "Time runs down the page. Solid arrows are requests or calls; dashed arrows are replies. A bar on a lifeline runs from the request it receives to the reply it sends.",
+      "example": "const s = kit.sequence({messages: ['Browser -> DNS: where is example.com?', 'DNS --> Browser: 93.184.215.14', 'Browser -> Server: GET /index.html', 'Server --> Browser: 200 OK + page']}); kit.leader('the address book of the internet', s + '.DNS')"
+    },
+    {
+      "id": "shaft",
+      "domain": "mechanics",
+      "summary": "A solid round bar with chamfered ends: a shaft, axle, pin or rod.",
+      "aliases": [
+        "axle",
+        "rod",
+        "pin",
+        "spindle",
+        "crankshaft journal"
+      ],
+      "answers": [
+        "show a drive shaft",
+        "make an axle"
+      ],
+      "anchors": [
+        {
+          "name": "start",
+          "note": "one end"
+        },
+        {
+          "name": "end",
+          "note": "other end"
+        }
+      ],
+      "params": [
+        {
+          "name": "radius, length",
+          "note": "metres"
+        },
+        {
+          "name": "axis",
+          "note": "x, y or z"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray, anchors",
+          "note": "placement: metres, degrees, a material preset name"
+        }
+      ],
+      "facts": "Round parts run along axis (x, y or z; default y).",
+      "example": "kit3d.shaft({id: 'axle', radius: 0.01, length: 0.3, axis: 'x', material: 'steel'})",
+      "mode": "3d",
+      "kind": "part",
+      "call": "kit3d.shaft"
+    },
+    {
+      "id": "shell",
+      "domain": "mechanics",
+      "summary": "A hollow round casing with wall thickness: nacelles, housings, cups, ducts.",
+      "aliases": [
+        "casing",
+        "housing",
+        "cowling",
+        "duct",
+        "hollow cylinder"
+      ],
+      "answers": [
+        "how do I make an engine casing",
+        "show a cut-open housing"
+      ],
+      "anchors": [
+        {
+          "name": "start",
+          "note": "one end on the axis"
+        },
+        {
+          "name": "end",
+          "note": "the other end"
+        }
+      ],
+      "params": [
+        {
+          "name": "profile",
+          "note": "[radius, y] points of the outer surface"
+        },
+        {
+          "name": "thickness",
+          "note": "wall, metres"
+        },
+        {
+          "name": "axis",
+          "note": "x, y or z"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray, anchors",
+          "note": "placement: metres, degrees, a material preset name"
+        }
+      ],
+      "facts": "Round parts run along axis (x, y or z; default y). Mark casings xray: true so x-ray mode shows what is inside.",
+      "example": "kit3d.shell({id: 'case', profile: [[0.1, 0], [0.12, 0.1], [0.11, 0.3]], thickness: 0.006, material: 'aluminium', xray: true})",
+      "mode": "3d",
+      "kind": "part",
+      "call": "kit3d.shell"
+    },
+    {
+      "id": "sparks",
+      "domain": "physics",
+      "summary": "A stream of hot sparks thrown from a point that fall and bounce: grinding, welding, a short circuit, a meteor hit.",
+      "aliases": [
+        "spark",
+        "welding",
+        "grinding",
+        "short circuit",
+        "embers"
+      ],
+      "answers": [
+        "show sparks from a grinder",
+        "show a welding arc"
+      ],
+      "anchors": [],
+      "params": [
+        {
+          "name": "at",
+          "note": "emitter point [x, y, z] metres"
+        },
+        {
+          "name": "rate",
+          "note": "sparks per second, or a slider name"
+        },
+        {
+          "name": "speed, dir",
+          "note": "m/s, and a direction [x, y, z] to bias them"
+        },
+        {
+          "name": "ground",
+          "note": "height they bounce at"
+        },
+        {
+          "name": "id, parent",
+          "note": ""
+        }
+      ],
+      "example": "kit3d.disc({id: 'wheel', radius: 0.1, thickness: 0.02, axis: 'z', material: 'ceramic'}); kit3d.spin({part: 'wheel', rpm: 60}); kit3d.sparks({id: 'grind', at: [0, -0.1, 0], rate: 150, speed: 2, dir: [1, -0.2, 0], ground: -0.3})",
+      "mode": "3d",
+      "kind": "part",
+      "call": "kit3d.sparks"
+    },
+    {
+      "id": "spin",
+      "domain": "mechanics",
+      "kind": "mechanism",
+      "summary": "Turns a part about its own axis at a speed in rpm, a number or a slider name.",
+      "aliases": [
+        "rotate",
+        "turn",
+        "spinner",
+        "motor",
+        "rotation"
+      ],
+      "answers": [
+        "make a wheel turn",
+        "spin a fan",
+        "animate a motor"
+      ],
+      "anchors": [],
+      "params": [
+        {
+          "name": "part",
+          "note": "id"
+        },
+        {
+          "name": "rpm",
+          "note": "number, or a param() name to follow a slider"
+        }
+      ],
+      "facts": "Show fast machines slowed (rpm 30 for a 3,000 rpm motor) and say so.",
+      "example": "kit3d.disc({id: 'wheel', radius: 0.2, thickness: 0.04, axis: 'z'}); kit3d.spin({part: 'wheel', rpm: 20})",
+      "mode": "3d",
+      "call": "kit3d.spin"
+    },
+    {
+      "id": "spring",
+      "domain": "mechanics",
+      "summary": "A coil spring from radius, wire thickness, turns and length (length can follow a slider).",
+      "aliases": [
+        "coil spring",
+        "helical spring",
+        "compression spring",
+        "valve spring",
+        "suspension spring"
+      ],
+      "answers": [
+        "show a spring",
+        "how does a valve spring work",
+        "what is Hooke's law"
+      ],
+      "anchors": [
+        {
+          "name": "start",
+          "note": "bottom"
+        },
+        {
+          "name": "end",
+          "note": "top"
+        }
+      ],
+      "params": [
+        {
+          "name": "radius, wire, turns, length",
+          "note": "coil radius, wire radius (metres), turns, free length"
+        },
+        {
+          "name": "axis",
+          "note": "x, y or z"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray, anchors",
+          "note": "placement: metres, degrees, a material preset name"
+        }
+      ],
+      "example": "kit3d.spring({id: 'spring', radius: 0.02, wire: 0.003, turns: 8, length: 0.1, material: 'steel'})",
+      "mode": "3d",
+      "kind": "part",
+      "call": "kit3d.spring"
+    },
+    {
+      "id": "stack",
+      "call": "kit.stack",
+      "mode": "2d",
+      "kind": "board",
+      "domain": "general",
+      "summary": "A whole board of 2 to 7 layers or levels, top first, each with a short note.",
+      "aliases": [
+        "layers",
+        "levels",
+        "hierarchy",
+        "tiers",
+        "stack",
+        "pyramid"
+      ],
+      "answers": [
+        "what are the layers of the internet",
+        "what are the layers of the atmosphere",
+        "how is a web app stacked"
+      ],
+      "anchors": [],
+      "params": [
+        {
+          "name": "title",
+          "note": "the subject in 3 to 6 words"
+        },
+        {
+          "name": "layers",
+          "note": "2 to 7 of {name, note}, top first"
+        },
+        {
+          "name": "caption",
+          "note": "the one sentence to remember"
+        }
+      ],
+      "example": "kit.stack({title: 'The internet in layers', layers: [{name: 'Application', note: 'web pages and email'}, {name: 'Transport', note: 'TCP splits data into packets'}, {name: 'Network', note: 'IP routes packets between networks'}, {name: 'Link', note: 'wires and radio move bits'}], caption: 'Each layer only talks to the ones next to it.'})"
+    },
+    {
+      "id": "state-machine",
+      "call": "kit.stateMachine",
+      "mode": "2d",
+      "kind": "part",
+      "domain": "computing",
+      "summary": "A state machine: states, labelled transitions, a start arrow, double-ringed accepting states and self-loops.",
+      "aliases": [
+        "state machine",
+        "finite state machine",
+        "fsm",
+        "state diagram",
+        "automaton",
+        "dfa",
+        "finite automaton",
+        "state transition diagram",
+        "states and transitions"
+      ],
+      "answers": [
+        "how does a traffic light know what colour comes next",
+        "how does a vending machine keep track of my coins",
+        "what is a finite state machine",
+        "how does a connection go from closed to open and back"
+      ],
+      "anchors": [
+        {
+          "name": "state1",
+          "note": "states by number in the order given; each also answers to its own name ('Red', 'Idle'), pinned just inside its top"
+        },
+        {
+          "name": "state2",
+          "note": "the second state"
+        },
+        {
+          "name": "t1",
+          "note": "each transition arrow by number in the order given, at its middle"
+        },
+        {
+          "name": "start",
+          "note": "the tail of the start arrow"
+        }
+      ],
+      "params": [
+        {
+          "name": "transitions",
+          "note": "1 to 16: 'Red -> Green: timer', ['Red', 'Green', 'timer'] or {from, to, label}; from = to is a self-loop"
+        },
+        {
+          "name": "states",
+          "note": "2 to 8 names; left out, they come from the transitions in order"
+        },
+        {
+          "name": "start",
+          "note": "the initial state",
+          "default": "the first state"
+        },
+        {
+          "name": "accept",
+          "note": "accepting (final) states, drawn with a double ring"
+        },
+        {
+          "name": "current",
+          "note": "a state to fill, as the one the machine is in now"
+        },
+        {
+          "name": "layout",
+          "note": "'auto', 'ring' or 'row'",
+          "default": "auto: a row for a simple chain, else a ring"
+        }
+      ],
+      "facts": "A machine is in exactly one state; a transition fires on its labelled event and moves it to the arrow's head. Accepting states (double ring) are where an input may end.",
+      "example": "const m = kit.stateMachine({transitions: ['Red -> Green: timer', 'Green -> Yellow: timer', 'Yellow -> Red: timer'], current: 'Green'}); kit.leader('cars may go', m + '.Green')"
+    },
+    {
+      "id": "steps",
+      "call": "kit.steps",
+      "mode": "2d",
+      "kind": "board",
+      "domain": "general",
+      "summary": "A whole board for a process: 2 to 6 numbered steps in order, each with a short note.",
+      "aliases": [
+        "process",
+        "sequence",
+        "procedure",
+        "pipeline",
+        "flow",
+        "stages",
+        "how it works"
+      ],
+      "answers": [
+        "how does a fridge keep food cold",
+        "what are the steps to make bread",
+        "how does a bill become a law"
+      ],
+      "anchors": [],
+      "params": [
+        {
+          "name": "title",
+          "note": "the subject in 3 to 6 words"
+        },
+        {
+          "name": "steps",
+          "note": "2 to 6 of {name, note}: name 1-3 words, note 4-9 words on what happens and why"
+        },
+        {
+          "name": "caption",
+          "note": "the one sentence to remember"
+        }
+      ],
+      "example": "kit.steps({title: 'How a fridge moves heat', steps: [{name: 'Compress', note: 'squeezing the gas makes it hot'}, {name: 'Condense', note: 'coils at the back shed that heat'}, {name: 'Expand', note: 'a valve drops the pressure, so it turns icy'}, {name: 'Evaporate', note: 'the icy liquid soaks up heat inside'}], caption: 'Heat is pumped from inside the fridge out into the room.'})"
+    },
+    {
+      "id": "supply-demand",
+      "call": "kit.supplyDemand",
+      "mode": "2d",
+      "kind": "part",
+      "domain": "economics",
+      "summary": "Supply and demand graph: curves, equilibrium price and quantity, shifts, price ceilings and floors, surplus.",
+      "aliases": [
+        "supply and demand",
+        "market equilibrium",
+        "demand curve",
+        "supply curve",
+        "price ceiling",
+        "price floor",
+        "shortage",
+        "consumer surplus",
+        "law of demand",
+        "market price"
+      ],
+      "answers": [
+        "why did egg prices go up so much",
+        "what happens when rent control caps rents",
+        "why does a minimum wage cause unemployment",
+        "how is the price of something decided"
+      ],
+      "anchors": [
+        {
+          "name": "equilibrium",
+          "note": "where the first supply and demand curves cross (P*, Q*)"
+        },
+        {
+          "name": "newEquilibrium",
+          "note": "where the curves cross after a shift (the equilibrium when nothing shifts)"
+        },
+        {
+          "name": "demand",
+          "note": "on the first demand curve, upper part"
+        },
+        {
+          "name": "supply",
+          "note": "on the first supply curve, upper part"
+        },
+        {
+          "name": "newDemand",
+          "note": "on the shifted demand curve (the demand curve when it does not shift)"
+        },
+        {
+          "name": "newSupply",
+          "note": "on the shifted supply curve (the supply curve when it does not shift)"
+        },
+        {
+          "name": "priceAxis",
+          "note": "the vertical price axis"
+        },
+        {
+          "name": "quantityAxis",
+          "note": "the horizontal quantity axis"
+        },
+        {
+          "name": "gap",
+          "note": "the middle of the shortage or surplus a price control makes (the equilibrium without one)"
+        },
+        {
+          "name": "priceControl",
+          "note": "on the price ceiling or floor line (the equilibrium without one)"
+        },
+        {
+          "name": "consumerSurplus",
+          "note": "inside the consumer surplus area, between demand and the price"
+        },
+        {
+          "name": "producerSurplus",
+          "note": "inside the producer surplus area, between the price and supply"
+        },
+        {
+          "name": "deadweightLoss",
+          "note": "inside the deadweight loss triangle a price control makes (the equilibrium without one)"
+        }
+      ],
+      "params": [
+        {
+          "name": "shift",
+          "note": "{demand: 'right'|'left', supply: 'right'|'left'}; draws D2/S2 and moves to the new equilibrium. 'increase' = right, 'decrease' = left"
+        },
+        {
+          "name": "ceiling",
+          "note": "a legal maximum price below equilibrium: true, or a price on the 0-11 axis where equilibrium is 5; shows the shortage",
+          "range": [
+            0.5,
+            10.5
+          ]
+        },
+        {
+          "name": "floor",
+          "note": "a legal minimum price above equilibrium: true, or a price on the 0-11 axis; shows the surplus",
+          "range": [
+            0.5,
+            10.5
+          ]
+        },
+        {
+          "name": "surplus",
+          "note": "true shades consumer surplus (CS), producer surplus (PS) and any deadweight loss (DWL)",
+          "default": "false"
+        },
+        {
+          "name": "good",
+          "note": "what is traded, for the quantity axis: 'eggs' gives 'Quantity of eggs'"
+        }
+      ],
+      "facts": "Demand slopes down (law of demand), supply slopes up. Equilibrium is where they cross. Demand right: P and Q rise; demand left: both fall. Supply right: P falls, Q rises; supply left: P rises, Q falls. A ceiling below P* makes a shortage (Qd > Qs); a floor above P* makes a surplus (Qs > Qd); a ceiling above P* or a floor below it does nothing.",
+      "example": "const m = kit.supplyDemand({shift: {demand: 'right'}, good: 'eggs'}); kit.leader('more buyers: price and quantity rise', m + '.newEquilibrium')"
+    },
+    {
+      "id": "surface",
+      "mode": "3d",
+      "kind": "part",
+      "domain": "math",
+      "call": "kit3d.surface",
+      "summary": "A plotted surface z = f(x, y) over a rectangle, drawn as a grid: a 3D function graph.",
+      "aliases": [
+        "function plot",
+        "3d graph",
+        "height map",
+        "surface plot",
+        "graph of f(x, y)",
+        "mesh plot"
+      ],
+      "answers": [
+        "plot a two-variable function",
+        "show a sine wave surface",
+        "draw a saddle surface"
+      ],
+      "anchors": [],
+      "params": [
+        {
+          "name": "f",
+          "note": "(x, y) => z: a JavaScript function of two numbers; bad values become 0"
+        },
+        {
+          "name": "size",
+          "note": "[width, depth] of the rectangle in model units",
+          "default": "[2, 2]"
+        },
+        {
+          "name": "resolution",
+          "note": "grid cells along each side",
+          "range": [
+            2,
+            200
+          ],
+          "default": "48"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray",
+          "note": "placement and a material preset name"
+        }
+      ],
+      "facts": "An open sheet: it has no thickness and no solid check applies. It is drawn double-sided, so both faces show.",
+      "example": "kit3d.surface({id: 's', f: (x, y) => Math.sin(x * 3) * Math.cos(y * 3) * 0.2, size: [2, 2]})"
+    },
+    {
+      "id": "sweep",
+      "mode": "3d",
+      "kind": "part",
+      "domain": "general",
+      "call": "kit3d.sweep",
+      "summary": "A round tube through points that can taper along the way, with rounded ends: vessels, axons, intestine, roots.",
+      "aliases": [
+        "tapered tube",
+        "blood vessel",
+        "artery",
+        "axon",
+        "intestine",
+        "root",
+        "tentacle",
+        "horn"
+      ],
+      "answers": [
+        "show a blood vessel",
+        "draw a nerve fibre",
+        "make a curved tapering root"
+      ],
+      "anchors": [
+        {
+          "name": "start",
+          "note": "first point"
+        },
+        {
+          "name": "mid",
+          "note": "middle point"
+        },
+        {
+          "name": "end",
+          "note": "last point"
+        }
+      ],
+      "params": [
+        {
+          "name": "points",
+          "note": "[[x, y, z], ...] metres; a smooth curve passes through them"
+        },
+        {
+          "name": "radius",
+          "note": "metres: one number, or one per point to taper",
+          "default": "0.01"
+        },
+        {
+          "name": "segments",
+          "note": "rings along the curve",
+          "range": [
+            8,
+            400
+          ],
+          "default": "32 per span"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray, anchors",
+          "note": "placement: metres, degrees, a material preset name"
+        }
+      ],
+      "facts": "A closed solid. Each end is rounded and reaches one radius past its point. Keep the radius below the bend radius or the tube folds into itself.",
+      "example": "kit3d.sweep({id: 'vessel', points: [[0, 0, 0], [0.04, 0.03, 0], [0.08, 0.02, 0.02], [0.12, 0.05, 0.01]], radius: [0.008, 0.006, 0.005, 0.003], material: {preset: 'paint', color: '#b03a48'}})"
+    },
+    {
+      "id": "torus",
+      "mode": "3d",
+      "kind": "part",
+      "domain": "general",
+      "call": "kit3d.torus",
+      "summary": "A ring like a tyre or donut: a closed loop of round section with its hole along an axis.",
+      "aliases": [
+        "ring",
+        "donut",
+        "doughnut",
+        "tyre",
+        "o-ring",
+        "annulus",
+        "hoop"
+      ],
+      "answers": [
+        "show a ring-shaped part",
+        "draw a donut",
+        "make an O-ring seal"
+      ],
+      "anchors": [
+        {
+          "name": "rim",
+          "note": "outer edge of the ring, in the plane through the hole's centre"
+        }
+      ],
+      "params": [
+        {
+          "name": "radius",
+          "note": "metres, from the hole's centre to the tube's centre",
+          "default": "0.05"
+        },
+        {
+          "name": "tube",
+          "note": "metres, the tube's own radius; less than radius",
+          "default": "radius / 4"
+        },
+        {
+          "name": "axis",
+          "note": "x, y or z: the direction the hole runs",
+          "default": "y"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray, anchors",
+          "note": "placement: metres, degrees, a material preset name"
+        }
+      ],
+      "facts": "A closed solid at real size in metres. The hole runs along axis; the overall outer diameter is 2 * (radius + tube).",
+      "example": "kit3d.torus({id: 'ring', radius: 0.05, tube: 0.008, axis: 'z', material: {preset: 'paint', color: '#c0392b'}})"
+    },
+    {
+      "id": "tree",
+      "call": "kit.tree",
+      "mode": "2d",
+      "kind": "part",
+      "domain": "computing",
+      "summary": "A tree from data: a binary search tree from keys inserted in order, any binary tree, or a folder/org-chart tree.",
+      "aliases": [
+        "binary tree",
+        "binary search tree",
+        "bst",
+        "tree data structure",
+        "file system tree",
+        "folder tree",
+        "directory tree",
+        "org chart",
+        "hierarchy",
+        "family tree",
+        "search tree"
+      ],
+      "answers": [
+        "how does a binary search tree find a number so fast",
+        "what does my computer's folder structure look like",
+        "why does inserting sorted numbers make a tree lopsided",
+        "how are files organised in folders"
+      ],
+      "anchors": [
+        {
+          "name": "root",
+          "note": "the top node"
+        },
+        {
+          "name": "node1",
+          "note": "nodes by number, top to bottom and left to right; each node also answers to its own key or name ('50', 'docs')"
+        },
+        {
+          "name": "node2",
+          "note": "the second node"
+        },
+        {
+          "name": "found",
+          "note": "with search: the node the search ends on"
+        }
+      ],
+      "params": [
+        {
+          "name": "keys",
+          "note": "a list of numbers or words inserted in order into a binary search tree: [50, 30, 70, 20]"
+        },
+        {
+          "name": "root",
+          "note": "nested data instead: {name, children: [...]} for any tree, or {key, left, right} for a binary tree; a string is a leaf"
+        },
+        {
+          "name": "search",
+          "note": "a key to look up in the BST: lights the path from the root"
+        },
+        {
+          "name": "path",
+          "note": "names or keys to light up, root first, for any tree"
+        },
+        {
+          "name": "layout",
+          "note": "'down' (default) or 'indent' (a folder outline, as a file explorer shows it)"
+        },
+        {
+          "name": "keys count",
+          "note": "at most 31 keys and 8 levels",
+          "range": [
+            1,
+            31
+          ]
+        }
+      ],
+      "facts": "BST rule: smaller keys go left, larger go right, duplicates are ignored; in-order position sets each node's x, so left and right never swap. A search visits one node per level.",
+      "example": "const t = kit.tree({keys: [50, 30, 70, 20, 40, 60, 80], search: 60}); kit.leader('60 > 50, so go right', t + '.70')"
+    },
+    {
+      "id": "tube",
+      "domain": "mechanics",
+      "summary": "A hollow cylinder (a sleeve, bushing, liner, bore) or a solid one with inner 0.",
+      "aliases": [
+        "sleeve",
+        "bushing",
+        "cylinder liner",
+        "ring",
+        "pipe section"
+      ],
+      "answers": [
+        "show an engine cylinder",
+        "make a bearing sleeve"
+      ],
+      "anchors": [
+        {
+          "name": "start",
+          "note": "bottom end"
+        },
+        {
+          "name": "end",
+          "note": "top end"
+        }
+      ],
+      "params": [
+        {
+          "name": "outer, inner, length",
+          "note": "metres"
+        },
+        {
+          "name": "axis",
+          "note": "x, y or z"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray, anchors",
+          "note": "placement: metres, degrees, a material preset name"
+        }
+      ],
+      "facts": "Round parts run along axis (x, y or z; default y).",
+      "example": "kit3d.tube({id: 'liner', outer: 0.05, inner: 0.042, length: 0.12, material: 'castIron'})",
+      "mode": "3d",
+      "kind": "part",
+      "call": "kit3d.tube"
+    },
+    {
+      "id": "unit-circle",
+      "call": "kit.unitCircle",
+      "mode": "2d",
+      "kind": "part",
+      "domain": "math",
+      "summary": "The unit circle: angle θ, cos θ and sin θ as projections with exact values, tan, special angles, ASTC signs.",
+      "aliases": [
+        "unit circle",
+        "trig circle",
+        "sine and cosine",
+        "special angles",
+        "radians",
+        "astc",
+        "cast diagram",
+        "trigonometric functions"
+      ],
+      "answers": [
+        "what is sin and cos",
+        "why is sin 30 equal to one half",
+        "what are the exact values of sin cos and tan",
+        "which trig functions are positive in each quadrant"
+      ],
+      "anchors": [
+        {
+          "name": "point",
+          "note": "the point (cos θ, sin θ) on the circle"
+        },
+        {
+          "name": "cos",
+          "note": "the middle of the cos θ line along the x axis"
+        },
+        {
+          "name": "sin",
+          "note": "the middle of the sin θ line, straight up or down to the point"
+        },
+        {
+          "name": "angle",
+          "note": "on the arc that marks θ"
+        },
+        {
+          "name": "origin",
+          "note": "the centre of the circle"
+        },
+        {
+          "name": "radius",
+          "note": "the middle of the radius, length 1 (with tan: true there is also tan, the middle of the tan θ line)"
+        },
+        {
+          "name": "quadrant1",
+          "note": "inside the first quadrant (quadrant2, 3, 4 go anticlockwise)"
+        }
+      ],
+      "params": [
+        {
+          "name": "degrees",
+          "note": "θ in degrees, like 30 or 135",
+          "range": [
+            -720,
+            720
+          ],
+          "default": "30"
+        },
+        {
+          "name": "radians",
+          "note": "θ in radians instead: 'π/6', '3pi/4' or a number like 2.1"
+        },
+        {
+          "name": "tan",
+          "note": "true draws tan θ on the tangent line at x = 1"
+        },
+        {
+          "name": "special",
+          "note": "true marks the special angles 0°, 30°, 45°, 60°, 90°... round the rim"
+        },
+        {
+          "name": "signs",
+          "note": "true writes which ratios are positive in each quadrant (All, Sin, Tan, Cos)"
+        }
+      ],
+      "facts": "On a circle of radius 1 the point at angle θ is (cos θ, sin θ), so cos θ is how far across and sin θ how far up. cos²θ + sin²θ = 1. tan θ = sin θ / cos θ, undefined at 90° and 270°. sin 30° = 1/2, cos 30° = √3/2, sin 45° = cos 45° = √2/2, tan 60° = √3. Positive: All in quadrant 1, Sin in 2, Tan in 3, Cos in 4.",
+      "example": "const u = kit.unitCircle({degrees: 30}); kit.leader('how far up', u + '.sin')"
+    },
+    {
+      "id": "vector",
+      "call": "kit.vector",
+      "mode": "2d",
+      "kind": "part",
+      "domain": "math",
+      "summary": "2D vectors on a grid: components, magnitude and angle, a + b head to tail or as a parallelogram, a − b, k·a.",
+      "aliases": [
+        "vectors",
+        "vector addition",
+        "resultant",
+        "components",
+        "magnitude",
+        "direction",
+        "displacement",
+        "force diagram",
+        "parallelogram law"
+      ],
+      "answers": [
+        "how do you add two vectors",
+        "what is the resultant of two forces",
+        "how do I find the magnitude and direction of a vector",
+        "what does it mean to split a vector into components"
+      ],
+      "anchors": [
+        {
+          "name": "tail",
+          "note": "where vector a starts"
+        },
+        {
+          "name": "head",
+          "note": "the tip of vector a"
+        },
+        {
+          "name": "xComponent",
+          "note": "the middle of a's dashed x part (shown with components: true)"
+        },
+        {
+          "name": "yComponent",
+          "note": "the middle of a's dashed y part (shown with components: true)"
+        },
+        {
+          "name": "b",
+          "note": "the middle of vector b (bHead is its tip)"
+        },
+        {
+          "name": "resultant",
+          "note": "the middle of the answer vector: a + b, a − b or k·a (resultantHead is its tip)"
+        },
+        {
+          "name": "origin",
+          "note": "where the axes cross"
+        }
+      ],
+      "params": [
+        {
+          "name": "a",
+          "note": "the first vector as [x, y], like [3, 2]"
+        },
+        {
+          "name": "b",
+          "note": "a second vector [x, y], for add, parallelogram and subtract"
+        },
+        {
+          "name": "op",
+          "note": "'add' (head to tail), 'parallelogram', 'subtract' (a − b) or 'scale' (k·a); left out: add when b is given"
+        },
+        {
+          "name": "k",
+          "note": "the scale factor for op 'scale', like 2 or -0.5",
+          "range": [
+            -5,
+            5
+          ],
+          "default": "2"
+        },
+        {
+          "name": "components",
+          "note": "true draws a's dashed x and y parts; default on for a single vector"
+        },
+        {
+          "name": "angle",
+          "note": "true marks a's angle from the +x axis; default on for a single vector"
+        },
+        {
+          "name": "names",
+          "note": "two short names for a and b, like ['F1', 'F2'] or ['u', 'v']",
+          "default": "['a', 'b']"
+        },
+        {
+          "name": "grid",
+          "note": "false hides the grid and axes for a free vector",
+          "default": "true"
+        },
+        {
+          "name": "from",
+          "note": "where a's tail sits, [x, y]",
+          "default": "[0, 0]"
+        }
+      ],
+      "facts": "a + b = (a_x + b_x, a_y + b_y). |a| = √(a_x² + a_y²). The angle is measured anticlockwise from the +x axis, 0° to 360°. Head to tail and the parallelogram give the same resultant. a − b runs from the tip of b to the tip of a. k·a is parallel to a, |k| times as long, and flips when k < 0.",
+      "example": "const v = kit.vector({a: [3, 2], b: [1, -3], components: true}); kit.leader('same start, same finish', v + '.resultant')"
+    },
+    {
+      "id": "venn",
+      "call": "kit.venn",
+      "mode": "2d",
+      "kind": "part",
+      "domain": "math",
+      "summary": "A Venn diagram of 2 or 3 sets: items sorted into the right regions, a region like A ∩ B shaded, a universal set.",
+      "aliases": [
+        "venn diagram",
+        "sets",
+        "intersection",
+        "union",
+        "overlap",
+        "set notation",
+        "compare and contrast",
+        "complement"
+      ],
+      "answers": [
+        "what is the difference between union and intersection",
+        "what do cats and dogs have in common",
+        "how do I shade A ∩ B' on a venn diagram",
+        "sort these numbers into even and multiples of 3"
+      ],
+      "anchors": [
+        {
+          "name": "A",
+          "note": "the edge of circle A, on its outer side (B and C likewise)"
+        },
+        {
+          "name": "onlyA",
+          "note": "the part of A in no other set (onlyB, onlyC likewise)"
+        },
+        {
+          "name": "AB",
+          "note": "the overlap of A and B; with 3 sets also AC, BC, and ABC for the middle, in all three"
+        },
+        {
+          "name": "outside",
+          "note": "inside the universal box, in none of the sets"
+        }
+      ],
+      "params": [
+        {
+          "name": "sets",
+          "note": "2 or 3 sets: names, or {name, items: [...]}; an item listed in two sets goes in their overlap"
+        },
+        {
+          "name": "outside",
+          "note": "items in none of the sets; draws the universal set box"
+        },
+        {
+          "name": "regions",
+          "note": "text for regions by anchor name instead of lists, like {onlyA: '12', AB: '5', outside: '3'}"
+        },
+        {
+          "name": "shade",
+          "note": "what to shade: 'A ∩ B', 'A ∪ B', 'A - B', \"A'\", '(A ∪ B)\\'', 'A ∩ B ∩ C'; set names work too"
+        },
+        {
+          "name": "universe",
+          "note": "true draws the universal set box; a string names it",
+          "default": "U, when there are outside items"
+        }
+      ],
+      "facts": "A ∩ B (and): in both. A ∪ B (or): in either or both. A − B: in A but not B. A' (complement): everything in U not in A. The regions of two sets are only A, only B, both, and neither; three sets make 8 regions.",
+      "example": "const v = kit.venn({sets: [{name: 'Even', items: [2, 4, 6, 8, 10]}, {name: 'Multiple of 3', items: [3, 6, 9]}], outside: [1, 5, 7], shade: 'A ∩ B'}); kit.leader('even and a multiple of 3', v + '.AB')"
+    },
+    {
+      "id": "wave",
+      "call": "kit.wave",
+      "mode": "2d",
+      "kind": "part",
+      "domain": "physics",
+      "summary": "A moving wave along an axis; pair adds a second wave at right angles, as light's electric and magnetic fields.",
+      "aliases": [
+        "electromagnetic wave",
+        "light wave",
+        "sine wave",
+        "radio wave",
+        "oscillation",
+        "em wave",
+        "sound wave"
+      ],
+      "answers": [
+        "how does light travel",
+        "what is an electromagnetic wave",
+        "why do radios work",
+        "what is wavelength"
+      ],
+      "anchors": [
+        {
+          "name": "crest",
+          "note": "the first high point"
+        },
+        {
+          "name": "trough",
+          "note": "the first low point"
+        },
+        {
+          "name": "start",
+          "note": "where the wave begins on its axis"
+        },
+        {
+          "name": "end",
+          "note": "where the wave ends on its axis"
+        },
+        {
+          "name": "e",
+          "note": "the electric field wave (pair only)"
+        },
+        {
+          "name": "b",
+          "note": "the magnetic field wave (pair only)"
+        }
+      ],
+      "params": [
+        {
+          "name": "pair",
+          "note": "true adds the second wave at right angles"
+        },
+        {
+          "name": "cycles",
+          "note": "how many waves fit",
+          "range": [
+            0.5,
+            8
+          ],
+          "default": "3"
+        },
+        {
+          "name": "speed",
+          "note": "how fast it travels",
+          "default": "1"
+        },
+        {
+          "name": "label, label2",
+          "note": "short symbols for the two waves, like E and B"
+        }
+      ],
+      "example": "const w = kit.wave({pair: true}); kit.leader('electric field, up and down', w + '.e', {name: 'E', color: 'teal'}); kit.leader('magnetic field, side to side', w + '.b', {name: 'B', color: 'gold', side: 'below'})"
+    },
+    {
+      "id": "wave-motion",
+      "mode": "3d",
+      "kind": "mechanism",
+      "domain": "physics",
+      "call": "kit3d.waveMotion",
+      "summary": "Ripples a part's own surface as a travelling or standing wave: rope, string, water, sound, flag.",
+      "aliases": [
+        "ripple",
+        "travelling wave",
+        "standing wave",
+        "oscillating string",
+        "undulate"
+      ],
+      "answers": [
+        "what does a wave look like",
+        "show a standing wave on a string",
+        "how does a transverse wave travel"
+      ],
+      "anchors": [],
+      "params": [
+        {
+          "name": "part",
+          "note": "id of the part to deform; give it enough length and detail (a long box or pipe)"
+        },
+        {
+          "name": "amplitude, wavelength",
+          "note": "metres; each a number or slider name"
+        },
+        {
+          "name": "speed",
+          "note": "metres per second along the part"
+        },
+        {
+          "name": "along",
+          "note": "axis the wave travels along: x, y or z",
+          "default": "x"
+        },
+        {
+          "name": "direction",
+          "note": "axis the surface moves along: x, y or z",
+          "default": "y"
+        },
+        {
+          "name": "standing",
+          "note": "true: fixed nodes, no travel",
+          "default": "false"
+        }
+      ],
+      "facts": "Moves vertices, so the part needs vertices where the wave is: a plain box has only corners. Use a pipe, or a surface/box with many segments.",
+      "example": "kit3d.pipe({id: 'rope', points: [[-0.5, 0, 0], [-0.25, 0, 0], [0, 0, 0], [0.25, 0, 0], [0.5, 0, 0]], radius: 0.01}); kit3d.waveMotion({part: 'rope', amplitude: 0.04, wavelength: 0.5, speed: 0.4})"
+    },
+    {
+      "id": "wavy-surface",
+      "mode": "3d",
+      "kind": "part",
+      "domain": "earth",
+      "call": "kit3d.wavySurface",
+      "summary": "A flat water sheet whose waves travel across it, animated every frame.",
+      "aliases": [
+        "water",
+        "waves",
+        "sea surface",
+        "lake",
+        "ocean",
+        "ripples",
+        "fluid surface",
+        "water surface"
+      ],
+      "answers": [
+        "show waves moving on a lake",
+        "animate a water surface",
+        "draw ocean swell"
+      ],
+      "anchors": [],
+      "params": [
+        {
+          "name": "size",
+          "note": "[width, depth] of the sheet, metres",
+          "default": "[2, 2]"
+        },
+        {
+          "name": "amplitude",
+          "note": "wave height in metres; a slider name works",
+          "default": "0.02"
+        },
+        {
+          "name": "wavelength",
+          "note": "metres between wave crests along x",
+          "default": "0.5"
+        },
+        {
+          "name": "speed",
+          "note": "wave cycles per second; a slider name works",
+          "default": "0.5"
+        },
+        {
+          "name": "id, at, rotate, parent, material, color, explode, xray",
+          "note": "placement and a material preset name"
+        }
+      ],
+      "facts": "An open sheet that moves: heights are the sum of a main wave and a smaller cross wave. Pass amplitude or speed as a slider name to change them live.",
+      "example": "kit3d.wavySurface({id: 'lake', size: [2, 2], amplitude: 0.03, wavelength: 0.5, speed: 0.4})"
+    }
+  ]
+}

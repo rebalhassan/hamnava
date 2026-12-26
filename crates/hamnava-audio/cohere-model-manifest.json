@@ -1,0 +1,6 @@
+{
+  "name": "cohere-transcribe-2.0-nano-Q5_K_M.gguf",
+  "url": "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q5_K_M.gguf",
+  "bytes": 385788960,
+  "sha256": "b4777c482d026ef4f9b9df26692e41abf0a214cf4324ebbee86756e97c16286f"
+}

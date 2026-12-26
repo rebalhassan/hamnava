@@ -1,0 +1,7 @@
+{
+  "uuid": "hamnava@com.rebal.hamnava",
+  "name": "Hamnava integration",
+  "description": "Lets Hamnava follow the pointer, list and focus windows, and keep its pet on top.",
+  "shell-version": ["50", "51"],
+  "version": 1
+}

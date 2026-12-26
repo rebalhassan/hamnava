@@ -1,0 +1,26 @@
+[package]
+name = "hamnava-platform-wayland"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["capture"]
+capture = ["dep:pipewire"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+hamnava-platform = { path = "../hamnava-platform", version = "0.1.0" }
+async-trait.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+tokio = { workspace = true, features = ["process", "rt"] }
+tracing.workspace = true
+ashpd = { version = "0.12.3", default-features = false, features = ["tokio"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["async-await"] }
+pipewire = { version = "0.10.1", default-features = false, optional = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true

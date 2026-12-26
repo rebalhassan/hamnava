@@ -1,0 +1,22 @@
+[package]
+name = "hamnava-account"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+hamnava-net = { path = "../hamnava-net" }
+hamnava-secrets = { path = "../hamnava-secrets" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+hamnava-secrets = { path = "../hamnava-secrets", features = ["testing"] }
+reqwest.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+proptest.workspace = true

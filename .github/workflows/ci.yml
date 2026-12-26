@@ -1,0 +1,74 @@
+name: ci
+on: [push, pull_request]
+env:
+  # Full debuginfo for the whisper/onnx/Tauri test binaries overflows the
+  # runners' disk (ld dies with SIGBUS mid-link); CI never debugs them.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable (rolling ref, re-verify SHA on bump)
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/hamnava-desktop/package-lock.json
+      - name: free runner disk
+        if: runner.os == 'Linux'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: linux system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config clang libclang-dev cmake libssl-dev libdbus-1-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libgtk-layer-shell-dev librsvg2-dev \
+            libasound2-dev libpipewire-0.3-dev libspa-0.2-dev
+      # Same setup as Windows QA (crates/hamnava-audio/README.md): link the
+      # official ONNX Runtime SDK's DLL. ort-sys's fallback download is a
+      # static /MT archive that clashes with whisper-rs-sys's /MD CRT (LNK2038).
+      - name: windows onnx runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = "1.30.0"
+          $zip = "$env:RUNNER_TEMP\onnxruntime.zip"
+          Invoke-WebRequest "https://github.com/microsoft/onnxruntime/releases/download/v$version/onnxruntime-win-x64-$version.zip" -OutFile $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne "c6ba983baf5681af108599675d2a89c2d145512d02de28aed0bff177cd0ba949") { throw "onnxruntime checksum mismatch: $hash" }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          $sdk = "$env:RUNNER_TEMP\onnxruntime-win-x64-$version"
+          "ORT_LIB_LOCATION=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$sdk\lib" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      # `tauri::generate_context!` embeds `apps/hamnava-desktop/dist`, so the
+      # frontend must exist before any Rust step compiles the desktop crate.
+      - name: frontend install
+        working-directory: apps/hamnava-desktop
+        run: npm ci
+      - name: frontend build
+        working-directory: apps/hamnava-desktop
+        run: npm run build
+      - name: frontend test
+        working-directory: apps/hamnava-desktop
+        run: npm test
+      - name: fmt check
+        run: cargo fmt --all -- --check
+      - name: clippy
+        run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: check
+        run: cargo check --workspace --all-targets
+      # The MCP end-to-end test (enabled by --all-features) spawns this binary.
+      - name: build fake MCP server
+        run: cargo build -p hamnava-mcp --features test-server --bin fake-mcp-server
+      - name: test
+        run: cargo test --workspace --all-features --no-fail-fast

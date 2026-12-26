@@ -1,0 +1,539 @@
+import { useCallback, useEffect, useRef, useState, type JSX } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { toast } from "sonner";
+import {
+  getConfig,
+  hotkeyStatus,
+  quitApp,
+  setApiKey,
+  setConfig,
+  setProvider,
+  voiceStatus,
+  voiceModelDownload,
+  voiceModelDownloadCancel,
+  type VoiceStatus,
+} from "../bridge/coreCommands";
+import {
+  BrainIcon,
+  FolderIcon,
+  MessagesSquareIcon,
+  KeyboardIcon,
+  KeyRoundIcon,
+  MessageSquareTextIcon,
+  MicIcon,
+  PawPrintIcon,
+  PlugIcon,
+  ShieldIcon,
+  Volume2Icon,
+  WrenchIcon,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Toaster } from "@/components/ui/sonner";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { AccountSettings } from "../settings/AccountSettings";
+import { VoiceOutputSettings } from "../settings/VoiceOutputSettings";
+import { MemoryTab } from "./MemoryTab";
+import { HistoryTab } from "./HistoryTab";
+import { ApprovalsSection } from "./settings/ApprovalsSection";
+import { ConnectorsSection } from "./settings/ConnectorsSection";
+import { DictationSection } from "./settings/DictationSection";
+import { FoldersSection } from "./settings/FoldersSection";
+import { McpSettings } from "./settings/McpSettings";
+import { PermissionsSection } from "./settings/PermissionsSection";
+import { PetSection, type Hotkeys } from "./settings/PetSection";
+import { PrivacySection } from "./settings/PrivacySection";
+import { PromptSection } from "./settings/PromptSection";
+import { ProviderSection } from "./settings/ProviderSection";
+import { VoiceSection } from "./settings/VoiceSection";
+import { markWelcomed, Welcome, welcomed } from "./settings/Welcome";
+import type { AppConfig, ModelId } from "../types/core";
+
+/** One Explorer-style nav pane holds every page, grouped (design/DESIGN-SYSTEM.md). */
+const SECTIONS = [
+  { id: "provider", label: "Model", group: "Assistant", Icon: KeyRoundIcon },
+  { id: "voice", label: "Voice input", group: "Assistant", Icon: MicIcon },
+  { id: "dictation", label: "Dictation", group: "Assistant", Icon: KeyboardIcon },
+  { id: "speech", label: "Voice output", group: "Assistant", Icon: Volume2Icon },
+  { id: "prompt", label: "Prompt", group: "Assistant", Icon: MessageSquareTextIcon },
+  { id: "pet", label: "Pet", group: "Pet", Icon: PawPrintIcon },
+  { id: "privacy", label: "Privacy", group: "Pet", Icon: ShieldIcon },
+  { id: "connectors", label: "Connectors", group: "Agent", Icon: PlugIcon },
+  { id: "tools", label: "Tools", group: "Agent", Icon: WrenchIcon },
+  { id: "folders", label: "Folders", group: "Agent", Icon: FolderIcon },
+] as const;
+const VIEWS = [
+  { id: "memory", label: "Memory", group: "Library", Icon: BrainIcon },
+  { id: "history", label: "Conversations", group: "Library", Icon: MessagesSquareIcon },
+] as const;
+const NAV = [...SECTIONS, ...VIEWS];
+type SectionId = (typeof SECTIONS)[number]["id"];
+type View = "settings" | "memory" | "history";
+
+type Notice = { kind: "ok" | "error"; text: string } | null;
+
+/** The window opens on Memory via `#memory` and on Voice via `#voice`. */
+function locationTarget(): { view: View; section: SectionId | null } {
+  const hash = window.location.hash;
+  if (hash === "#memory") return { view: "memory", section: null };
+  if (hash === "#voice") return { view: "settings", section: "voice" };
+  return { view: "settings", section: null };
+}
+
+function canonicalHotkey(value: string): string {
+  const aliases: Record<string, string> = {
+    ctrl: "control",
+    option: "alt",
+    cmd: "super",
+    command: "super",
+    meta: "super",
+    win: "super",
+  };
+  return value
+    .toLowerCase()
+    .split("+")
+    .map((part) => aliases[part.trim()] ?? part.trim())
+    .filter(Boolean)
+    .sort()
+    .join("+");
+}
+
+/** Rust `WindowError`s arrive as `{ Variant: "message" }`; plain strings pass through. */
+function errorText(err: unknown): string | null {
+  if (typeof err === "string") return err;
+  if (err !== null && typeof err === "object") {
+    if ("message" in err && typeof err.message === "string") return err.message;
+    const first = Object.values(err)[0];
+    if (typeof first === "string") return first;
+  }
+  return null;
+}
+
+export function Settings(): JSX.Element {
+  const [config, setLocalConfig] = useState<AppConfig | null>(null);
+  // What Settings last read from disk; edits are measured against it.
+  const loaded = useRef<AppConfig | null>(null);
+  const [apiKey, setApiKeyInput] = useState("");
+  const [apiKeyRevision, setApiKeyRevision] = useState(0);
+  const [savedCredentialRevision, setSavedCredentialRevision] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<Notice>(null);
+  const [hotkeys, setHotkeys] = useState<Hotkeys | null>(null);
+  const [voice, setVoice] = useState<VoiceStatus | null>(null);
+  const [setupPending, setSetupPending] = useState(false);
+  const [showWelcome, setShowWelcome] = useState(() => !welcomed());
+  const dismissWelcome = (): void => {
+    markWelcomed();
+    setShowWelcome(false);
+  };
+  const setupGuard = useRef(false);
+  const [view, setView] = useState<View>(() => locationTarget().view);
+  const [section, setSection] = useState<SectionId>(
+    () => locationTarget().section ?? "provider",
+  );
+  const [sectionRequest, requestSection] = useState(0);
+  const voiceHeading = useRef<HTMLHeadingElement>(null);
+  const focusVoice = useRef(window.location.hash === "#voice");
+
+  const updateApiKeyInput = useCallback((value: string): void => {
+    setApiKeyInput(value);
+    setApiKeyRevision((revision) => revision + 1);
+  }, []);
+
+  const refreshVoice = useCallback(async (): Promise<void> => {
+    try {
+      setVoice(await voiceStatus());
+    } catch {
+      setNotice({ kind: "error", text: "Couldn't read local voice setup." });
+    }
+  }, []);
+
+  useEffect(() => {
+    document.body.classList.add("manage");
+    return () => document.body.classList.remove("manage");
+  }, []);
+
+  useEffect(() => {
+    let disposed = false;
+    const unlisteners: (() => void)[] = [];
+    const keep = (fn: () => void): void => {
+      if (disposed) fn();
+      else unlisteners.push(fn);
+    };
+    const openVoice = (): void => {
+      focusVoice.current = true;
+      setView("settings");
+      setSection("voice");
+      requestSection((value) => value + 1);
+    };
+    const hash = (): void => {
+      if (window.location.hash === "#voice") openVoice();
+      else if (window.location.hash === "#memory") setView("memory");
+    };
+    window.addEventListener("hashchange", hash);
+    void refreshVoice();
+    void listen<string>("settings-section", ({ payload }) => {
+      if (payload === "voice") openVoice();
+    }).then(keep);
+    void listen<{ model: ModelId; progress: number; error: string | null }>(
+      "voice-model-progress",
+      ({ payload }) => {
+        const key = payload.model === "base_en_q5" ? "base" : "small";
+        setVoice((current) =>
+          current
+            ? {
+                ...current,
+                [key]: {
+                  ...current[key],
+                  progress: payload.progress,
+                  error: payload.error,
+                  downloading: payload.progress < 1 && payload.error === null,
+                },
+              }
+            : current,
+        );
+        if (payload.progress >= 1 || payload.error !== null)
+          void refreshVoice();
+      },
+    ).then(keep);
+    return () => {
+      disposed = true;
+      window.removeEventListener("hashchange", hash);
+      unlisteners.forEach((fn) => fn());
+    };
+  }, [refreshVoice]);
+
+  useEffect(() => {
+    if (
+      config &&
+      view === "settings" &&
+      section === "voice" &&
+      focusVoice.current &&
+      voiceHeading.current
+    ) {
+      voiceHeading.current.scrollIntoView({ block: "start" });
+      voiceHeading.current.focus();
+      focusVoice.current = false;
+    }
+  }, [config, view, section, sectionRequest]);
+
+  useEffect(() => {
+    if (!voice?.base.downloading && !voice?.small.downloading) return;
+    const timer = setInterval(() => {
+      void refreshVoice();
+    }, 750);
+    return () => clearInterval(timer);
+  }, [voice?.base.downloading, voice?.small.downloading, refreshVoice]);
+
+  useEffect(() => {
+    hotkeyStatus()
+      .then(setHotkeys)
+      .catch(() => undefined);
+    getConfig()
+      .then((fresh) => {
+        loaded.current = fresh;
+        setLocalConfig(fresh);
+      })
+      .catch(() =>
+        setNotice({ kind: "error", text: "Couldn't load settings." }),
+      );
+  }, []);
+
+  // The window is hidden, not closed, so a confirm card's Always allow can
+  // land on disk while it is open: re-read when it regains focus, unless
+  // the form has unsaved edits.
+  useEffect(() => {
+    const reload = (): void => {
+      getConfig()
+        .then((fresh) =>
+          setLocalConfig((current) => {
+            if (JSON.stringify(current) !== JSON.stringify(loaded.current)) return current;
+            loaded.current = fresh;
+            return fresh;
+          }),
+        )
+        .catch(() => undefined);
+    };
+    window.addEventListener("focus", reload);
+    return () => window.removeEventListener("focus", reload);
+  }, []);
+
+  // Credits are switched by their own command. Take only that from disk: this runs every
+  // time the Model page opens, and the rest of the form may hold unsaved edits.
+  const syncCredits = (): void => {
+    getConfig()
+      .then(({ provider: { credits_enabled } }) => {
+        const sync = (current: AppConfig | null): AppConfig | null =>
+          current && { ...current, provider: { ...current.provider, credits_enabled } };
+        loaded.current = sync(loaded.current);
+        setLocalConfig(sync);
+      })
+      .catch(() => setNotice({ kind: "error", text: "Couldn't reload settings." }));
+  };
+
+  const active = config?.provider.active;
+  const needsKey =
+    config !== null &&
+    active !== "ollama" &&
+    (active !== "custom_api" || config.provider.custom_api?.auth_header !== "");
+
+  const onSave = async (): Promise<void> => {
+    if (!config || !active) return;
+    setSaving(true);
+    setNotice(null);
+    try {
+      const keys = [
+        config.panel.hotkey,
+        config.panel.snip_hotkey,
+        config.panel.abort_hotkey,
+        ...(config.voice.enabled ? [config.voice.hotkey] : []),
+      ]
+        .map(canonicalHotkey)
+        .filter(Boolean);
+      if (new Set(keys).size !== keys.length) {
+        setNotice({
+          kind: "error",
+          text: "Choose different shortcuts for agent, ask, stop, and voice.",
+        });
+        return;
+      }
+      // MCP "always allow" can change from a dialog while this form is open.
+      const fresh = await getConfig();
+      const saved = { ...config, mcp: rebaseMcpApprovals(loaded.current?.mcp, config.mcp, fresh.mcp) };
+      await setConfig(saved);
+      loaded.current = saved;
+      setLocalConfig(saved);
+      await setProvider(active);
+      if (needsKey && apiKey.trim().length > 0) {
+        if (active === "custom_api")
+          await setApiKey(
+            active,
+            apiKey.trim(),
+            config.provider.custom_api?.endpoint,
+          );
+        else await setApiKey(active, apiKey.trim());
+        setSavedCredentialRevision((revision) => revision + 1);
+        updateApiKeyInput("");
+      }
+      toast.success("Saved");
+      setHotkeys(await hotkeyStatus());
+      await refreshVoice();
+    } catch (err) {
+      const text =
+        errorText(err) ?? "Couldn't save. Is the system keychain unlocked?";
+      setNotice({ kind: "error", text });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const downloading =
+    setupPending ||
+    voice?.base.downloading === true ||
+    voice?.small.downloading === true;
+  const setup = async (cancel: boolean): Promise<void> => {
+    if (!config || setupGuard.current) return;
+    setupGuard.current = true;
+    setSetupPending(true);
+    try {
+      if (cancel) await voiceModelDownloadCancel();
+      else await voiceModelDownload(config.voice.model);
+      await refreshVoice();
+    } catch (error) {
+      setNotice({
+        kind: "error",
+        text:
+          errorText(error) ?? "Couldn't update the local model. Please retry.",
+      });
+    } finally {
+      setupGuard.current = false;
+      setSetupPending(false);
+    }
+  };
+
+  const patchProvider = (patch: Partial<AppConfig["provider"]>): void => {
+    if (config)
+      setLocalConfig({ ...config, provider: { ...config.provider, ...patch } });
+  };
+
+  const page = view === "settings" ? section : view;
+  const openPage = (next: string): void => {
+    if (next === "memory" || next === "history") setView(next);
+    else {
+      setView("settings");
+      setSection(next as SectionId);
+    }
+  };
+
+  return (
+    <Tabs
+      orientation="vertical"
+      value={page}
+      onValueChange={openPage}
+      className="h-screen gap-0 bg-background text-foreground"
+    >
+
+      {/* min-w-0: without it, long unwrapped lines (history tool notes) widen the page past the window. */}
+      <div className="flex min-h-0 min-w-0 flex-1">
+        <TabsList
+          variant="line"
+          aria-label="Hamnava pages"
+          className="aero-nav h-full w-[200px] shrink-0 items-stretch justify-start gap-0.5 rounded-none border-r px-2 py-3"
+        >
+          <span className="mx-2.5 mb-1 font-[family-name:var(--font-display)] text-[15px] font-semibold">
+            Hamnava
+          </span>
+          {NAV.map(({ id, label, group, Icon }, index) => (
+            <div key={id} className="contents">
+              {NAV[index - 1]?.group !== group && (
+                <span className="mx-2.5 mt-3 mb-1 text-[11px] font-bold tracking-[0.08em] text-muted-foreground uppercase">
+                  {group}
+                </span>
+              )}
+              <TabsTrigger
+                value={id}
+                className="h-8 flex-none justify-start gap-2.5 rounded-[6px] px-2.5 text-[13.5px] font-normal text-foreground"
+              >
+                <span className="flex size-[18px] items-center justify-center rounded-[5px] bg-[linear-gradient(#A6F878,#55B83F)] text-primary-foreground">
+                  <Icon className="size-3" aria-hidden />
+                </span>
+                {label}
+              </TabsTrigger>
+            </div>
+          ))}
+        </TabsList>
+
+        {view === "memory" ? (
+          <div key="memory" className="min-h-0 min-w-0 flex-1 animate-[fade-in_140ms_ease-out] overflow-y-auto">
+            <MemoryTab />
+          </div>
+        ) : view === "history" ? (
+          <div key="history" className="flex min-h-0 min-w-0 flex-1 animate-[fade-in_140ms_ease-out]">
+            <HistoryTab />
+          </div>
+        ) : (
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <div className="min-h-0 flex-1 overflow-y-auto px-8 py-7">
+              <div key={section} className="w-full max-w-[640px] animate-[fade-in_140ms_ease-out]">
+                {!config ? (
+                  notice ? (
+                    <p role="alert" className="text-[13px] text-destructive">
+                      {notice.text}
+                    </p>
+                  ) : (
+                    <p className="text-[13px] text-muted-foreground">Loading…</p>
+                  )
+                ) : section === "provider" ? (
+                  <>
+                    <PermissionsSection />
+                    {showWelcome && (
+                      <Welcome hotkeys={hotkeys} onDismiss={dismissWelcome} />
+                    )}
+                    <AccountSettings onChange={syncCredits} />
+                    <ProviderSection
+                      config={config}
+                      needsKey={needsKey}
+                      apiKey={apiKey}
+                      onApiKey={updateApiKeyInput}
+                      onProvider={patchProvider}
+                      credentialRevision={apiKeyRevision}
+                      savedCredentialRevision={savedCredentialRevision}
+                    />
+                  </>
+                ) : section === "pet" ? (
+                  <PetSection
+                    config={config}
+                    hotkeys={hotkeys}
+                    onChange={setLocalConfig}
+                  />
+                ) : section === "privacy" ? (
+                  <PrivacySection />
+                ) : section === "voice" ? (
+                  <VoiceSection
+                    config={config}
+                    voice={voice}
+                    downloading={downloading}
+                    setupPending={setupPending}
+                    headingRef={voiceHeading}
+                    onChange={setLocalConfig}
+                    onSetup={(cancel) => void setup(cancel)}
+                  />
+                ) : section === "dictation" ? (
+                  <DictationSection />
+                ) : section === "speech" ? (
+                  <VoiceOutputSettings />
+                ) : section === "prompt" ? (
+                  <PromptSection config={config} onChange={setLocalConfig} />
+                ) : section === "folders" ? (
+                  <FoldersSection />
+                ) : section === "connectors" ? (
+                  <ConnectorsSection>
+                    <McpSettings
+                      config={config.mcp ?? { servers: [], connectors: [] }}
+                      onChange={(mcp) => setLocalConfig({ ...config, mcp })}
+                    />
+                  </ConnectorsSection>
+                ) : (
+                  <ApprovalsSection
+                    config={config}
+                    onChange={setLocalConfig}
+                    apiKey={apiKey}
+                    credentialRevision={apiKeyRevision}
+                    savedCredentialRevision={savedCredentialRevision}
+                  />
+                )}
+              </div>
+            </div>
+
+            <footer className="flex h-14 shrink-0 items-center justify-end gap-4 border-t bg-muted px-8">
+              <Button
+                type="button"
+                variant="ghost"
+                className="mr-auto font-normal"
+                onClick={() => void quitApp().catch(() => toast.error("Could not quit Hamnava."))}
+              >
+                Quit Hamnava
+              </Button>
+              <p
+                role={notice?.kind === "error" ? "alert" : undefined}
+                className={
+                  notice?.kind === "error"
+                    ? "text-[13px] text-destructive"
+                    : "text-[13px] text-muted-foreground"
+                }
+              >
+                {notice?.text ?? ""}
+              </p>
+              <Button
+                type="button"
+                disabled={saving || !config}
+                onClick={() => void onSave()}
+              >
+                {saving ? "Saving…" : "Save changes"}
+              </Button>
+            </footer>
+          </div>
+        )}
+      </div>
+      <Toaster position="bottom-center" />
+    </Tabs>
+  );
+}
+
+type Mcp = AppConfig["mcp"];
+
+/** Keeps each server's Always allow list as the form edited it, and every
+ * other server's as it is on disk now, so a stale form never undoes a dialog's choice. */
+export function rebaseMcpApprovals(base: Mcp | undefined, edited: Mcp, disk: Mcp | undefined): Mcp {
+  // Configs written before MCP existed have no section to merge.
+  if (!edited?.servers) return edited;
+  const autoOf = (mcp: Mcp | undefined, name: string) => mcp?.servers.find((server) => server.name === name)?.auto_tools;
+  return {
+    ...edited,
+    servers: edited.servers.map((server) => {
+      const before = JSON.stringify(autoOf(base, server.name));
+      const changed = before !== JSON.stringify(server.auto_tools);
+      const latest = autoOf(disk, server.name);
+      return changed || !latest ? server : { ...server, auto_tools: latest };
+    }),
+  };
+}

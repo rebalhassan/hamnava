@@ -1,0 +1,31 @@
+[package]
+name = "hamnava-platform-macos"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+hamnava-platform = { path = "../hamnava-platform", version = "0.1.0" }
+async-trait.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+xcap.workspace = true
+core-graphics = { version = "0.25", default-features = false, features = ["link"] }
+core-foundation = { version = "0.10", default-features = false, features = ["link"] }
+# Main-thread hops: hotkey registration must happen on the main thread.
+dispatch2 = { version = "0.3", default-features = false, features = ["std", "objc2"] }
+global-hotkey = { version = "0.11", default-features = false }
+accessibility-sys = { version = "0.2", default-features = false }
+# Window flags tao does not expose (level, fullscreen Spaces, Show Desktop).
+objc2 = { version = "0.6", default-features = false, features = ["std"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSGeometry"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSScreen", "NSWindow"] }
+
+[dev-dependencies]
+proptest.workspace = true

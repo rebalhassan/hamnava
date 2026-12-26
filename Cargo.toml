@@ -1,0 +1,102 @@
+[workspace]
+resolver = "2"
+# Third-party compatibility backport, not an application workspace member.
+exclude = ["vendor/bindgen"]
+members = [
+  "crates/hamnava-audio",
+  "crates/hamnava-core",
+  "crates/hamnava-platform",
+  "crates/hamnava-platform-x11",
+  "crates/hamnava-platform-wayland",
+  "crates/hamnava-platform-windows",
+  "crates/hamnava-platform-macos",
+  "crates/hamnava-secrets",
+  "crates/hamnava-account",
+  "crates/hamnava-llm",
+  "crates/hamnava-net",
+  "crates/hamnava-ipc",
+  "crates/hamnava-memory",
+  "crates/hamnava-vision",
+  "crates/hamnava-agent",
+  "crates/hamnava-mcp",
+  "crates/hamnava-tools",
+  "apps/hamnava-desktop/src-tauri",
+  "tools/bench",
+]
+
+# Preserve whisper-rs 0.13.2 and its MSRV while fixing LLVM 22 forward declarations.
+[patch.crates-io]
+bindgen = { path = "vendor/bindgen" }
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.80"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+hamnava-tools = { path = "crates/hamnava-tools" }
+dirs = { version = "6", default-features = false }
+dom_query = { version = "0.27", default-features = false }
+trash = { version = "5.4", default-features = false, features = ["coinit_apartmentthreaded", "freedesktop"] }
+anyhow = "1"
+async-trait = { version = "0.1", default-features = false }
+thiserror = { version = "2", default-features = false, features = ["std"] }
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "sync", "time"] }
+tracing = { version = "0.1", default-features = false, features = ["std", "attributes"] }
+tracing-subscriber = "0.3"
+toml = "0.8"
+uuid = { version = "1", features = ["v4", "serde"] }
+zeroize = "1"
+keyring = "4"
+reqwest = { version = "0.12", default-features = false, features = ["http2", "json", "stream", "rustls-tls"] }
+eventsource-stream = "0.2"
+# Framing only: hamnava-net hands it a connection that already passed the network policy.
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+rmcp = { version = "3.16", default-features = false }
+futures-core = { version = "0.3", default-features = false, features = ["std"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+async-stream = "0.3"
+base64 = "0.22"
+url = "2"
+arboard = { version = "3.6", default-features = false, features = ["wayland-data-control"] }
+open = { version = "5.4", default-features = false }
+pulldown-cmark = { version = "0.12", default-features = false }
+ammonia = "4"
+bytes = { version = "1", default-features = false, features = ["std"] }
+rusqlite = { version = "0.43", features = ["bundled-sqlcipher"] }
+rusqlite_migration = "2.9"
+fastembed = "3"
+ureq = "2"
+sha2 = "0.10"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+tar = { version = "0.4", default-features = false }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+calamine = { version = "0.41", default-features = false }
+pdf-extract = { version = "0.12.1", default-features = false }
+lopdf = { version = "0.42", default-features = false }
+quick-xml = { version = "0.42", default-features = false }
+rfd = { version = "0.15", default-features = false }
+regex = "1"
+rand = "0.8"
+tempfile = "3"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+proptest = "1"
+windows-sys = "0.59"
+windows = { version = "0.54", default-features = false }
+xcap = { version = "0.9", default-features = false }
+
+# Full debug info made target/ grow by hundreds of GB; line tables keep backtraces readable.
+[profile.dev]
+debug = "line-tables-only"
+
+# Image resize and JPEG encode run 10x+ slower unoptimized; screenshots made agent runs crawl.
+[profile.dev.package."*"]
+debug = false
+opt-level = 3
+
+[profile.dev.package.hamnava-vision]
+opt-level = 3

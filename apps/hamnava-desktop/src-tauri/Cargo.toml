@@ -1,0 +1,92 @@
+[package]
+name = "hamnava"
+version = "0.2.0"
+description = "Hamnava"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "hamnava_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+anyhow.workspace = true
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+async-trait.workspace = true
+hamnava-account = { path = "../../../crates/hamnava-account" }
+open.workspace = true
+tauri = { version = "2", features = ["macos-private-api"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hamnava-core = { path = "../../../crates/hamnava-core" }
+hamnava-tools = { path = "../../../crates/hamnava-tools" }
+hamnava-audio = { path = "../../../crates/hamnava-audio", default-features = false, features = ["capture", "inference", "tts", "output"] }
+hamnava-net = { path = "../../../crates/hamnava-net", default-features = false }
+hamnava-memory = { path = "../../../crates/hamnava-memory" }
+rusqlite.workspace = true
+hamnava-platform = { path = "../../../crates/hamnava-platform" }
+hamnava-ipc = { path = "../../../crates/hamnava-ipc" }
+hamnava-secrets = { path = "../../../crates/hamnava-secrets" }
+hamnava-llm = { path = "../../../crates/hamnava-llm" }
+hamnava-vision = { path = "../../../crates/hamnava-vision" }
+base64.workspace = true
+bytes.workspace = true
+zeroize.workspace = true
+pulldown-cmark = { workspace = true, default-features = false, features = ["html"] }
+ammonia.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "process", "fs"] }
+futures-util.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+uuid.workspace = true
+reqwest.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+flate2.workspace = true
+tar.workspace = true
+zip.workspace = true
+# ~2.9: newer releases require a newer `tauri` than this lockfile pins.
+tauri-plugin-updater = { version = "~2.9", default-features = false, features = ["rustls-tls", "zip"] }
+# Native folder picker for the granted-folders setting.
+rfd = { workspace = true, features = ["gtk3"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+hamnava-platform-x11 = { path = "../../../crates/hamnava-platform-x11" }
+hamnava-platform-wayland = { path = "../../../crates/hamnava-platform-wayland" }
+gtk-layer-shell = { version = "0.8.2", features = ["v0_6"] }
+gtk = "0.18.2"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+hamnava-audio = { path = "../../../crates/hamnava-audio", default-features = false, features = ["cohere"] }
+hamnava-platform-windows = { path = "../../../crates/hamnava-platform-windows" }
+# Keeps a dictation when no text field takes it.
+arboard.workspace = true
+windows-version = "0.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+hamnava-platform-macos = { path = "../../../crates/hamnava-platform-macos" }
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
+async-trait.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+# `test` gates `tauri::test`'s MockRuntime, used by tests/window_guard.rs
+# to build a real `tauri::Window` without a display server (Task 11 /
+# SEC-24). Dev-only: production builds only see the bare `tauri` entry
+# above.
+tauri = { version = "2", features = ["test"] }
+hamnava-secrets = { path = "../../../crates/hamnava-secrets", features = ["testing"] }
+

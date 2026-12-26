@@ -1,0 +1,21 @@
+{
+  "positives": [
+    { "query": "why did egg prices go up so much this year", "expect": "supply-demand" },
+    { "query": "what happens when the government caps rents", "expect": "supply-demand" },
+    { "query": "does a minimum wage cause unemployment", "expect": "supply-demand" },
+    { "query": "why are concert tickets so expensive when everyone wants to go", "expect": "supply-demand" },
+    { "query": "how do markets decide what something costs", "expect": "supply-demand" },
+    { "query": "what is opportunity cost", "expect": "ppf" },
+    { "query": "why can't a country just make more of everything at once", "expect": "ppf" },
+    { "query": "show me the trade-off between guns and butter", "expect": "ppf" },
+    { "query": "what does it mean for an economy to grow on a graph", "expect": "ppf" },
+    { "query": "why is marginal cost U-shaped and where does it cross average cost", "expect": "cost-curves" },
+    { "query": "how much should a business produce to make the most money", "expect": "cost-curves" },
+    { "query": "when should a company shut down if it is losing money", "expect": "cost-curves" },
+    { "query": "why does it get cheaper per unit to make things in bulk, up to a point", "expect": "cost-curves" },
+    { "query": "how does money move around the economy", "expect": "circular-flow" },
+    { "query": "where does my paycheck come from and where does it go", "expect": "circular-flow" },
+    { "query": "how do households and businesses depend on each other", "expect": "circular-flow" },
+    { "query": "what is the difference between the product market and the factor market", "expect": "circular-flow" }
+  ]
+}

@@ -1,0 +1,5 @@
+[
+  {"filename":"ggml-base.en-q5_1.bin","url":"https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.en-q5_1.bin","revision":"5359861c739e955e79d9a303bcbc70fb988958b1","bytes":59721011,"sha256":"4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f"},
+  {"filename":"ggml-small.en-q5_1.bin","url":"https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.en-q5_1.bin","revision":"5359861c739e955e79d9a303bcbc70fb988958b1","bytes":190098681,"sha256":"bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30"},
+  {"filename":"silero_vad.onnx","url":"https://raw.githubusercontent.com/snakers4/silero-vad/1e261b036686cd0017d500ee96acd1c4ba572a9d/src/silero_vad/data/silero_vad.onnx","revision":"1e261b036686cd0017d500ee96acd1c4ba572a9d","bytes":2327524,"sha256":"1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3"}
+]

@@ -1,0 +1,20 @@
+# Throwaway Stage 0 checks for the macOS port. Its own workspace,
+# so it never touches the repository's Cargo.lock. Deleted once the decisions
+# are recorded.
+[package]
+name = "mac-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tao = "0.35"
+xcap = { version = "=0.9.8", default-features = false }
+core-graphics = "0.25"
+core-foundation = "0.10"
+dispatch2 = "0.3"
+image = { version = "0.25", default-features = false, features = ["png"] }
+global-hotkey = "0.11.0"
+accessibility-sys = "0.2.0"

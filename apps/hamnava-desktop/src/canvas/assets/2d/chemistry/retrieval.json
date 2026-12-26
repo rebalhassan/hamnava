@@ -1,0 +1,24 @@
+{
+  "positives": [
+    { "query": "how are electrons arranged around the nucleus of a carbon atom", "expect": "atom" },
+    { "query": "draw me what a sodium atom looks like inside", "expect": "atom" },
+    { "query": "why does magnesium lose two electrons when it reacts", "expect": "atom" },
+    { "query": "how many protons neutrons and electrons are in iron", "expect": "atom" },
+    { "query": "what are the outer electrons that decide how an element reacts", "expect": "atom" },
+    { "query": "why is water a bent shape and not a straight line", "expect": "molecule" },
+    { "query": "show the double bonds in CO2", "expect": "molecule" },
+    { "query": "what does the alcohol in beer look like chemically", "expect": "molecule" },
+    { "query": "how is a benzene ring drawn", "expect": "molecule" },
+    { "query": "how many bonds can a carbon atom make", "expect": "molecule" },
+    { "query": "what happens when methane burns in oxygen", "expect": "reaction" },
+    { "query": "how do you balance the equation for making ammonia", "expect": "reaction" },
+    { "query": "what do you get when hydrochloric acid neutralises sodium hydroxide", "expect": "reaction" },
+    { "query": "why do we put big numbers in front of formulas in an equation", "expect": "reaction" },
+    { "query": "is photosynthesis written as an equation balanced", "expect": "reaction" },
+    { "query": "how acidic is lemon juice compared to vinegar", "expect": "ph-scale" },
+    { "query": "is bleach an acid or an alkali", "expect": "ph-scale" },
+    { "query": "what colour does universal indicator go in soap", "expect": "ph-scale" },
+    { "query": "what does neutral 7 mean on the scale", "expect": "ph-scale" },
+    { "query": "why is stomach acid so strong", "expect": "ph-scale" }
+  ]
+}

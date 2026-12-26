@@ -1,0 +1,8 @@
+data: {"choices":[{"index":0,"delta":{"content":"The "}}]}
+
+data: {"choices":[{"index":0,"delta":{"content":"answer is 4."}}]}
+
+data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":8}}
+
+data: [DONE]
+

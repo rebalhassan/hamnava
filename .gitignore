@@ -1,0 +1,65 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+.claude/*
+
+# Rust
+/target
+/tools/bench/gen/
+dist/
+*.db
+*.db-shm
+*.db-wal
+
+# fastembed's on-disk model cache (downloaded at runtime, ~130MB)
+.fastembed_cache/
+
+
+# Planning docs: kept locally, not published
+.planning/
+docs/superpowers/
+docs/notes/macos-port-board.md
+
+# Local AI tooling
+.tokensave/
+.codex/
+.superpowers/
+
+# Local credentials
+.env
+.env.*
+!.env.example
+*.p12
+*.pem
+*.key
+
+# Test run output
+.vitest/
+
+# Local git worktrees
+.worktrees/
+
+# tools/ci/run_local.sh output
+/.ci-logs/

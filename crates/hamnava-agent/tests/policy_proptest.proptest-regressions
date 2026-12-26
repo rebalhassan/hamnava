@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 5d7f1d0a02e142ddefef7c5ff8c47e138609fbbe4fe36f71571af4f765e1c91b # shrinks to call = Scroll { u: 0.5, v: 0.5, monitor: "0", dx: 0, dy: 0 }, ctx = PolicyContext { foreground: None, last_observation_text: None, trust_level: Supervised, session_clicks_last_second: 0, session_chars_typed_last_second: 0, pointer_tracking_available: false }

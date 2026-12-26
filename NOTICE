@@ -1,0 +1,15 @@
+Hamnava
+Copyright 2026 Rebal Hassan and the Hamnava contributors
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+This repository includes third-party code under its own licence:
+
+- apps/hamnava-desktop/src/canvas/kit3d/vendor/lab-kit.js, and parts of
+  apps/hamnava-desktop/src/canvas/kit3d/fx.ts
+  From machine-skill, Copyright (c) 2026 Air Supply Technologies Inc. (Airsup).
+  MIT License: apps/hamnava-desktop/src/canvas/kit3d/vendor/LICENSE-machine-skill.txt
+
+- vendor/bindgen
+  rust-bindgen 0.69.5 with one backported fix, described in vendor/bindgen/PATCH.md.
+  BSD 3-Clause License: vendor/bindgen/LICENSE

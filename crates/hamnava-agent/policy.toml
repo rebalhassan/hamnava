@@ -1,0 +1,145 @@
+version = 1
+
+[defaults]
+click = "confirm"
+type_text = "confirm"
+press_keys = "confirm"
+open_application = "confirm"
+move_pointer = "auto"
+scroll = "auto"
+wait = "auto"
+observe = "auto"
+ask_user = "auto"
+done = "auto"
+drag = "confirm"
+click_on = "confirm"
+list_windows = "auto"
+focus_window = "auto"
+open_url = "confirm"
+read_clipboard = "confirm"
+write_clipboard = "confirm"
+remember = "auto"
+recall = "auto"
+draw = "auto"
+canvas = "auto"
+open_canvas = "auto"
+canvas_assets = "auto"
+# Teamwork: a worker's own risky calls are judged one by one when it makes them.
+spawn_agent = "auto"
+message_agent = "auto"
+list_agents = "auto"
+stop_agent = "auto"
+set_tasks = "auto"
+report = "auto"
+# Files, documents and the web. These are the classes with no facts; the
+# engine refines them from the target (exists, made by this run) and from
+# whether the run has seen the address (see evaluate.rs file_default).
+list_dir = "auto"
+read_file = "auto"
+find_files = "auto"
+read_document = "auto"
+web_search = "auto"
+fetch_url = "auto"
+write_file = "auto"
+save_document = "auto"
+edit_file = "confirm"
+move_path = "confirm"
+trash_path = "confirm"
+download_file = "confirm"
+
+[[rules]]
+id = "always-confirm-sensitive-tools"
+description = "Clipboard reads, links and app launches always ask"
+match.tool_in = ["read_clipboard", "open_url", "open_application"]
+action = "confirm"
+force_regardless_of_trust = true
+user_overridable = true
+reason = "This action always asks first."
+
+# Defence in depth only: the canvas page already has no network, IPC or
+# navigation. This refuses code that is plainly trying to leave the sandbox.
+[[rules]]
+id = "block-canvas-escape"
+description = "canvas code reaches for the network, storage, navigation or the host app"
+match.tool = "canvas"
+match.code_contains = [
+  "fetch(", "XMLHttpRequest", "WebSocket", "EventSource", "sendBeacon",
+  "import(", "importScripts", "eval(", "Function(", "Worker(",
+  "location.", "location =", "location=", "window.open", "postMessage", "__TAURI", "webkit.messageHandlers",
+  "document.cookie", "localStorage", "sessionStorage", "indexedDB",
+  "innerHTML", "<script", "<iframe",
+]
+action = "block"
+force_regardless_of_trust = true
+reason = "Canvas code may only draw: no network, storage, navigation or page access."
+
+[[rules]]
+id = "block-chord-power"
+description = "System power / window-kill chords"
+match.tool = "press_keys"
+match.chord_in = [
+  "Ctrl+Alt+Delete", "Alt+F4", "Ctrl+Shift+Q", "Cmd+Q", "Cmd+Shift+Q",
+  "Cmd+Alt+Shift+Q", "Ctrl+Cmd+Q", "Cmd+Alt+Escape",
+]
+action = "block"
+reason = "This key combination can close the app or the session."
+
+[[rules]]
+id = "block-secret-text"
+description = "type_text payload matches a known secret pattern"
+match.tool = "type_text"
+match.text_matches_secret_pattern = true
+action = "block"
+reason = "This text looks like a password, key, or other secret."
+
+[[rules]]
+id = "block-privileged-foreground"
+description = "Foreground window is a privilege-escalation or lock prompt"
+match.foreground_class_in = [
+  "polkit-gnome-authentication-agent-1", "Polkit-kde-authentication-agent-1",
+  "Consent.exe", "SecurityAgent",
+]
+match.foreground_title_matches = ["screen lock", "enter password"]
+action = "block"
+reason = "The foreground window looks like a system permission or lock prompt."
+
+[[rules]]
+id = "escalate-password-context"
+description = "Last observation shows password/OTP-adjacent text near target"
+match.observation_text_matches = ["enter password", "passcode", "one-time code", "otp"]
+action = "block"
+override_allowed_at_trust = "semi_autonomous"
+reason = "The screen shows a password or code entry field."
+
+[[rules]]
+id = "confirm-typing-when-foreground-unknown"
+description = "Cannot verify foreground window (C6 unavailable)"
+match.tool_in = ["type_text", "press_keys"]
+match.foreground_unavailable = true
+action = "confirm"
+force_regardless_of_trust = true
+reason = "Cannot confirm which application would receive this input."
+
+[[rules]]
+id = "block-unverified-native-input"
+description = "Required native focused-field inspection is unavailable"
+match.tool_in = ["type_text", "press_keys", "click", "click_on", "drag", "scroll"]
+match.observation_text_matches = ["native-input-safety-unavailable"]
+action = "block"
+reason = "Cannot verify focused input safety. No native input was sent."
+
+[[rules]]
+id = "rate-limit-clicks"
+description = "Mouse-button event ceiling, including drag button pairs"
+match.tool_in = ["click", "click_on", "drag"]
+match.session_rate_exceeds = { metric = "clicks_per_second", limit = 5 }
+action = "block"
+reason = "Click rate limit exceeded for this session."
+
+[[rules]]
+id = "rate-limit-typing"
+description = "Typing rate ceiling"
+match.tool = "type_text"
+match.session_rate_exceeds = { metric = "chars_per_second", limit = 200 }
+action = "block"
+reason = "Typing rate limit exceeded for this session."

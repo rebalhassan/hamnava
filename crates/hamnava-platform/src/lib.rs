@@ -1,0 +1,21 @@
+//! Platform capability traits and tier detection. A missing capability is
+//! always a value (`CapabilityStatus::Unavailable`), never a panic and
+//! never a `todo!()`. See `DESIGN_Core.md` §6.
+#![forbid(unsafe_code)]
+#![warn(clippy::pedantic, clippy::nursery, missing_docs, rust_2018_idioms)]
+
+mod accelerator;
+mod capability;
+mod hold;
+pub use hold::{HotkeyEdge, HotkeyHold};
+mod tier;
+
+pub use accelerator::{canonical_shortcuts, Accelerator, AcceleratorError, Key, Modifiers};
+pub use capability::{
+    valid_app_id, AppLauncher, BackendProbe, Capability, CapabilityStatus, CaptureFrame,
+    CaptureRequest, CaptureSession, ForegroundWindowInfo, HotkeyCallback, HotkeyEdgeCallback,
+    HotkeyError, HotkeyRegistrar, InputInjector, InputSafetySnapshot, InputSensitivity,
+    MonitorBounds, MonitorIdRef, MouseButton, PlatformBackend, PlatformError, PointerSample,
+    PointerTracker, ScreenCapturer, WindowManager, WindowSummary,
+};
+pub use tier::{NullBackend, Tier, TierDetector, TierReport};

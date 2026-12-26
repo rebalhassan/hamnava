@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "snip-capability",
+  "description": "Capabilities granted to the snip overlay window only.",
+  "windows": ["snip"],
+  "permissions": [
+    "core:window:allow-set-focus",
+    "core:window:allow-close",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

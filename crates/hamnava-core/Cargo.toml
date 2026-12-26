@@ -1,0 +1,47 @@
+[package]
+name = "hamnava-core"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+mcp-e2e = ["hamnava-mcp/test-server"]
+
+[dependencies]
+hamnava-audio = { path = "../hamnava-audio", default-features = false }
+hamnava-platform = { path = "../hamnava-platform" }
+hamnava-llm = { path = "../hamnava-llm" }
+hamnava-net = { path = "../hamnava-net" }
+hamnava-secrets = { path = "../hamnava-secrets" }
+hamnava-vision = { path = "../hamnava-vision" }
+hamnava-memory = { path = "../hamnava-memory" }
+hamnava-agent = { path = "../hamnava-agent" }
+hamnava-mcp = { path = "../hamnava-mcp", default-features = false }
+hamnava-tools.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+rusqlite.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+toml.workspace = true
+uuid.workspace = true
+futures-util.workspace = true
+zeroize.workspace = true
+arboard.workspace = true
+open.workspace = true
+url.workspace = true
+image.workspace = true
+
+[dev-dependencies]
+hamnava-mcp = { path = "../hamnava-mcp", features = ["test-server"] }
+hamnava-secrets = { path = "../hamnava-secrets", features = ["testing"] }
+hamnava-llm = { path = "../hamnava-llm", features = ["testing"] }
+hamnava-tools = { path = "../hamnava-tools", features = ["test-support"] }
+tempfile.workspace = true
+proptest.workspace = true

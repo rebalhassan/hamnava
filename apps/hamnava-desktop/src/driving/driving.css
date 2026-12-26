@@ -1,0 +1,131 @@
+@import "@fontsource/outfit/600.css";
+
+html.driving-window, html.driving-window body {
+  background: transparent;
+  margin: 0;
+  overflow: hidden;
+}
+
+/* Registered so the underglow eases between moods instead of snapping (MOOD SHIFT). */
+@property --mood { syntax: "<color>"; inherits: true; initial-value: #2E8BE6; }
+
+/* Frosted glass notch (design/DESIGN-SYSTEM.md "Notch"). Shape lives in
+   data-phase, width in data-status; transitions carry STRETCH, WIDEN and FOLD. */
+.notch {
+  --open-width: 220px;
+  --curve: cubic-bezier(0.32, 0.72, 0, 1);
+  box-sizing: border-box;
+  position: fixed;
+  top: 0;
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  overflow: hidden;
+  width: var(--open-width);
+  max-width: calc(100vw - 16px);
+  height: 46px;
+  padding: 0 18px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-top: 0;
+  border-radius: 0 0 24px 24px;
+  color: #F2F7FC;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+  font: 600 14px/1 Outfit, "Segoe UI", system-ui, sans-serif;
+  white-space: nowrap;
+  background: linear-gradient(rgba(70, 104, 138, 0.78) 0 48%, rgba(14, 42, 68, 0.82) 52%);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  backdrop-filter: blur(14px) saturate(160%);
+  box-shadow: 0 0 0 1px rgba(16, 48, 77, 0.2), 0 10px 28px -8px var(--mood);
+  pointer-events: none;
+  transition:
+    width 420ms var(--curve),
+    height 420ms var(--curve),
+    border-radius 420ms var(--curve),
+    top 420ms var(--curve),
+    opacity 160ms ease-in,
+    scale 160ms ease-in,
+    --mood 600ms ease;
+}
+
+.notch[data-status="listening"] { --mood: #2E8BE6; --open-width: 220px; }
+.notch[data-status="thinking"] { --mood: #8A5BD6; --open-width: 240px; }
+.notch[data-status="working"] { --mood: #E0663A; --open-width: min(560px, calc(100vw - 16px)); }
+
+/* The point it grows from and folds back into. */
+.notch:is([data-phase="bead"], [data-phase="fold"]) {
+  width: 14px;
+  height: 14px;
+  top: 8px;
+  padding: 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 50%;
+}
+/* FOLD: shrink to the bead over 380ms, then the bead scales out and fades. */
+.notch[data-phase="fold"] {
+  opacity: 0;
+  scale: 0;
+  transition:
+    width 380ms cubic-bezier(0.4, 0, 0.2, 1),
+    height 380ms cubic-bezier(0.4, 0, 0.2, 1),
+    border-radius 380ms cubic-bezier(0.4, 0, 0.2, 1),
+    top 380ms cubic-bezier(0.4, 0, 0.2, 1),
+    opacity 160ms ease-in 380ms,
+    scale 160ms ease-in 380ms;
+}
+
+.notch-label { display: flex; align-items: center; gap: 6px; opacity: 1; transition: opacity 180ms ease-out 120ms; }
+.notch:is([data-phase="bead"], [data-phase="fold"]) .notch-label { opacity: 0; transition: opacity 120ms ease-in; }
+
+.notch-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--mood);
+  transition: --mood 600ms ease;
+}
+.notch:is([data-phase="bead"], [data-phase="fold"]) .notch-dot { display: none; }
+.notch[data-phase="open"] .notch-dot { animation: notch-breathe 1.6s ease-in-out infinite; }
+
+.notch kbd {
+  font: 700 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+  padding: 1px 6px;
+  border-radius: 5px;
+  color: #0E2A44;
+  text-shadow: none;
+  background: rgba(254, 254, 253, 0.9);
+  box-shadow: 0 0 0 1px rgba(16, 48, 77, 0.25);
+}
+
+/* Computer use: an ember glow hugging the screen edges; opacity-only breathing stays smooth. */
+.driving-vignette {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  box-shadow:
+    inset 0 0 0 4px rgba(224, 102, 58, 0.85),
+    inset 0 0 70px 18px rgba(224, 102, 58, 0.55),
+    inset 0 0 220px 60px rgba(224, 102, 58, 0.25);
+  opacity: 0;
+  will-change: opacity;
+  animation:
+    driving-fade-in 600ms ease-out forwards,
+    driving-breathe 2.8s ease-in-out 600ms infinite;
+}
+
+@keyframes notch-breathe { 50% { opacity: 0.45; } }
+@keyframes driving-fade-in { to { opacity: 1; } }
+@keyframes driving-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.7; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .notch, .notch[data-phase="fold"] { transition: opacity 120ms ease; }
+  .notch[data-phase="fold"] { scale: 1; }
+  .notch-dot { animation: none !important; }
+  .driving-vignette { animation: none; opacity: 1; }
+}

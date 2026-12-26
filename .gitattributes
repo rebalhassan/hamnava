@@ -1,0 +1,2 @@
+# The generated asset catalog is compared byte for byte by its test; keep LF on every checkout.
+apps/hamnava-desktop/src/canvas/assets/catalog.json text eol=lf

@@ -1,0 +1,33 @@
+{
+  "positives": [
+    { "query": "how do I show x > 3 on a line", "expect": "number-line" },
+    { "query": "what is -3 + 5", "expect": "number-line" },
+    { "query": "why is minus 2 bigger than minus 5", "expect": "number-line" },
+    { "query": "where does three quarters go between 0 and 1", "expect": "number-line" },
+    { "query": "what does an open circle mean in an inequality", "expect": "number-line" },
+
+    { "query": "how do you add two vectors together", "expect": "vector" },
+    { "query": "what is the resultant force when two people push a box", "expect": "vector" },
+    { "query": "how do I find the magnitude and direction of (3, 4)", "expect": "vector" },
+    { "query": "split a velocity into horizontal and vertical parts", "expect": "vector" },
+    { "query": "what happens when you multiply a vector by -2", "expect": "vector" },
+
+    { "query": "which side is the opposite and which is the adjacent", "expect": "right-triangle" },
+    { "query": "how do I find the missing side with pythagoras", "expect": "right-triangle" },
+    { "query": "what does soh cah toa mean", "expect": "right-triangle" },
+    { "query": "is 5 12 13 a right angled triangle", "expect": "right-triangle" },
+    { "query": "how tall is a ladder leaning against a wall", "expect": "right-triangle" },
+
+    { "query": "what is the difference between union and intersection", "expect": "venn" },
+    { "query": "what do cats and dogs have in common", "expect": "venn" },
+    { "query": "how do I shade A intersect B complement", "expect": "venn" },
+    { "query": "sort numbers into even and multiples of three", "expect": "venn" },
+    { "query": "how many students play both football and tennis", "expect": "venn" },
+
+    { "query": "what is sin and cos", "expect": "unit-circle" },
+    { "query": "why is sin 30 equal to a half", "expect": "unit-circle" },
+    { "query": "exact values of cos 45 and tan 60", "expect": "unit-circle" },
+    { "query": "which trig functions are positive in each quadrant", "expect": "unit-circle" },
+    { "query": "what is pi over 6 radians in degrees", "expect": "unit-circle" }
+  ]
+}

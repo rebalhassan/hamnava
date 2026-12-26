@@ -1,0 +1,11 @@
+{
+  "positives": [
+    { "query": "why does my LED need a resistor", "expect": "circuit" },
+    { "query": "how do christmas lights stay on when one bulb breaks", "expect": "circuit" },
+    { "query": "what's the difference between series and parallel wiring", "expect": "circuit" },
+    { "query": "where do I connect a voltmeter to measure a bulb", "expect": "circuit" },
+    { "query": "why does the light go off when I open the switch", "expect": "circuit" },
+    { "query": "which way does electricity flow from a battery", "expect": "circuit" },
+    { "query": "draw a simple circuit with a battery and a bulb", "expect": "circuit" }
+  ]
+}
