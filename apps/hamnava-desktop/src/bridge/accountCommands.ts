@@ -8,6 +8,9 @@ export interface AccountView {
 }
 
 export const accountStatus = () => invoke<AccountView>("account_status");
+/** Runs the Cloudflare check in the user's browser; resolves with its token. */
+export const accountBrowserCheck = (siteKey: string) =>
+  invoke<string>("account_browser_check", { siteKey });
 export const accountSendCode = (email: string, captchaToken: string) =>
   invoke<void>("account_send_code", { email, captchaToken });
 export const accountVerifyCode = (email: string, code: string) =>

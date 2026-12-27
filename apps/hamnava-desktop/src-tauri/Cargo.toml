@@ -43,7 +43,7 @@ bytes.workspace = true
 zeroize.workspace = true
 pulldown-cmark = { workspace = true, default-features = false, features = ["html"] }
 ammonia.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "process", "fs"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "process", "fs", "net", "io-util"] }
 futures-util.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
