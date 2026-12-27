@@ -1,41 +1,62 @@
 import type { JSX, Ref } from "react";
 import { Field, Section } from "@/components/field";
+import { ModelDownload } from "@/components/ModelDownload";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Switch } from "@/components/ui/switch";
 import type { VoiceStatus } from "../../bridge/coreCommands";
 import type { AppConfig, ModelId } from "../../types/core";
+import { LanguageField } from "./LanguageField";
+
+const NAMES: Record<ModelId, string> = {
+  cohere_nano: "Transcribe 2 Nano",
+  base_en_q5: "Whisper base",
+  small_en_q5: "Whisper small",
+};
+const SIZES: Record<ModelId, string> = {
+  cohere_nano: "386 MB",
+  base_en_q5: "60 MB",
+  small_en_q5: "190 MB",
+};
 
 interface Props {
   config: AppConfig;
   voice: VoiceStatus | null;
-  downloading: boolean;
   setupPending: boolean;
   headingRef: Ref<HTMLHeadingElement>;
   onChange: (config: AppConfig) => void;
-  onSetup: (cancel: boolean) => void;
+  onDownload: (model: ModelId) => void;
+  onCancel: () => void;
 }
 
-/** Local speech-to-text: switch, recording mode and model download. */
+/** Local speech-to-text: switch, recording mode, model and language. */
 export function VoiceSection({
   config,
   voice,
-  downloading,
   setupPending,
   headingRef,
   onChange,
-  onSetup,
+  onDownload,
+  onCancel,
 }: Props): JSX.Element {
   const patch = (next: Partial<AppConfig["voice"]>): void =>
     onChange({ ...config, voice: { ...config.voice, ...next } });
-  const selected =
-    config.voice.model === "base_en_q5" ? voice?.base : voice?.small;
+  const saved = config.voice.model;
+  // Until the status arrives, trust the saved choice.
+  const hasNano = voice ? voice.nano !== null : saved === "cohere_nano";
+  const chosen: ModelId = saved === "cohere_nano" && !hasNano ? "base_en_q5" : saved;
+  const statuses = voice && {
+    cohere_nano: voice.nano,
+    base_en_q5: voice.base,
+    small_en_q5: voice.small,
+  };
+  const selected = statuses?.[chosen] ?? null;
   return (
     <Section
       id="voice-heading"
       headingRef={headingRef}
       title="Voice"
-      description="English-only local transcription. Audio stays on this device. Reviewed text and any attached snips go to your chosen reply provider only after you send and confirm its cloud disclosure."
+      description="Speech is turned into text on this computer. The text, and any screenshot you attach, goes to your model provider when you send it."
     >
       <Field label="Voice input" htmlFor="voice-enabled">
         <div className="flex items-center gap-3">
@@ -82,73 +103,41 @@ export function VoiceSection({
       <Field
         label="Voice model"
         htmlFor="voice-model"
-        hint={
-          <>
-            Unquantized CPU memory reference:{" "}
-            {config.voice.model === "base_en_q5" ? "base ≈388 MB" : "small ≈852 MB"}
-            . Quantized weights are smaller, but inference scratch remains.
-            Actual peaks need measurement.
-          </>
-        }
+        hint="Cancelled downloads can resume. Uses your system's default microphone. Models load only for transcription and unload after 120 seconds idle; only one stays resident."
+        className={chosen === "cohere_nano" ? undefined : "border-b-0"}
       >
         <NativeSelect
           id="voice-model"
           aria-label="Voice model"
-          value={config.voice.model}
-          disabled={downloading}
+          value={chosen}
           onChange={(event) => patch({ model: event.target.value as ModelId })}
         >
-          <option value="base_en_q5">base.en q5_1 — recommended, lighter</option>
-          <option value="small_en_q5">
-            small.en q5_1 — higher accuracy, heavier
+          {hasNano && (
+            <option value="cohere_nano">Transcribe 2 Nano (recommended, 14 languages, 386 MB)</option>
+          )}
+          <option value="base_en_q5">
+            {hasNano ? "Whisper base (English only, 60 MB)" : "Whisper base (recommended, English only, 60 MB)"}
           </option>
+          <option value="small_en_q5">Whisper small (English only, 190 MB)</option>
         </NativeSelect>
-      </Field>
-      <Field
-        label="Local model"
-        hint="Downloads happen only when you click Download. Cancelled downloads can resume. Uses your system's default microphone. Models load only for transcription and unload after 120 seconds idle; only one stays resident."
-        className="border-b-0"
-      >
-        <p className="text-[13px]">
-          {selected?.installed
-            ? "Local model installed and verified."
-            : "A verified Whisper model and Silero VAD are required before recording."}
-        </p>
-        {downloading ? (
-          <div className="flex items-center gap-3">
-            <progress
-              aria-label="Model download"
-              max={1}
-              value={selected?.progress ?? 0}
-              className="h-1.5 flex-1 accent-foreground"
-            />
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={setupPending}
-              onClick={() => onSetup(true)}
-            >
-              Cancel download
-            </Button>
-          </div>
-        ) : (
-          !selected?.installed && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={setupPending || voice === null}
-              onClick={() => onSetup(false)}
-            >
-              {selected?.error ? "Retry download" : "Download model"}
-            </Button>
-          )
+        {voice && (
+          <p className="text-[13px]">
+            {voice.inUse ? `In use now: ${NAMES[voice.inUse]}` : "No voice model is installed yet."}
+          </p>
         )}
-        {selected?.error && (
-          <p className="text-xs text-destructive">{selected.error}</p>
+        {selected && (!selected.installed || selected.downloading) && (
+          <ModelDownload
+            size={SIZES[chosen]}
+            status={selected}
+            disabled={setupPending}
+            onStart={() => onDownload(chosen)}
+            onCancel={onCancel}
+          />
         )}
       </Field>
+      {chosen === "cohere_nano" && (
+        <LanguageField hint="Also used by Dictation. Applies right away." />
+      )}
     </Section>
   );
 }

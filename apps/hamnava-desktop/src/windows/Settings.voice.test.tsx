@@ -148,6 +148,7 @@ beforeEach(() => {
           inUse: ipc.inUse,
           askFirst: ipc.askFirst,
         };
+      if (name === "dictation_language") return "en";
       if (name === "voice_setup_decline") ipc.askFirst = false;
       if (name === "voice_model_download") {
         ipc.downloading = true;
@@ -182,10 +183,16 @@ it("stop shortcut conflicts with chat or enabled voice cannot save", async () =>
 
 it("voice_setup_requires_explicit_download", async () => {
   await mount("Voice input");
-  expect(screen.getByText(/Audio stays on this device/)).toBeTruthy();
+  expect(
+    screen.getByText(
+      "Speech is turned into text on this computer. The text, and any screenshot you attach, goes to your model provider when you send it.",
+    ),
+  ).toBeTruthy();
+  expect(screen.queryByText(/Downloads happen only when you click Download/)).toBeNull();
+  expect(screen.queryByText(/Silero VAD are required/)).toBeNull();
   expect(calls("voice_model_download")).toHaveLength(0);
   await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: /Download model/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Download \(/ }));
   });
   expect(calls("voice_model_download")[0][1]).toMatchObject({
     model: "base_en_q5",
@@ -223,7 +230,7 @@ it("duplicate_shortcut_cannot_save", async () => {
 it("supports explicit cancel and retry with progress", async () => {
   await mount("Voice input");
   await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: /Download model/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Download \(/ }));
   });
   act(() =>
     ipc.handlers.get("voice-model-progress")?.({
@@ -323,4 +330,71 @@ it("the welcome card downloads the recommended model, not the unsaved choice", a
   await mount();
   await press("Download now");
   expect(calls("voice_model_download")[0][1]).toEqual({ model: "cohere_nano" });
+});
+
+const modelMenu = () => screen.getByLabelText<HTMLSelectElement>("Voice model");
+const choices = () => [...modelMenu().options].map((option) => option.text);
+
+it("offers Nano first where it can run", async () => {
+  ipc.nano = idleModel;
+  await mount("Voice input");
+  expect(choices()).toEqual([
+    "Transcribe 2 Nano (recommended, 14 languages, 386 MB)",
+    "Whisper base (English only, 60 MB)",
+    "Whisper small (English only, 190 MB)",
+  ]);
+});
+
+it("offers only Whisper elsewhere, even with Nano saved", async () => {
+  config.voice.model = "cohere_nano";
+  await mount("Voice input");
+  expect(choices()).toEqual([
+    "Whisper base (recommended, English only, 60 MB)",
+    "Whisper small (English only, 190 MB)",
+  ]);
+  expect(modelMenu().value).toBe("base_en_q5");
+  await press("Download (60 MB)");
+  expect(calls("voice_model_download")[0][1]).toEqual({ model: "base_en_q5" });
+});
+
+it("says which model is in use, whatever is chosen but not saved", async () => {
+  ipc.nano = { ...idleModel, installed: true };
+  ipc.inUse = "cohere_nano";
+  config.voice.model = "cohere_nano";
+  await mount("Voice input");
+  expect(screen.getByText("In use now: Transcribe 2 Nano")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /^Download/ })).toBeNull();
+  fireEvent.change(modelMenu(), { target: { value: "small_en_q5" } });
+  expect(screen.getByText("In use now: Transcribe 2 Nano")).toBeTruthy();
+  await press("Download (190 MB)");
+  expect(calls("voice_model_download")[0][1]).toEqual({ model: "small_en_q5" });
+});
+
+it("says when no voice model is installed", async () => {
+  await mount("Voice input");
+  expect(screen.getByText("No voice model is installed yet.")).toBeTruthy();
+});
+
+it("offers a language only for Nano", async () => {
+  ipc.nano = idleModel;
+  await mount("Voice input");
+  expect(screen.queryByLabelText("Language")).toBeNull();
+  await act(async () => {
+    fireEvent.change(modelMenu(), { target: { value: "cohere_nano" } });
+  });
+  expect(screen.getByLabelText("Language")).toBeTruthy();
+  expect(screen.getByText("Also used by Dictation. Applies right away.")).toBeTruthy();
+});
+
+it("shows why a second download can't start", async () => {
+  ipc.nano = { ...idleModel, downloading: true };
+  await mount("Voice input");
+  const native = ipc.invoke.getMockImplementation();
+  const message = "Another voice model is downloading. Wait for it to finish or cancel it.";
+  ipc.invoke.mockImplementation(async (name: string, args?: Record<string, any>) => {
+    if (name === "voice_model_download") throw { code: "busy", message };
+    return native?.(name, args);
+  });
+  await press("Download (60 MB)");
+  expect(screen.getByRole("alert").textContent).toBe(message);
 });

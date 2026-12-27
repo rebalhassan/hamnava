@@ -335,7 +335,6 @@ export function Settings(): JSX.Element {
     }
   };
 
-  const downloading = setupPending || modelDownloading;
   const setup = async (change: () => Promise<void>): Promise<void> => {
     if (setupGuard.current) return;
     setupGuard.current = true;
@@ -466,13 +465,11 @@ export function Settings(): JSX.Element {
                   <VoiceSection
                     config={config}
                     voice={voice}
-                    downloading={downloading}
                     setupPending={setupPending}
                     headingRef={voiceHeading}
                     onChange={setLocalConfig}
-                    onSetup={(cancel) =>
-                      void setup(cancel ? voiceModelDownloadCancel : () => voiceModelDownload(config.voice.model))
-                    }
+                    onDownload={(model) => void setup(() => voiceModelDownload(model))}
+                    onCancel={() => void setup(voiceModelDownloadCancel)}
                   />
                 ) : section === "dictation" ? (
                   <DictationSection />
