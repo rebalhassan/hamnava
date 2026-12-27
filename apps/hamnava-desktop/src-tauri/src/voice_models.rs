@@ -38,8 +38,8 @@ struct ModelUpdate {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum SetupState {
-    /// Begun but not finished, so the next launch carries on.
-    Started,
+    /// Begun but not finished, so the next launch carries on with this model.
+    Started(ModelId),
     /// A model is installed.
     Done,
     /// Someone said no. Only Settings can start a download now.
@@ -149,6 +149,14 @@ impl VoiceModels {
         serde_json::from_slice(&std::fs::read(&self.state_file).ok()?).ok()
     }
 
+    /// The model whose download the last session left unfinished.
+    fn to_resume(&self) -> Option<ModelId> {
+        match self.saved_state() {
+            Some(SetupState::Started(model)) => Some(model),
+            _ => None,
+        }
+    }
+
     fn save_state(&self, state: SetupState) {
         let write = || -> std::io::Result<()> {
             if let Some(folder) = self.state_file.parent() {
@@ -188,7 +196,7 @@ impl VoiceModels {
             })
             .await;
             if matches!(decision, Ok(FirstRun::Start)) {
-                if let Err(err) = owner.start(&app, model) {
+                if let Err(err) = owner.start(&app, owner.to_resume().unwrap_or(model)) {
                     tracing::warn!(%err, "the voice model download did not start");
                 }
             }
@@ -323,7 +331,7 @@ impl VoiceModels {
         });
         downloads.failed = None;
         self.ask_first.store(false, Ordering::Release);
-        self.save_state(SetupState::Started);
+        self.save_state(SetupState::Started(model));
         // A cancelled download may still be closing its files.
         let previous = downloads.task.take();
         let owner = self.clone();
@@ -640,8 +648,8 @@ mod tests {
             (None, true, false, true, Ask),
             (None, true, true, false, Nothing),
             (None, false, false, false, Nothing),
-            (Some(Started), true, false, false, Start),
-            (Some(Started), true, false, true, Ask),
+            (Some(Started(ModelId::BaseEnQ5)), true, false, false, Start),
+            (Some(Started(ModelId::BaseEnQ5)), true, false, true, Ask),
             (Some(Cancelled), true, false, false, Nothing),
             (Some(Done), true, false, false, Nothing),
         ] {
@@ -679,7 +687,10 @@ mod tests {
         let fail = |_, _| async { Err(AudioError::Worker) };
         models.start_with(ModelId::BaseEnQ5, fail, quiet()).unwrap();
         until(|| models.status(ModelId::BaseEnQ5).error.is_some()).await;
-        assert_eq!(models.saved_state(), Some(SetupState::Started));
+        assert_eq!(
+            models.saved_state(),
+            Some(SetupState::Started(ModelId::BaseEnQ5))
+        );
         assert_eq!(open(dir.path()).decide(true, false), FirstRun::Start);
     }
 
@@ -692,6 +703,17 @@ mod tests {
             .unwrap();
         until(|| models.saved_state() == Some(SetupState::Done)).await;
         assert_eq!(open(dir.path()).decide(true, false), FirstRun::Nothing);
+    }
+
+    #[tokio::test]
+    async fn the_next_launch_resumes_the_model_that_was_interrupted() {
+        let Fixture { models, dir } = fixture();
+        assert_eq!(models.to_resume(), None);
+        models
+            .start_with(ModelId::SmallEnQ5, |cancel, _| slow(cancel), quiet())
+            .unwrap();
+        models.shutdown();
+        assert_eq!(open(dir.path()).to_resume(), Some(ModelId::SmallEnQ5));
     }
 
     #[test]
@@ -722,6 +744,7 @@ mod tests {
     }
 
     /// A stand-in for Whisper base: the right size, which is all a presence check reads.
+    #[cfg(windows)]
     fn put_whisper(dir: &Path) {
         std::fs::File::create(dir.join("voice").join("ggml-base.en-q5_1.bin"))
             .unwrap()

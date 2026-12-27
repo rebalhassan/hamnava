@@ -85,6 +85,20 @@ it("shows a failure with a retry", () => {
   expect(actions.onDownload).toHaveBeenCalledOnce();
 });
 
+it("retries the model that failed, not the recommended one", () => {
+  const actions = show({ small: { ...idle, error: "Couldn't download the voice model." } });
+  click("Retry download");
+  expect(actions.onDownload).toHaveBeenCalledWith("small_en_q5");
+});
+
+it("offers the model that was picked on a metered connection", () => {
+  const config = { ...windows.config, model: "small_en_q5" as const };
+  const actions = show({ config, askFirst: true });
+  expect(screen.getByText(/^Hamnava needs a voice model \(190 MB\)\./)).toBeTruthy();
+  click("Download now");
+  expect(actions.onDownload).toHaveBeenCalledWith("small_en_q5");
+});
+
 it("says where to find the download after a cancel", () => {
   show({});
   expect(

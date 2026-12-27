@@ -1,6 +1,6 @@
 import type { JSX, Ref } from "react";
 import { Field, Section } from "@/components/field";
-import { ModelDownload } from "@/components/ModelDownload";
+import { MODEL_NAMES, MODEL_SIZES, ModelDownload } from "@/components/ModelDownload";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Switch } from "@/components/ui/switch";
@@ -8,16 +8,7 @@ import type { VoiceStatus } from "../../bridge/coreCommands";
 import type { AppConfig, ModelId } from "../../types/core";
 import { LanguageField } from "./LanguageField";
 
-const NAMES: Record<ModelId, string> = {
-  cohere_nano: "Transcribe 2 Nano",
-  base_en_q5: "Whisper base",
-  small_en_q5: "Whisper small",
-};
-const SIZES: Record<ModelId, string> = {
-  cohere_nano: "386 MB",
-  base_en_q5: "60 MB",
-  small_en_q5: "190 MB",
-};
+const MODELS: ModelId[] = ["cohere_nano", "base_en_q5", "small_en_q5"];
 
 interface Props {
   config: AppConfig;
@@ -51,6 +42,9 @@ export function VoiceSection({
     small_en_q5: voice.small,
   };
   const selected = statuses?.[chosen] ?? null;
+  // A download goes on whatever the menu shows, so it must stay in sight.
+  const other = MODELS.find((model) => model !== chosen && statuses?.[model]?.downloading);
+  const otherStatus = other && statuses?.[other];
   return (
     <Section
       id="voice-heading"
@@ -122,12 +116,26 @@ export function VoiceSection({
         </NativeSelect>
         {voice && (
           <p className="text-[13px]">
-            {voice.inUse ? `In use now: ${NAMES[voice.inUse]}` : "No voice model is installed yet."}
+            {voice.inUse ? `In use now: ${MODEL_NAMES[voice.inUse]}` : "No voice model is installed yet."}
           </p>
+        )}
+        {other && otherStatus && (
+          <div className="space-y-2">
+            <p className="text-[13px]">
+              Downloading {MODEL_NAMES[other]} ({MODEL_SIZES[other]}).
+            </p>
+            <ModelDownload
+              size={MODEL_SIZES[other]}
+              status={otherStatus}
+              disabled={setupPending}
+              onStart={() => onDownload(other)}
+              onCancel={onCancel}
+            />
+          </div>
         )}
         {selected && (!selected.installed || selected.downloading) && (
           <ModelDownload
-            size={SIZES[chosen]}
+            size={MODEL_SIZES[chosen]}
             status={selected}
             disabled={setupPending}
             onStart={() => onDownload(chosen)}

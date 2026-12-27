@@ -84,14 +84,16 @@ async function mount(section?: string) {
         .disabled,
     ).toBe(false),
   );
-  if (section)
-    await act(async () => {
-      // Radix tabs activate on mouse down, not click.
-      fireEvent.mouseDown(screen.getByRole("tab", { name: section }), {
-        button: 0,
-        ctrlKey: false,
-      });
+  if (section) await openTab(section);
+}
+async function openTab(section: string) {
+  await act(async () => {
+    // Radix tabs activate on mouse down, not click.
+    fireEvent.mouseDown(screen.getByRole("tab", { name: section }), {
+      button: 0,
+      ctrlKey: false,
     });
+  });
 }
 afterEach(() => {
   cleanup();
@@ -324,10 +326,13 @@ it("the welcome card asks on a metered connection and takes no for an answer", a
   expect(calls("voice_model_download")).toHaveLength(0);
 });
 
-it("the welcome card downloads the recommended model, not the unsaved choice", async () => {
+it("the welcome card downloads the saved model, not the unsaved choice", async () => {
   ipc.nano = idleModel;
   ipc.askFirst = true;
-  await mount();
+  config.voice.model = "cohere_nano";
+  await mount("Voice input");
+  fireEvent.change(modelMenu(), { target: { value: "small_en_q5" } });
+  await openTab("Model");
   await press("Download now");
   expect(calls("voice_model_download")[0][1]).toEqual({ model: "cohere_nano" });
 });
@@ -368,6 +373,16 @@ it("says which model is in use, whatever is chosen but not saved", async () => {
   expect(screen.getByText("In use now: Transcribe 2 Nano")).toBeTruthy();
   await press("Download (190 MB)");
   expect(calls("voice_model_download")[0][1]).toEqual({ model: "small_en_q5" });
+});
+
+it("keeps showing a download of a model other than the chosen one", async () => {
+  ipc.nano = { ...idleModel, downloading: true, progress: 0.42 };
+  await mount("Voice input");
+  expect(modelMenu().value).toBe("base_en_q5");
+  expect(screen.getByText("Downloading Transcribe 2 Nano (386 MB).")).toBeTruthy();
+  expect(screen.getByText("42%")).toBeTruthy();
+  await press("Cancel download");
+  expect(calls("voice_model_download_cancel")).toHaveLength(1);
 });
 
 it("says when no voice model is installed", async () => {

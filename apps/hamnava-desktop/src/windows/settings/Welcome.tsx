@@ -1,7 +1,8 @@
 import type { JSX } from "react";
-import { ModelDownload } from "@/components/ModelDownload";
+import { MODEL_SIZES, ModelDownload } from "@/components/ModelDownload";
 import { Button } from "@/components/ui/button";
-import type { VoiceStatus } from "../../bridge/coreCommands";
+import type { ModelStatus, VoiceStatus } from "../../bridge/coreCommands";
+import type { ModelId } from "../../types/core";
 import type { Hotkeys } from "./PetSection";
 
 const KEY = "hamnava.welcomed";
@@ -30,25 +31,29 @@ function keyOf(status: Hotkeys["chat"] | undefined): string {
 
 interface VoiceSetupProps {
   voice: VoiceStatus;
-  onDownload: () => void;
+  onDownload: (model: ModelId) => void;
   onCancel: () => void;
   onDecline: () => void;
 }
 
 /** Where the voice model stands. It downloads by itself on a first launch. */
 function VoiceSetup({ voice, onDownload, onCancel, onDecline }: VoiceSetupProps): JSX.Element {
-  const recommended = voice.nano
-    ? { status: voice.nano, size: "386 MB" }
-    : { status: voice.base, size: "60 MB" };
-  // Voice input may have started one of the others.
-  const running = [
-    recommended,
-    { status: voice.base, size: "60 MB" },
-    { status: voice.small, size: "190 MB" },
-  ].find(({ status }) => status.downloading);
-  const { status, size } = running ?? recommended;
+  const models: { model: ModelId; status: ModelStatus }[] = [
+    ...(voice.nano ? [{ model: "cohere_nano" as const, status: voice.nano }] : []),
+    { model: "base_en_q5", status: voice.base },
+    { model: "small_en_q5", status: voice.small },
+  ];
+  // Voice input may have started a model other than the saved one.
+  const running = models.find(({ status }) => status.downloading);
+  const { model, status } =
+    running ??
+    models.find((each) => each.status.error) ??
+    models.find((each) => each.model === voice.config.model) ??
+    models[0];
+  const size = MODEL_SIZES[model];
+  const start = (): void => onDownload(model);
   const download = (
-    <ModelDownload size={size} status={status} onStart={onDownload} onCancel={onCancel} />
+    <ModelDownload size={size} status={status} onStart={start} onCancel={onCancel} />
   );
   if (running)
     return (
@@ -65,7 +70,7 @@ function VoiceSetup({ voice, onDownload, onCancel, onDecline }: VoiceSetupProps)
           Hamnava needs a voice model ({size}). You're on a metered connection, so it hasn't started.
         </p>
         <div className="flex gap-2">
-          <Button type="button" variant="outline" size="sm" onClick={onDownload}>
+          <Button type="button" variant="outline" size="sm" onClick={start}>
             Download now
           </Button>
           <Button type="button" variant="ghost" size="sm" onClick={onDecline}>

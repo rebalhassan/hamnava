@@ -434,9 +434,7 @@ export function Settings(): JSX.Element {
                       <Welcome
                         hotkeys={hotkeys}
                         voice={voice}
-                        onDownload={() =>
-                          void setup(() => voiceModelDownload(voice?.nano ? "cohere_nano" : "base_en_q5"))
-                        }
+                        onDownload={(model) => void setup(() => voiceModelDownload(model))}
                         onCancel={() => void setup(voiceModelDownloadCancel)}
                         onDecline={() => void setup(voiceSetupDecline)}
                         onDismiss={dismissWelcome}

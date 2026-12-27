@@ -1,6 +1,18 @@
 import type { JSX } from "react";
 import { Button } from "@/components/ui/button";
 import type { ModelStatus } from "../bridge/coreCommands";
+import type { ModelId } from "../types/core";
+
+export const MODEL_NAMES: Record<ModelId, string> = {
+  cohere_nano: "Transcribe 2 Nano",
+  base_en_q5: "Whisper base",
+  small_en_q5: "Whisper small",
+};
+export const MODEL_SIZES: Record<ModelId, string> = {
+  cohere_nano: "386 MB",
+  base_en_q5: "60 MB",
+  small_en_q5: "190 MB",
+};
 
 interface Props {
   size: string;
