@@ -47,7 +47,7 @@ For a live model smoke test, populate the git-ignored `supabase/functions/.env` 
 
 ## Launch gate — all must be true before real users get credits
 
-- [ ] Dependency audit passes. Current baseline advisories require separate remediation before merge/release: `ammonia 4.2.0` (RUSTSEC-2021-0157/0158; patched in 4.2.3) and `rustls 0.23.45` (RUSTSEC-2026-0346/0347/0348/0349; patched in 0.23.46). These versions predate this feature and were not updated here.
+- [ ] Dependency audit passes.
 - [ ] Project on **Pro** (backups, no Free-tier pausing, adequate log retention).
 - [ ] Spend cap **on** — Billing → Cost control.
 - [ ] Custom SMTP configured; the default sender is not suitable for public signup.

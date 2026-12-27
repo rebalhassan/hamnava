@@ -11,14 +11,19 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/rebalhassan/hamnava/releases/latest">Download for Windows</a> ·
+  <a href="https://github.com/rebalhassan/hamnava/releases/latest">Download for Windows and macOS</a> ·
   <a href="#build-from-source">Build from source</a> ·
   <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
+<p align="center">
+  <a href="https://youtu.be/M8Es1QBIv3M"><img src="https://i.ytimg.com/vi/M8Es1QBIv3M/hqdefault.jpg" alt="Watch the demo on YouTube" width="480"></a><br>
+  <a href="https://youtu.be/M8Es1QBIv3M">Watch the demo</a>
+</p>
+
 Hold a key, ask "where do I change the export format?", and let go. Hamnava looks at your screen and circles the button. Ask how a jet engine works and it builds a 3D model you can turn around. Ask it to do something and it uses your mouse and keyboard, checking with you before the steps that matter.
 
-You choose the model: local through Ollama, or a cloud provider with your own API key.
+You choose the model: local through Ollama, or a cloud provider with your own API key. Answers are spoken through ElevenLabs, so you need a voice key too, or starter credits.
 
 > [!NOTE]
 > Hamnava is early software (0.2). It works best on Windows. Expect rough edges, and watch it while it drives.
@@ -34,9 +39,14 @@ You choose the model: local through Ollama, or a cloud provider with your own AP
 
 ## Get started
 
-1. Download the installer from the [latest release](https://github.com/rebalhassan/hamnava/releases/latest) and open it. It isn't code signed yet, so Windows may warn you: choose **More info**, then **Run anyway**.
+1. Download Hamnava from the [latest release](https://github.com/rebalhassan/hamnava/releases/latest). The builds aren't signed with a paid certificate yet, so your system will warn you:
+   - **Windows:** open the `setup.exe`, choose **More info**, then **Run anyway**.
+   - **macOS:** open the `.dmg` and drag Hamnava to Applications. Open it once, then go to **System Settings → Privacy & Security** and choose **Open Anyway**.
 2. Open **Settings → Model** and pick a provider.
-3. Hold **Alt+C**, ask something, and let go.
+3. Open **Settings → Voice output**, add an ElevenLabs API key and accept the notice.
+4. Hold **Alt+C** (**Option+C** on a Mac), ask something, and let go.
+
+To try it without any keys, sign in under **Settings → Model** and turn on starter credits.
 
 | | Windows | macOS | Linux |
 |---|---|---|---|
@@ -56,15 +66,19 @@ You can change these in Settings.
 | OpenAI-compatible | An API key and base URL |
 | Custom API | Gemini and Z.ai presets, or [describe your own endpoint](docs/custom-api.md) |
 
-Agent mode needs a model that supports tool calls. Spoken replies use ElevenLabs with your own key, and are optional.
+Agent mode needs a model that supports tool calls.
+
+### Voice
+
+Hamnava answers out loud and does not show its answers as text on screen, so voice output needs to be set up. It uses ElevenLabs, with your own key or starter credits. Past conversations are under **Settings → Conversations**.
 
 ## Platforms
 
 | Platform | State |
 |---|---|
 | Windows 10 and 11 | Main platform. Installers and automatic updates. |
-| macOS 13+, Apple silicon | Works when built from source. No download yet. |
-| Linux, KDE and GNOME on Wayland | Works when built from source. GNOME uses a [bundled extension](docs/notes/gnome-wayland.md). |
+| macOS 13+, Apple silicon | Download available. Dictation is not. |
+| Linux, KDE and GNOME on Wayland | Experimental, from source only. The automated tests pass, but it has not been tried on a real desktop for months. GNOME uses a [bundled extension](docs/notes/gnome-wayland.md). |
 | Linux, X11 | Not supported yet. |
 
 ## Safety and privacy
@@ -78,11 +92,20 @@ Hamnava can act on your computer, so here is what stands between a model and you
 - **Speech is transcribed locally.** Recordings and screenshots are held in memory and not written to disk.
 - **Keys live in your system keychain**, never in the config file.
 
-What leaves your computer: your prompt, any screenshot and any recalled memories go to the provider you picked. With Ollama they stay on your machine. Reply text goes to ElevenLabs if you turn on spoken replies. Web searches and pages go to the sites involved.
+- **Conversations are saved on your computer as ordinary files**, not encrypted. Delete them under **Settings → Conversations**.
 
-Release builds send anonymous usage and error reports, never your text. Turn them off under **Settings → Privacy**. Builds you make yourself send nothing unless you set a key. [Everything that is sent](docs/telemetry.md) is listed.
+What leaves your computer:
 
-Read [the threat model](docs/threat-model.md) for the details, and [SECURITY.md](SECURITY.md) to report a problem.
+- Your prompt, any screenshot and any recalled memories go to the model provider you picked. With Ollama they stay on your machine.
+- The text of every spoken answer goes to ElevenLabs, even when the model runs on your machine.
+- Web searches go to Tavily, and pages are fetched from the sites involved. Connectors and MCP servers get what the model sends them.
+- With starter credits, all of this passes through Hamnava's own server on its way to Anthropic, ElevenLabs and Tavily. The server keeps your email, balance and usage counts, not your prompts, screenshots or answers.
+
+Release builds send anonymous usage and error reports to PostHog, never your text. They are on by default. Turn them off under **Settings → Privacy**. Builds you make yourself send nothing unless you set a key. [Everything that is sent](docs/telemetry.md) is listed.
+
+Read [the threat model](docs/threat-model.md) for the details and known gaps, and [SECURITY.md](SECURITY.md) to report a problem.
+
+Hamnava has not had an outside security audit. AI models make mistakes, so check what it is about to do before you approve it.
 
 ## Build from source
 
@@ -129,4 +152,6 @@ Bug reports and pull requests are welcome. Linux, macOS and unusual display setu
 
 ## Licence
 
-[Apache License 2.0](LICENSE). Third-party code in this repository keeps its own licence, listed in [NOTICE](NOTICE). Speech models are downloaded separately under their own terms.
+[Apache License 2.0](LICENSE). Third-party code in this repository keeps its own licence, listed in [NOTICE](NOTICE). Notices for the libraries inside the installers are attached to each release. Speech models are downloaded separately under their own terms.
+
+Hamnava is an independent project. It is not affiliated with or endorsed by the companies whose products it works with.
