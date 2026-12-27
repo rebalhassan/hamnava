@@ -31,6 +31,9 @@ const ipc = vi.hoisted(() => ({
   downloading: false,
   installed: false,
   error: null as string | null,
+  nano: null as Record<string, unknown> | null,
+  inUse: null as string | null,
+  askFirst: false,
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: ipc.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({
@@ -102,6 +105,10 @@ beforeEach(() => {
   ipc.downloading = false;
   ipc.installed = false;
   ipc.error = null;
+  ipc.nano = null;
+  ipc.inUse = null;
+  ipc.askFirst = false;
+  localStorage.clear();
   config = fixture();
   Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
     configurable: true,
@@ -137,7 +144,11 @@ beforeEach(() => {
             progress: 0,
             error: null,
           },
+          nano: ipc.nano,
+          inUse: ipc.inUse,
+          askFirst: ipc.askFirst,
         };
+      if (name === "voice_setup_decline") ipc.askFirst = false;
       if (name === "voice_model_download") {
         ipc.downloading = true;
         ipc.error = null;
@@ -278,4 +289,38 @@ it("keeps unsaved edits when the Model page opens again and credits change", asy
   await act(async () => ipc.handlers.get("credits-changed")?.({ payload: null }));
   await screen.findByText(/Starter credits are on/);
   expect(endpoint().value).toBe("http://localhost:9999");
+});
+
+const idleModel = { installed: false, downloading: false, progress: 0, error: null };
+const press = (name: string | RegExp) =>
+  act(async () => { fireEvent.click(screen.getByRole("button", { name })); });
+
+it("the welcome card follows the first-launch download", async () => {
+  ipc.nano = idleModel;
+  await mount();
+  await act(async () => ipc.handlers.get("voice-model-progress")?.({
+    payload: { model: "cohere_nano", progress: 0.4, error: null },
+  }));
+  expect((screen.getByRole("progressbar") as HTMLProgressElement).value).toBe(0.4);
+  await press("Cancel download");
+  expect(calls("voice_model_download_cancel")).toHaveLength(1);
+});
+
+it("the welcome card asks on a metered connection and takes no for an answer", async () => {
+  ipc.nano = idleModel;
+  await mount();
+  ipc.askFirst = true;
+  await act(async () => ipc.handlers.get("voice-setup-changed")?.({ payload: null }));
+  await press("Not now");
+  expect(calls("voice_setup_decline")).toHaveLength(1);
+  expect(screen.getByText(/You can download it any time under Voice input/)).toBeTruthy();
+  expect(calls("voice_model_download")).toHaveLength(0);
+});
+
+it("the welcome card downloads the recommended model, not the unsaved choice", async () => {
+  ipc.nano = idleModel;
+  ipc.askFirst = true;
+  await mount();
+  await press("Download now");
+  expect(calls("voice_model_download")[0][1]).toEqual({ model: "cohere_nano" });
 });

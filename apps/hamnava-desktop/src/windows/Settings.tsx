@@ -11,6 +11,9 @@ import {
   voiceStatus,
   voiceModelDownload,
   voiceModelDownloadCancel,
+  voiceSetupDecline,
+  downloadEnded,
+  type ModelProgress,
   type VoiceStatus,
 } from "../bridge/coreCommands";
 import {
@@ -46,7 +49,7 @@ import { PromptSection } from "./settings/PromptSection";
 import { ProviderSection } from "./settings/ProviderSection";
 import { VoiceSection } from "./settings/VoiceSection";
 import { markWelcomed, Welcome, welcomed } from "./settings/Welcome";
-import type { AppConfig, ModelId } from "../types/core";
+import type { AppConfig } from "../types/core";
 
 /** One Explorer-style nav pane holds every page, grouped (design/DESIGN-SYSTEM.md). */
 const SECTIONS = [
@@ -68,6 +71,9 @@ const VIEWS = [
 const NAV = [...SECTIONS, ...VIEWS];
 type SectionId = (typeof SECTIONS)[number]["id"];
 type View = "settings" | "memory" | "history";
+
+/** Where `VoiceStatus` keeps each model. */
+const STATUS_KEY = { cohere_nano: "nano", base_en_q5: "base", small_en_q5: "small" } as const;
 
 type Notice = { kind: "ok" | "error"; text: string } | null;
 
@@ -171,30 +177,30 @@ export function Settings(): JSX.Element {
     };
     window.addEventListener("hashchange", hash);
     void refreshVoice();
+    // The first-launch decision may land while the listeners are still being set up.
+    void listen("voice-setup-changed", () => void refreshVoice()).then((stop) => {
+      keep(stop);
+      if (!disposed) void refreshVoice();
+    });
     void listen<string>("settings-section", ({ payload }) => {
       if (payload === "voice") openVoice();
     }).then(keep);
-    void listen<{ model: ModelId; progress: number; error: string | null }>(
-      "voice-model-progress",
-      ({ payload }) => {
-        const key = payload.model === "base_en_q5" ? "base" : "small";
-        setVoice((current) =>
-          current
-            ? {
-                ...current,
-                [key]: {
-                  ...current[key],
-                  progress: payload.progress,
-                  error: payload.error,
-                  downloading: payload.progress < 1 && payload.error === null,
-                },
-              }
-            : current,
-        );
-        if (payload.progress >= 1 || payload.error !== null)
-          void refreshVoice();
-      },
-    ).then(keep);
+    void listen<ModelProgress>("voice-model-progress", ({ payload }) => {
+      if (downloadEnded(payload)) {
+        void refreshVoice();
+        return;
+      }
+      const key = STATUS_KEY[payload.model];
+      setVoice((current) => {
+        const status = current?.[key];
+        if (!current || !status) return current;
+        return {
+          ...current,
+          askFirst: false,
+          [key]: { ...status, downloading: true, progress: payload.progress, error: null },
+        };
+      });
+    }).then(keep);
     return () => {
       disposed = true;
       window.removeEventListener("hashchange", hash);
@@ -216,13 +222,16 @@ export function Settings(): JSX.Element {
     }
   }, [config, view, section, sectionRequest]);
 
+  const modelDownloading =
+    voice !== null &&
+    [voice.nano, voice.base, voice.small].some((status) => status?.downloading);
   useEffect(() => {
-    if (!voice?.base.downloading && !voice?.small.downloading) return;
+    if (!modelDownloading) return;
     const timer = setInterval(() => {
       void refreshVoice();
     }, 750);
     return () => clearInterval(timer);
-  }, [voice?.base.downloading, voice?.small.downloading, refreshVoice]);
+  }, [modelDownloading, refreshVoice]);
 
   useEffect(() => {
     hotkeyStatus()
@@ -326,17 +335,14 @@ export function Settings(): JSX.Element {
     }
   };
 
-  const downloading =
-    setupPending ||
-    voice?.base.downloading === true ||
-    voice?.small.downloading === true;
-  const setup = async (cancel: boolean): Promise<void> => {
-    if (!config || setupGuard.current) return;
+  const downloading = setupPending || modelDownloading;
+  const setup = async (change: () => Promise<void>): Promise<void> => {
+    if (setupGuard.current) return;
     setupGuard.current = true;
     setSetupPending(true);
+    setNotice(null);
     try {
-      if (cancel) await voiceModelDownloadCancel();
-      else await voiceModelDownload(config.voice.model);
+      await change();
       await refreshVoice();
     } catch (error) {
       setNotice({
@@ -426,7 +432,16 @@ export function Settings(): JSX.Element {
                   <>
                     <PermissionsSection />
                     {showWelcome && (
-                      <Welcome hotkeys={hotkeys} onDismiss={dismissWelcome} />
+                      <Welcome
+                        hotkeys={hotkeys}
+                        voice={voice}
+                        onDownload={() =>
+                          void setup(() => voiceModelDownload(voice?.nano ? "cohere_nano" : "base_en_q5"))
+                        }
+                        onCancel={() => void setup(voiceModelDownloadCancel)}
+                        onDecline={() => void setup(voiceSetupDecline)}
+                        onDismiss={dismissWelcome}
+                      />
                     )}
                     <AccountSettings onChange={syncCredits} />
                     <ProviderSection
@@ -455,7 +470,9 @@ export function Settings(): JSX.Element {
                     setupPending={setupPending}
                     headingRef={voiceHeading}
                     onChange={setLocalConfig}
-                    onSetup={(cancel) => void setup(cancel)}
+                    onSetup={(cancel) =>
+                      void setup(cancel ? voiceModelDownloadCancel : () => voiceModelDownload(config.voice.model))
+                    }
                   />
                 ) : section === "dictation" ? (
                   <DictationSection />
