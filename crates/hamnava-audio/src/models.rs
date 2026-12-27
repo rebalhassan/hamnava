@@ -7,7 +7,7 @@ use std::sync::{
     Arc, Mutex, PoisonError,
 };
 
-use hamnava_net::{AllowedHost, NetClient, NetPolicy};
+use hamnava_net::{AllowedHost, NetClient, NetError, NetPolicy};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
@@ -379,7 +379,10 @@ pub(crate) async fn fetch(
     if (!resume && response.status().as_u16() != 200)
         || (resume && response.status().as_u16() != 206)
     {
-        return Err(AudioError::ModelMissing);
+        // A busy or failing server is worth a retry; any other answer isn't the file.
+        return Err(response
+            .error_for_status()
+            .map_or_else(|err| NetError::from(err).into(), |_| AudioError::Integrity));
     }
     let mut options = tokio::fs::OpenOptions::new();
     options
@@ -447,6 +450,15 @@ pub(crate) async fn fetch(
     Ok(path)
 }
 
+/// Hugging Face redirects to its own CDN hosts, which differ by region.
+fn trusted_host(host: &str) -> bool {
+    host == "raw.githubusercontent.com"
+        || ["huggingface.co", "hf.co"].iter().any(|domain| {
+            host.strip_suffix(domain)
+                .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+        })
+}
+
 async fn model_request(
     client: &NetClient,
     raw: &str,
@@ -455,14 +467,7 @@ async fn model_request(
     let mut url = Url::parse(raw).map_err(|_| AudioError::Integrity)?;
     for _ in 0..5 {
         let host = url.host_str().ok_or(AudioError::Integrity)?;
-        let allowed = matches!(
-            host,
-            "huggingface.co"
-                | "us.aws.cdn.hf.co"
-                | "cdn-lfs.huggingface.co"
-                | "cas-bridge.xethub.hf.co"
-                | "raw.githubusercontent.com"
-        );
+        let allowed = trusted_host(host);
         #[cfg(test)]
         let allowed = allowed || host == "127.0.0.1";
         #[cfg(not(test))]
@@ -654,6 +659,43 @@ mod tests {
             .map(|file| file.unwrap().file_name())
             .collect();
         assert_eq!(files, ["silero_vad.onnx"]);
+    }
+    #[tokio::test]
+    async fn a_server_error_is_a_network_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, thread) = server(
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        let result = fetch(
+            &NetClient::new().unwrap(),
+            dir.path(),
+            &artifact_of("test.bin", url, b"abcdefgh"),
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .await;
+        thread.join().unwrap();
+        assert!(matches!(result, Err(AudioError::Network(_))), "{result:?}");
+    }
+    #[test]
+    fn downloads_stay_on_the_model_hosts() {
+        for host in [
+            "huggingface.co",
+            "us.aws.cdn.hf.co",
+            "eu.aws.cdn.hf.co",
+            "cas-bridge.xethub.hf.co",
+            "cdn-lfs.huggingface.co",
+            "raw.githubusercontent.com",
+        ] {
+            assert!(trusted_host(host), "{host}");
+        }
+        for host in [
+            "evilhf.co",
+            "huggingface.co.example.com",
+            "evil.raw.githubusercontent.com",
+        ] {
+            assert!(!trusted_host(host), "{host}");
+        }
     }
     #[tokio::test]
     async fn redirect_off_allowlist_is_rejected_without_request() {
