@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { Turnstile } from "./Turnstile";
 
-afterEach(() => { cleanup(); delete window.turnstile; vi.unstubAllEnvs(); });
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+
+afterEach(() => { cleanup(); invoke.mockReset(); delete window.turnstile; vi.unstubAllEnvs(); });
 
 it("reports tokens and expiry and removes the widget on unmount", async () => {
   vi.stubEnv("VITE_TURNSTILE_SITE_KEY", "test-key");
@@ -20,4 +23,43 @@ it("reports tokens and expiry and removes the widget on unmount", async () => {
   expect(onToken).toHaveBeenLastCalledWith(null);
   view.unmount();
   expect(remove).toHaveBeenCalledWith("widget");
+});
+
+function fakeWidget(): Record<string, (value?: string) => unknown> {
+  const options: Record<string, (value?: string) => unknown> = {};
+  vi.stubEnv("VITE_TURNSTILE_SITE_KEY", "test-key");
+  window.turnstile = { render: (_element, config) => { Object.assign(options, config); return "widget"; }, remove: vi.fn() };
+  return options;
+}
+
+it("shows Cloudflare's error code", async () => {
+  const options = fakeWidget();
+  const onToken = vi.fn();
+  render(<Turnstile onToken={onToken} />);
+  await waitFor(() => expect(options["error-callback"]).toBeTruthy());
+  options["error-callback"]("600010");
+  await screen.findByText(/code 600010/);
+  expect(onToken).toHaveBeenLastCalledWith(null);
+});
+
+it("takes the token from the browser and ignores the box after that", async () => {
+  const options = fakeWidget();
+  invoke.mockResolvedValue("browser-token");
+  const onToken = vi.fn();
+  render(<Turnstile onToken={onToken} />);
+  await waitFor(() => expect(options["error-callback"]).toBeTruthy());
+  fireEvent.click(screen.getByRole("button", { name: "Verify in your browser" }));
+  await screen.findByText("Verified in your browser.");
+  expect(invoke).toHaveBeenCalledWith("account_browser_check", { siteKey: "test-key" });
+  options["error-callback"]("600010");
+  options["expired-callback"]();
+  expect(onToken).toHaveBeenLastCalledWith("browser-token");
+});
+
+it("says why the browser check failed", async () => {
+  fakeWidget();
+  invoke.mockRejectedValue({ InvalidInput: "Couldn't open your browser." });
+  render(<Turnstile onToken={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Verify in your browser" }));
+  await screen.findByText("Couldn't open your browser.");
 });
