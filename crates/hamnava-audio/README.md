@@ -24,6 +24,8 @@ cargo clean -p ort-sys
 cargo clean -p hamnava
 ```
 
+To run the tests on Windows, first run `cargo test --workspace --all-features --no-run` and then `tools/ci/ort_beside_tests.ps1`. Otherwise they load the older copy in System32.
+
 `Test-Path` should return `True`. Use the `lib` folder rather than the SDK root: with recent Cargo versions the root can make `ort-sys` stop with "The system cannot find the path specified". Copy errors stop the build rather than silently retaining a stale DLL; close any running Hamnava process if the file is locked. Do not replace application models or edit the Cargo registry. This is a build/runtime selection repair, not an ORT/Whisper dependency upgrade. Automated Linux tests do not certify Windows DLL loading, WebView2 or physical hotkey/microphone behavior.
 
 ### Capture and inference

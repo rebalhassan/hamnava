@@ -72,5 +72,12 @@ jobs:
       # The MCP end-to-end test (enabled by --all-features) spawns this binary.
       - name: build fake MCP server
         run: cargo build -p hamnava-mcp --features test-server --bin fake-mcp-server
+      - name: windows onnx runtime beside the tests
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo test --workspace --all-features --no-run
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./tools/ci/ort_beside_tests.ps1
       - name: test
         run: cargo test --workspace --all-features --no-fail-fast
