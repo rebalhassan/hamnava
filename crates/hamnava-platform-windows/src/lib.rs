@@ -19,6 +19,8 @@ pub mod keys;
 #[cfg(windows)]
 mod launch;
 #[cfg(windows)]
+mod network;
+#[cfg(windows)]
 mod pointer;
 #[cfg(windows)]
 mod windows_list;
@@ -29,6 +31,8 @@ pub use capture::{exclude_from_capture, WindowsScreenCapturer};
 pub use hotkey::WindowsHotkeyRegistrar;
 #[cfg(windows)]
 pub use input::WindowsInputInjector;
+#[cfg(windows)]
+pub use network::metered_connection;
 #[cfg(windows)]
 pub use pointer::WindowsPointerTracker;
 

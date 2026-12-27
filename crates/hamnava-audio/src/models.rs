@@ -281,6 +281,22 @@ impl ModelStore {
         self.download(self.vad()?, cancel, |_| {}).await
     }
 
+    /// Whether `model`'s file is there at full size, without hashing it.
+    ///
+    /// # Examples
+    /// ```no_run
+    /// # fn demo(store: &hamnava_audio::models::ModelStore) {
+    /// let _downloaded = store.is_present(hamnava_audio::ModelId::BaseEnQ5);
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn is_present(&self, model: ModelId) -> bool {
+        self.artifact(model).is_ok_and(|artifact| {
+            std::fs::metadata(self.root.join(&artifact.filename))
+                .is_ok_and(|file| file.is_file() && file.len() == artifact.bytes)
+        })
+    }
+
     /// Whether the verified voice detector is installed, cached until the file changes.
     ///
     /// # Examples

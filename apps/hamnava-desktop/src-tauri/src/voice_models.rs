@@ -8,11 +8,11 @@ use std::sync::{
 
 use hamnava_audio::{
     models::{ModelStatus, ModelStore},
-    AudioError, ModelId,
+    AudioError, ModelId, VoiceConfig,
 };
 #[cfg(windows)]
 use hamnava_net::NetClient;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{async_runtime::JoinHandle, AppHandle, Emitter};
 
 use crate::voice::VoiceError;
@@ -32,6 +32,52 @@ struct ModelUpdate {
     model: ModelId,
     progress: f32,
     error: Option<String>,
+}
+
+/// How far the first-launch download got, kept between launches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SetupState {
+    /// Begun but not finished, so the next launch carries on.
+    Started,
+    /// A model is installed.
+    Done,
+    /// Someone said no. Only Settings can start a download now.
+    Cancelled,
+}
+
+/// What a launch does about a missing voice model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FirstRun {
+    Nothing,
+    Start,
+    Ask,
+}
+
+const fn first_run(
+    state: Option<SetupState>,
+    voice_enabled: bool,
+    installed: bool,
+    metered: bool,
+) -> FirstRun {
+    let settled = matches!(state, Some(SetupState::Done | SetupState::Cancelled));
+    if settled || installed || !voice_enabled {
+        FirstRun::Nothing
+    } else if metered {
+        FirstRun::Ask
+    } else {
+        FirstRun::Start
+    }
+}
+
+#[cfg(windows)]
+fn metered_connection() -> bool {
+    hamnava_platform_windows::metered_connection()
+}
+/// The download is 60 MB here, so it does not ask.
+#[cfg(not(windows))]
+const fn metered_connection() -> bool {
+    false
 }
 
 struct Running {
@@ -63,20 +109,27 @@ pub struct VoiceModels {
     /// Folder Transcribe 2 Nano is installed into.
     #[cfg(windows)]
     nano: PathBuf,
+    /// Holds the [`SetupState`].
+    state_file: PathBuf,
     downloads: Mutex<Downloads>,
+    /// The first-launch download is waiting for a yes.
+    ask_first: AtomicBool,
+    launch: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl VoiceModels {
     /// Reads nothing and downloads nothing.
     pub fn new(store: Arc<ModelStore>, nano: PathBuf, state_file: PathBuf) -> Self {
-        drop(state_file);
         #[cfg(not(windows))]
         drop(nano); // Its runtime is only built for Windows.
         Self {
             store,
             #[cfg(windows)]
             nano,
+            state_file,
             downloads: Mutex::default(),
+            ask_first: AtomicBool::new(false),
+            launch: Mutex::default(),
         }
     }
 
@@ -89,6 +142,97 @@ impl VoiceModels {
         self.downloads
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A missing or unreadable file counts as a first launch.
+    fn saved_state(&self) -> Option<SetupState> {
+        serde_json::from_slice(&std::fs::read(&self.state_file).ok()?).ok()
+    }
+
+    fn save_state(&self, state: SetupState) {
+        let write = || -> std::io::Result<()> {
+            if let Some(folder) = self.state_file.parent() {
+                std::fs::create_dir_all(folder)?;
+            }
+            std::fs::write(&self.state_file, serde_json::to_vec(&state)?)
+        };
+        if let Err(err) = write() {
+            tracing::warn!(%err, "couldn't save the voice setup state");
+        }
+    }
+
+    /// The model to use from now on, given the `saved` one. Version 0.2.0 decoded with
+    /// Nano whenever it was installed, and saved Whisper base when nobody had picked.
+    pub fn upgraded(&self, saved: ModelId) -> ModelId {
+        if !cfg!(windows) || saved == ModelId::CohereNano || self.saved_state().is_some() {
+            return saved;
+        }
+        let whisper = [ModelId::BaseEnQ5, ModelId::SmallEnQ5]
+            .into_iter()
+            .any(|model| self.store.is_present(model));
+        if self.nano_present() || (saved == ModelId::BaseEnQ5 && !whisper) {
+            ModelId::CohereNano
+        } else {
+            saved
+        }
+    }
+
+    /// Decides, off the main thread, whether this launch downloads a voice model.
+    pub fn first_launch(self: &Arc<Self>, app: &AppHandle, config: &VoiceConfig) {
+        let (owner, app) = (self.clone(), app.clone());
+        let (enabled, model) = (config.enabled, config.model);
+        let task = tauri::async_runtime::spawn(async move {
+            let checks = owner.clone();
+            let decision = tauri::async_runtime::spawn_blocking(move || {
+                checks.decide(enabled, metered_connection())
+            })
+            .await;
+            if matches!(decision, Ok(FirstRun::Start)) {
+                if let Err(err) = owner.start(&app, model) {
+                    tracing::warn!(%err, "the voice model download did not start");
+                }
+            }
+            let _ = app.emit_to("settings", "voice-setup-changed", ());
+        });
+        *self.launch.lock().unwrap_or_else(PoisonError::into_inner) = Some(task);
+    }
+
+    fn decide(&self, voice_enabled: bool, metered: bool) -> FirstRun {
+        let installed = [ModelId::CohereNano, ModelId::SmallEnQ5]
+            .into_iter()
+            .any(|model| self.in_use(model).is_some());
+        let downloads = self.downloads();
+        if downloads.running.is_some() {
+            return FirstRun::Nothing; // Someone was quicker, in Settings.
+        }
+        let state = self.saved_state();
+        let decision = first_run(state, voice_enabled, installed, metered);
+        if installed && state.is_none() {
+            self.save_state(SetupState::Done);
+        }
+        self.ask_first
+            .store(decision == FirstRun::Ask, Ordering::Release);
+        drop(downloads);
+        decision
+    }
+
+    /// Whether the first-launch download is waiting for a yes.
+    pub fn ask_first(&self) -> bool {
+        self.ask_first.load(Ordering::Acquire)
+    }
+
+    /// Turns the first-launch download down for good.
+    pub fn decline(&self) {
+        self.ask_first.store(false, Ordering::Release);
+        self.save_state(SetupState::Cancelled);
+    }
+
+    /// How far the running download is, from 0 to 1.
+    pub fn downloading(&self) -> Option<f32> {
+        self.downloads()
+            .running
+            .as_ref()
+            .map(|running| running.progress)
     }
 
     /// Whether Transcribe 2 Nano could decode a recording.
@@ -178,6 +322,8 @@ impl VoiceModels {
             cancel: cancel.clone(),
         });
         downloads.failed = None;
+        self.ask_first.store(false, Ordering::Release);
+        self.save_state(SetupState::Started);
         // A cancelled download may still be closing its files.
         let previous = downloads.task.take();
         let owner = self.clone();
@@ -236,12 +382,15 @@ impl VoiceModels {
 
     fn finish(&self, model: ModelId, cancel: &Arc<AtomicBool>, result: &Result<(), AudioError>) {
         let mut downloads = self.downloads();
-        if downloads.current(cancel).is_none() {
-            return; // Cancelled; a later download may be running by now.
+        // Otherwise it was cancelled, and a later download may be running by now.
+        let current = downloads.current(cancel).is_some();
+        if current {
+            downloads.running = None;
         }
-        downloads.running = None;
-        if let Err(error) = result {
-            downloads.failed = Some((model, error.to_string()));
+        match result {
+            Ok(()) if downloads.running.is_none() => self.save_state(SetupState::Done),
+            Err(error) if current => downloads.failed = Some((model, error.to_string())),
+            _ => {}
         }
     }
 
@@ -274,16 +423,26 @@ impl VoiceModels {
             .map(drop)
     }
 
-    /// Stops the running download and keeps what it has, so it can resume.
+    /// Stops the running download, keeping what it has so Settings can resume it.
+    /// It never starts by itself again.
     pub fn cancel(&self) {
         let mut downloads = self.downloads();
         if let Some(running) = downloads.running.take() {
             running.cancel.store(true, Ordering::Release);
+            self.save_state(SetupState::Cancelled);
         }
     }
 
-    /// Stops the running download because the app is closing.
+    /// Stops the running download because the app is closing; the next launch resumes it.
     pub fn shutdown(&self) {
+        let launch = self
+            .launch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(launch) = launch {
+            launch.abort();
+        }
         let mut downloads = self.downloads();
         if let Some(running) = downloads.running.take() {
             running.cancel.store(true, Ordering::Release);
@@ -291,6 +450,16 @@ impl VoiceModels {
         if let Some(task) = downloads.task.take() {
             task.abort();
         }
+    }
+
+    /// Looks like a download at `progress`, without running one.
+    #[cfg(test)]
+    pub fn pretend_download(&self, model: ModelId, progress: f32) {
+        self.downloads().running = Some(Running {
+            model,
+            progress,
+            cancel: Arc::default(),
+        });
     }
 }
 
@@ -460,6 +629,131 @@ mod tests {
                 (1.0, false)
             ]
         );
+    }
+
+    #[test]
+    fn first_run_decisions() {
+        use FirstRun::{Ask, Nothing, Start};
+        use SetupState::{Cancelled, Done, Started};
+        for (state, enabled, installed, metered, expected) in [
+            (None, true, false, false, Start),
+            (None, true, false, true, Ask),
+            (None, true, true, false, Nothing),
+            (None, false, false, false, Nothing),
+            (Some(Started), true, false, false, Start),
+            (Some(Started), true, false, true, Ask),
+            (Some(Cancelled), true, false, false, Nothing),
+            (Some(Done), true, false, false, Nothing),
+        ] {
+            assert_eq!(
+                first_run(state, enabled, installed, metered),
+                expected,
+                "{state:?} enabled={enabled} installed={installed} metered={metered}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn cancel_is_remembered() {
+        let Fixture { models, dir } = fixture();
+        models
+            .start_with(ModelId::BaseEnQ5, |cancel, _| slow(cancel), quiet())
+            .unwrap();
+        models.cancel();
+        assert_eq!(open(dir.path()).decide(true, false), FirstRun::Nothing);
+    }
+
+    #[tokio::test]
+    async fn closing_the_app_is_not_a_cancel() {
+        let Fixture { models, dir } = fixture();
+        models
+            .start_with(ModelId::BaseEnQ5, |cancel, _| slow(cancel), quiet())
+            .unwrap();
+        models.shutdown();
+        assert_eq!(open(dir.path()).decide(true, false), FirstRun::Start);
+    }
+
+    #[tokio::test]
+    async fn a_failed_download_is_tried_again_next_launch() {
+        let Fixture { models, dir } = fixture();
+        let fail = |_, _| async { Err(AudioError::Worker) };
+        models.start_with(ModelId::BaseEnQ5, fail, quiet()).unwrap();
+        until(|| models.status(ModelId::BaseEnQ5).error.is_some()).await;
+        assert_eq!(models.saved_state(), Some(SetupState::Started));
+        assert_eq!(open(dir.path()).decide(true, false), FirstRun::Start);
+    }
+
+    #[tokio::test]
+    async fn a_finished_download_is_never_started_again() {
+        let Fixture { models, dir } = fixture();
+        let install = |_, _| async { Ok(()) };
+        models
+            .start_with(ModelId::BaseEnQ5, install, quiet())
+            .unwrap();
+        until(|| models.saved_state() == Some(SetupState::Done)).await;
+        assert_eq!(open(dir.path()).decide(true, false), FirstRun::Nothing);
+    }
+
+    #[test]
+    fn an_unreadable_state_file_counts_as_none() {
+        let Fixture { models, dir } = fixture();
+        std::fs::write(dir.path().join("voice-setup.json"), "{oops").unwrap();
+        assert_eq!(models.saved_state(), None);
+        assert_eq!(models.decide(true, false), FirstRun::Start);
+    }
+
+    #[tokio::test]
+    async fn a_metered_connection_waits_for_an_answer() {
+        let Fixture { models, dir } = fixture();
+        assert_eq!(models.decide(true, true), FirstRun::Ask);
+        assert!(models.ask_first());
+        models.decline();
+        assert!(!models.ask_first());
+        assert_eq!(open(dir.path()).decide(true, false), FirstRun::Nothing);
+
+        let models = fixture();
+        models.models.decide(true, true);
+        models
+            .models
+            .start_with(ModelId::BaseEnQ5, |cancel, _| slow(cancel), quiet())
+            .unwrap();
+        assert!(!models.models.ask_first());
+        models.models.shutdown();
+    }
+
+    /// A stand-in for Whisper base: the right size, which is all a presence check reads.
+    fn put_whisper(dir: &Path) {
+        std::fs::File::create(dir.join("voice").join("ggml-base.en-q5_1.bin"))
+            .unwrap()
+            .set_len(59_721_011)
+            .unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn upgrade_keeps_the_model_that_was_in_use() {
+        // 0.2.0 decoded with Nano whenever it was there, whatever was saved.
+        let Fixture { models, dir } = fixture();
+        put_nano(dir.path());
+        put_whisper(dir.path());
+        for saved in [ModelId::BaseEnQ5, ModelId::SmallEnQ5] {
+            assert_eq!(models.upgraded(saved), ModelId::CohereNano);
+        }
+        // Once that is settled, picking Whisper sticks, even with Nano there.
+        assert_eq!(models.decide(true, false), FirstRun::Nothing);
+        assert_eq!(models.saved_state(), Some(SetupState::Done));
+        assert_eq!(models.upgraded(ModelId::SmallEnQ5), ModelId::SmallEnQ5);
+
+        let Fixture { models, dir } = fixture();
+        put_whisper(dir.path());
+        assert_eq!(models.upgraded(ModelId::BaseEnQ5), ModelId::BaseEnQ5);
+    }
+
+    #[test]
+    fn a_first_run_replaces_only_the_old_default() {
+        let Fixture { models, dir: _dir } = fixture();
+        assert_eq!(models.upgraded(ModelId::BaseEnQ5), ModelId::recommended());
+        assert_eq!(models.upgraded(ModelId::SmallEnQ5), ModelId::SmallEnQ5);
     }
 
     #[cfg(windows)]

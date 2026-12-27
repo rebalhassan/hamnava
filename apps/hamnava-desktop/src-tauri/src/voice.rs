@@ -30,6 +30,9 @@ pub enum VoiceError {
     /// Voice was disabled in Settings.
     #[error("Enable voice input in Voice settings first.")]
     Disabled,
+    /// No model is installed yet, but one is on its way; holds the percentage.
+    #[error("The voice model is still downloading ({0:.0}%). You can type until it's ready.")]
+    Downloading(f32),
     /// Local capture or inference failed.
     #[error(transparent)]
     Audio(#[from] AudioError),
@@ -84,6 +87,8 @@ pub struct VoiceStatus {
     pub nano: Option<ModelStatus>,
     /// The model a recording would use now, if any.
     pub in_use: Option<ModelId>,
+    /// The first-launch download is waiting for a yes on a metered connection.
+    pub ask_first: bool,
     /// Active capture/transcription identity.
     pub active_session: Option<u64>,
 }
@@ -263,11 +268,7 @@ fn finish_session(
     result
 }
 /// The model a recording would decode with: `picked`, or Whisper base in place of a missing Nano.
-pub fn usable_model(
-    store: &ModelStore,
-    nano_present: bool,
-    picked: ModelId,
-) -> Option<ModelId> {
+pub fn usable_model(store: &ModelStore, nano_present: bool, picked: ModelId) -> Option<ModelId> {
     if picked == ModelId::CohereNano && nano_present {
         return Some(picked);
     }
@@ -599,6 +600,10 @@ impl VoiceController {
         }
         match ack.await {
             Ok(Ok(())) => Ok(id),
+            Ok(Err(AudioError::ModelMissing)) => Err(self.models.downloading().map_or_else(
+                || AudioError::ModelMissing.into(),
+                |fraction| VoiceError::Downloading(fraction * 100.0),
+            )),
             Ok(Err(error)) => Err(error.into()),
             Err(_) => {
                 cancel.store(true, Ordering::Release);
@@ -680,6 +685,7 @@ impl VoiceController {
             small: self.models.status(ModelId::SmallEnQ5),
             nano: cfg!(windows).then(|| self.models.status(ModelId::CohereNano)),
             in_use: self.models.in_use(config.model),
+            ask_first: self.models.ask_first(),
             config,
             active_session,
         }
@@ -1698,6 +1704,38 @@ mod tests {
             .unwrap();
         assert!(backend.can_decode(ModelId::CohereNano));
         assert!(!backend.can_decode(ModelId::SmallEnQ5));
+    }
+
+    #[tokio::test]
+    async fn recording_during_a_download_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(
+            dir.path().join("voice"),
+            hamnava_net::NetClient::shared().unwrap(),
+        );
+        let models = models(Arc::new(store.unwrap()));
+        let voice = VoiceController::new(
+            models.clone(),
+            dir.path().join("cohere"),
+            dir.path().join("language"),
+            VoiceConfig::default(),
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+            Arc::new(|| Ok(Box::new(TestCaptureLease))),
+        )
+        .unwrap();
+        let missing = voice.start(None).await.unwrap_err();
+        assert!(matches!(
+            missing,
+            VoiceError::Audio(AudioError::ModelMissing)
+        ));
+        models.pretend_download(ModelId::recommended(), 0.42);
+        let waiting = voice.start(None).await.unwrap_err();
+        assert_eq!(
+            waiting.to_string(),
+            "The voice model is still downloading (42%). You can type until it's ready."
+        );
+        voice.shutdown().await.unwrap();
     }
 
     #[test]

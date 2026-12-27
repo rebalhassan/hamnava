@@ -163,6 +163,8 @@ export type VoiceStatus = {
   nano: ModelStatus | null;
   /** The model a recording would use now; null when none is installed. */
   inUse: ModelId | null;
+  /** The first-launch download is waiting for a yes, because the connection is metered. */
+  askFirst: boolean;
   activeSession: number | null;
 };
 export type VoiceEvent = { sessionId: number } & (
@@ -188,6 +190,8 @@ export const voiceModelDownload = (model: ModelId) =>
   invoke<void>("voice_model_download", { model });
 export const voiceModelDownloadCancel = () =>
   invoke<void>("voice_model_download_cancel");
+/** Turns down the first-launch download, for good. */
+export const voiceSetupDecline = () => invoke<void>("voice_setup_decline");
 export const openVoiceSettings = () => invoke<void>("open_voice_settings");
 
 export type HotkeyStatus = {

@@ -32,6 +32,19 @@ use tauri::{Emitter, Manager};
 
 use state::AppState;
 
+/// Saves the voice model an upgrade settled on, before any window reads the config.
+fn save_voice_model(model: hamnava_core::ModelId, config_write: &tokio::sync::Mutex<()>) {
+    let _guard = tauri::async_runtime::block_on(config_write.lock());
+    let path = hamnava_core::config_path();
+    let saved = hamnava_core::load_config(&path).and_then(|mut config| {
+        config.voice.model = model;
+        hamnava_core::save_config(&path, &config)
+    });
+    if let Err(err) = saved {
+        tracing::warn!(%err, "couldn't save the voice model choice");
+    }
+}
+
 /// Spawns the `hamnava-core` session actor, wires it into Tauri managed
 /// state, and runs the application until the window system requests
 /// shutdown.
@@ -200,6 +213,7 @@ pub fn run(ipc_trigger: tokio::sync::mpsc::Receiver<()>) -> anyhow::Result<()> {
             dictation::dictation_set_language,
             bridge::voice_commands::voice_model_download,
             bridge::voice_commands::voice_model_download_cancel,
+            bridge::voice_commands::voice_setup_decline,
             bridge::voice_commands::open_voice_settings,
             bridge::model_setup::model_credentials_available,
             bridge::model_setup::fetch_provider_models,
@@ -331,6 +345,13 @@ pub fn run(ipc_trigger: tokio::sync::mpsc::Receiver<()>) -> anyhow::Result<()> {
                 local_data.join("voice-setup.json"),
             ));
             app.manage(voice_models.clone());
+            let mut voice_config = voice_config;
+            let model = voice_models.upgraded(voice_config.model);
+            if model != voice_config.model {
+                voice_config.model = model;
+                save_voice_model(model, &app_state.config_write);
+            }
+            voice_models.first_launch(app.handle(), &voice_config);
             app.manage(windows::driving::StatusBar::default());
             app.manage(bridge::threads::Transcript::new(
                 bridge::threads::threads_dir(app.handle()).ok(),

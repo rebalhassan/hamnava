@@ -34,6 +34,7 @@ impl From<VoiceError> for VoiceCommandError {
             VoiceError::Expired => "expired",
             VoiceError::Busy => "busy",
             VoiceError::Disabled => "disabled",
+            VoiceError::Downloading(_) => "downloading",
             VoiceError::Audio(error) => {
                 crate::telemetry::audio_failed(error);
                 "audio"
@@ -154,6 +155,20 @@ pub fn voice_model_download_cancel(
 ) -> Result<(), VoiceCommandError> {
     require_window(&window, VOICE_SETUP_ONLY)?;
     models.cancel();
+    Ok(())
+}
+/// Turns down the download offered on a metered first launch.
+///
+/// # Errors
+/// Rejects unauthorized windows.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri injects owned Window.
+pub fn voice_setup_decline(
+    window: Window,
+    models: State<'_, Arc<VoiceModels>>,
+) -> Result<(), VoiceCommandError> {
+    require_window(&window, VOICE_SETUP_ONLY)?;
+    models.decline();
     Ok(())
 }
 /// Opens Settings and targets the Voice section from a pet error action.
