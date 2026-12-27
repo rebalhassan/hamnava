@@ -334,6 +334,7 @@ pub fn run(ipc_trigger: tokio::sync::mpsc::Receiver<()>) -> anyhow::Result<()> {
             let controller = voice::VoiceController::new(
                 store,
                 dictation::model_dir(&app.path().app_local_data_dir()?),
+                dictation::language_file(&app.path().app_local_data_dir()?),
                 voice_config,
                 std::sync::Arc::new(move |event: voice::VoiceEvent| {
                     let listening = matches!(event.event, voice::VoiceEventKind::Recording { .. });

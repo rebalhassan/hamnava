@@ -81,7 +81,7 @@ fn saved_language(path: &Path) -> String {
 }
 
 /// The language to transcribe in, or `None` to detect it.
-pub(super) fn spoken_language(path: &Path) -> Option<String> {
+pub(crate) fn spoken_language(path: &Path) -> Option<String> {
     Some(saved_language(path)).filter(|language| language != AUTO_LANGUAGE)
 }
 

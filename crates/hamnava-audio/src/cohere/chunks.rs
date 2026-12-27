@@ -87,6 +87,20 @@ impl CohereChunkEngine {
         self.language = language;
     }
 
+    /// The language later recordings are decoded in; `None` detects it.
+    ///
+    /// # Examples
+    /// ```
+    /// # fn demo(engine: &mut hamnava_audio::cohere::CohereChunkEngine) {
+    /// engine.set_language(Some("fr".to_owned()));
+    /// assert_eq!(engine.language(), Some("fr"));
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn language(&self) -> Option<&str> {
+        self.language.as_deref()
+    }
+
     /// Cheap check that a recording could be decoded, without loading or hashing.
     #[cfg(feature = "capture")]
     pub(super) fn check_ready(&self) -> Result<(), AudioError> {

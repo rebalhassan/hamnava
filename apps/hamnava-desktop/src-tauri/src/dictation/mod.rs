@@ -9,7 +9,7 @@ mod polish;
 #[cfg(windows)]
 mod setup;
 #[cfg(windows)]
-pub(crate) use setup::Setup;
+pub(crate) use setup::{spoken_language, Setup};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -21,6 +21,11 @@ const MODEL_FOLDER: &str = "cohere-transcribe-2.0-nano-q5_k_m";
 /// Where the dictation model is installed; Ask voice input decodes with it too.
 pub(crate) fn model_dir(local_data: &std::path::Path) -> std::path::PathBuf {
     local_data.join("dictation").join(MODEL_FOLDER)
+}
+
+/// Where the spoken language is saved; Ask voice input reads it too.
+pub(crate) fn language_file(local_data: &std::path::Path) -> std::path::PathBuf {
+    local_data.join("dictation").join("language")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
