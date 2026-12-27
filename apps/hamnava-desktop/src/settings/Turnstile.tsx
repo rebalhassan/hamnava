@@ -27,8 +27,12 @@ function load(): Promise<void> {
   return loading;
 }
 
+/** Cloudflare rejects the check inside the macOS app, though the same Mac
+ * passes it in a browser. So there, only the browser is offered. */
+const browserOnly = (): boolean => /Macintosh/.test(navigator.userAgent);
+
 /** Cloudflare Turnstile challenge, here or in the user's browser; reports a
- * one-time token or null. Some Macs only pass it in the browser. */
+ * one-time token or null. */
 export function Turnstile({ onToken }: { onToken: (token: string | null) => void }): JSX.Element {
   const host = useRef<HTMLDivElement>(null);
   const callback = useRef(onToken);
@@ -45,7 +49,7 @@ export function Turnstile({ onToken }: { onToken: (token: string | null) => void
     };
     let id: string | null = null;
     let cancelled = false;
-    load().then(() => {
+    if (!browserOnly()) load().then(() => {
       if (cancelled || !host.current || !window.turnstile) return;
       id = window.turnstile.render(host.current, {
         sitekey: import.meta.env.VITE_TURNSTILE_SITE_KEY,
@@ -93,7 +97,7 @@ export function Turnstile({ onToken }: { onToken: (token: string | null) => void
   return (
     <div className="space-y-2">
       <div ref={host} />
-      <Button type="button" variant="ghost" size="sm" onClick={() => void useBrowser()}>
+      <Button type="button" variant={browserOnly() ? "outline" : "ghost"} size="sm" onClick={() => void useBrowser()}>
         Verify in your browser
       </Button>
       {note && <p role="status" className="text-xs text-muted-foreground">{note}</p>}

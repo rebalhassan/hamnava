@@ -63,3 +63,16 @@ it("says why the browser check failed", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Verify in your browser" }));
   await screen.findByText("Couldn't open your browser.");
 });
+
+it("offers only the browser on a Mac", async () => {
+  const options = fakeWidget();
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)");
+  invoke.mockResolvedValue("browser-token");
+  const onToken = vi.fn();
+  render(<Turnstile onToken={onToken} />);
+  fireEvent.click(screen.getByRole("button", { name: "Verify in your browser" }));
+  await screen.findByText("Verified in your browser.");
+  expect(options["error-callback"]).toBeUndefined();
+  expect(onToken).toHaveBeenLastCalledWith("browser-token");
+  vi.restoreAllMocks();
+});
