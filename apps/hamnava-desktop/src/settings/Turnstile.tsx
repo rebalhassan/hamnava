@@ -42,16 +42,21 @@ export function Turnstile({ onToken }: { onToken: (token: string | null) => void
   const mounted = useRef(true);
   const expiry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [note, setNote] = useState<string | null>(null);
+  const [verified, setVerified] = useState(false);
+  const widget = useRef<string | null>(null);
+  const removeBox = (): void => {
+    if (widget.current) window.turnstile?.remove(widget.current);
+    widget.current = null;
+  };
   useEffect(() => {
     mounted.current = true;
     const report = (token: string | null): void => {
       if (!browser.current) callback.current(token);
     };
-    let id: string | null = null;
     let cancelled = false;
     if (!browserOnly()) load().then(() => {
-      if (cancelled || !host.current || !window.turnstile) return;
-      id = window.turnstile.render(host.current, {
+      if (cancelled || browser.current || !host.current || !window.turnstile) return;
+      widget.current = window.turnstile.render(host.current, {
         sitekey: import.meta.env.VITE_TURNSTILE_SITE_KEY,
         callback: (token: string) => { if (!browser.current) setNote(null); report(token); },
         "expired-callback": () => report(null),
@@ -70,11 +75,12 @@ export function Turnstile({ onToken }: { onToken: (token: string | null) => void
       cancelled = true;
       mounted.current = false;
       clearTimeout(expiry.current);
-      if (id && window.turnstile) window.turnstile.remove(id);
+      removeBox();
     };
   }, []);
   const useBrowser = async (): Promise<void> => {
     browser.current = true;
+    removeBox();
     clearTimeout(expiry.current);
     callback.current(null);
     setNote("Finish the check in your browser, then come back here.");
@@ -82,9 +88,11 @@ export function Turnstile({ onToken }: { onToken: (token: string | null) => void
       const token = await accountBrowserCheck(import.meta.env.VITE_TURNSTILE_SITE_KEY);
       if (!mounted.current) return;
       callback.current(token);
-      setNote("Verified in your browser.");
+      setNote(null);
+      setVerified(true);
       expiry.current = setTimeout(() => {
         callback.current(null);
+        setVerified(false);
         setNote("The check expired. Verify again.");
       }, TOKEN_LIFE_MS);
     } catch (error) {
@@ -97,9 +105,10 @@ export function Turnstile({ onToken }: { onToken: (token: string | null) => void
   return (
     <div className="space-y-2">
       <div ref={host} />
-      <Button type="button" variant={browserOnly() ? "outline" : "ghost"} size="sm" onClick={() => void useBrowser()}>
+      <Button type="button" variant={browserOnly() ? "outline" : "ghost"} size="sm" disabled={verified} onClick={() => void useBrowser()}>
         Verify in your browser
       </Button>
+      {verified && <p role="status" className="text-[13px] font-bold">Verified in your browser</p>}
       {note && <p role="status" className="text-xs text-muted-foreground">{note}</p>}
     </div>
   );

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { Turnstile } from "./Turnstile";
 
@@ -49,8 +49,10 @@ it("takes the token from the browser and ignores the box after that", async () =
   render(<Turnstile onToken={onToken} />);
   await waitFor(() => expect(options["error-callback"]).toBeTruthy());
   fireEvent.click(screen.getByRole("button", { name: "Verify in your browser" }));
-  await screen.findByText("Verified in your browser.");
+  await screen.findByText("Verified in your browser");
   expect(invoke).toHaveBeenCalledWith("account_browser_check", { siteKey: "test-key" });
+  expect(window.turnstile?.remove).toHaveBeenCalledWith("widget");
+  expect(screen.getByRole("button", { name: "Verify in your browser" }).hasAttribute("disabled")).toBe(true);
   options["error-callback"]("600010");
   options["expired-callback"]();
   expect(onToken).toHaveBeenLastCalledWith("browser-token");
@@ -71,8 +73,26 @@ it("offers only the browser on a Mac", async () => {
   const onToken = vi.fn();
   render(<Turnstile onToken={onToken} />);
   fireEvent.click(screen.getByRole("button", { name: "Verify in your browser" }));
-  await screen.findByText("Verified in your browser.");
+  await screen.findByText("Verified in your browser");
   expect(options["error-callback"]).toBeUndefined();
   expect(onToken).toHaveBeenLastCalledWith("browser-token");
   vi.restoreAllMocks();
+});
+
+it("lets people verify again once the browser check expires", async () => {
+  fakeWidget();
+  invoke.mockResolvedValue("browser-token");
+  const onToken = vi.fn();
+  render(<Turnstile onToken={onToken} />);
+  vi.useFakeTimers();
+  try {
+    const button = screen.getByRole("button", { name: "Verify in your browser" });
+    fireEvent.click(button);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(button.hasAttribute("disabled")).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(270_000); });
+    expect(button.hasAttribute("disabled")).toBe(false);
+    expect(screen.queryByText("The check expired. Verify again.")).toBeTruthy();
+    expect(onToken).toHaveBeenLastCalledWith(null);
+  } finally { vi.useRealTimers(); }
 });
