@@ -14,13 +14,17 @@ Include:
 - your operating system and Hamnava version
 - steps to reproduce, and what an attacker could do with it
 
-We aim to reply within 5 business days. Fixes go into the latest release;
-older versions are not patched.
+Hamnava is a small project maintained in spare time. Reports are read as soon
+as possible, but there is no guaranteed response time and no bug bounty. Fixes
+go into the latest release; older versions are not patched.
+
+Please test only on your own computer and account, not on the starter-credits
+server or other people's data.
 
 ## Scope
 
 [The threat model](docs/threat-model.md) lists the threats Hamnava is designed
-against. Reports we most want to see:
+against and the gaps we know about. Reports we most want to see:
 
 - an action that runs without the approval the policy requires
 - text on a screen, web page or tool result that steers the agent past the policy
