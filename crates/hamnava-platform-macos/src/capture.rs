@@ -53,7 +53,10 @@ fn capture_blocking(wanted: Option<MonitorIdRef>) -> Result<CaptureFrame, Platfo
         .into_iter()
         .find(|monitor| monitor.id().ok() == Some(id))
         .ok_or_else(|| PlatformError::Unavailable(format!("monitor {id} not found")))?;
-    let image = monitor.capture_image().map_err(xcap_error)?;
+    let turn = hamnava_platform::capture_turn();
+    let image = monitor.capture_image();
+    drop(turn);
+    let image = image.map_err(xcap_error)?;
     let (width, height) = image.dimensions();
     Ok(CaptureFrame {
         rgba: image.into_raw(),

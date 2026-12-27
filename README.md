@@ -59,6 +59,8 @@ To try it without any keys, sign in under **Settings → Model** and turn on sta
 
 You can change these in Settings.
 
+On Windows and macOS, other people in a meeting can't see Hamnava when you share your screen. To let them, turn on **Settings → Pet → Show Hamnava in meetings and recordings**. Permission prompts stay hidden.
+
 ### Models
 
 | Provider | You need |

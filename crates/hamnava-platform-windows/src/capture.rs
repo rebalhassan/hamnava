@@ -57,7 +57,10 @@ fn capture_blocking(wanted: Option<MonitorIdRef>) -> Result<CaptureFrame, Platfo
         xcap::Monitor::from_point(x, y).map_err(xcap_error)?
     };
     let id = monitor.id().map_err(xcap_error)?;
-    let image = monitor.capture_image().map_err(xcap_error)?;
+    let turn = hamnava_platform::capture_turn();
+    let image = monitor.capture_image();
+    drop(turn);
+    let image = image.map_err(xcap_error)?;
     let (width, height) = image.dimensions();
     Ok(CaptureFrame {
         rgba: image.into_raw(),

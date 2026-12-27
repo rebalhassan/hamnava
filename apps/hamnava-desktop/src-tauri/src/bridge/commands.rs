@@ -779,6 +779,7 @@ pub async fn config_set(
     if persisted.is_ok() {
         app.state::<crate::voice::VoiceController>()
             .configure(config.voice.clone());
+        crate::windows::show_in_captures(&app, config.panel.show_in_captures);
         hotkeys.release_voice().await;
         let _ = state.commands.send(CoreCommand::ReloadConfig).await;
         hotkeys

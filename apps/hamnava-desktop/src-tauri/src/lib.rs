@@ -405,6 +405,10 @@ pub fn run(ipc_trigger: tokio::sync::mpsc::Receiver<()>) -> anyhow::Result<()> {
             tracing::info!("Tauri setup hook entered; creating panel window");
             #[cfg(target_os = "macos")]
             windows::macos::configure_app(app.handle());
+            let capture_app = app.handle().clone();
+            hamnava_platform::watch_captures(move |phase| {
+                windows::around_own_capture(&capture_app, phase);
+            });
             let panel = windows::panel::create_panel_window(app.handle())?;
             windows::follow::start(app.handle());
             windows::draw::create_draw_window(app.handle())?;

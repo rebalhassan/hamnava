@@ -1,5 +1,10 @@
 //! Window construction: the eagerly-created `panel` and the lazily
 //! created, hide-on-close `settings` window (Settings and Memory tabs).
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use tauri::Manager as _;
+
 pub mod agents;
 pub mod canvas;
 pub mod draw;
@@ -26,11 +31,69 @@ pub fn click_through(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     window.set_ignore_cursor_events(true)
 }
 
-/// Whether our overlays hide from screen capture; `HAMNAVA_NO_CAPTURE_EXCLUDE`
-/// turns it off so OBS and screen shares can record a demo.
+/// The saved `show_in_captures` setting.
+static SHOWN_IN_CAPTURES: AtomicBool = AtomicBool::new(false);
+
+/// Every overlay the setting applies to. The permission notch is left out: the
+/// agent must never see its own prompt, whatever takes the screenshot.
+const OVERLAYS: [&str; 5] = [
+    "panel",
+    snip::SNIP_LABEL,
+    draw::DRAW_LABEL,
+    driving::DRIVING_LABEL,
+    agents::AGENTS_LABEL,
+];
+
+/// How long the system may take to redraw the screen without our overlays.
+const REDRAW: Duration = Duration::from_millis(50);
+
+/// Whether our overlays hide from screen capture. The setting turns it off, and
+/// so does `HAMNAVA_NO_CAPTURE_EXCLUDE`, which also shows them to Hamnava itself.
 #[must_use]
 pub fn capture_protected() -> bool {
-    std::env::var_os("HAMNAVA_NO_CAPTURE_EXCLUDE").is_none()
+    !SHOWN_IN_CAPTURES.load(Ordering::Acquire)
+        && std::env::var_os("HAMNAVA_NO_CAPTURE_EXCLUDE").is_none()
+}
+
+/// Applies the `show_in_captures` setting to the overlays that exist; later ones
+/// read it when they are built.
+pub fn show_in_captures(app: &tauri::AppHandle, shown: bool) {
+    if SHOWN_IN_CAPTURES.swap(shown, Ordering::AcqRel) != shown {
+        protect_overlays(app, capture_protected());
+    }
+}
+
+fn protect_overlays(app: &tauri::AppHandle, protected: bool) {
+    for label in OVERLAYS {
+        let Some(window) = app.get_webview_window(label) else {
+            continue;
+        };
+        if let Err(err) = window.set_content_protected(protected) {
+            tracing::warn!(%err, label, "could not change whether captures show the window");
+        }
+    }
+}
+
+/// Keeps overlays that others may see out of Hamnava's own captures, by hiding
+/// them from every capture for that moment. Runs on the capturing thread.
+pub fn around_own_capture(app: &tauri::AppHandle, phase: hamnava_platform::CapturePhase) {
+    if !SHOWN_IN_CAPTURES.load(Ordering::Acquire) {
+        return;
+    }
+    if phase == hamnava_platform::CapturePhase::After {
+        protect_overlays(app, capture_protected());
+        return;
+    }
+    protect_overlays(app, true);
+    // Window changes queue on the main thread, so this runs once they are done.
+    let (done, wait) = std::sync::mpsc::sync_channel(1);
+    let queued = app.run_on_main_thread(move || {
+        let _ = done.send(());
+    });
+    if queued.is_err() || wait.recv_timeout(Duration::from_millis(500)).is_err() {
+        tracing::warn!("our overlays may show up in this capture");
+    }
+    std::thread::sleep(REDRAW);
 }
 
 /// `WebView2` args for every webview; they must match across windows or later

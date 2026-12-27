@@ -559,6 +559,9 @@ pub struct PanelConfig {
     pub snip_hotkey: String,
     /// Global emergency shortcut that stops the active response or agent run.
     pub abort_hotkey: String,
+    /// Whether meetings, recordings and other apps' screenshots show Hamnava's
+    /// overlays. Its permission prompts stay hidden either way.
+    pub show_in_captures: bool,
     /// The pet's last dragged-to horizontal position, in physical
     /// pixels. `None` until the user drags it for the first time, at
     /// which point the anchor-corner default no longer applies.
@@ -600,6 +603,7 @@ impl Default for PanelConfig {
             hotkey: default_hotkey().to_string(),
             snip_hotkey: default_snip_hotkey().to_string(),
             abort_hotkey: "Ctrl+Alt+X".to_string(),
+            show_in_captures: false,
             x: None,
             y: None,
         }
@@ -976,6 +980,14 @@ custom_api = "gemini-flash"
     }
 
     use super::*;
+
+    #[test]
+    fn hamnava_stays_out_of_meetings_unless_asked() {
+        let old: PanelConfig = toml::from_str("anchor = \"top-left\"").unwrap();
+        assert!(!old.show_in_captures);
+        let on: PanelConfig = toml::from_str("show_in_captures = true").unwrap();
+        assert!(on.show_in_captures);
+    }
 
     #[test]
     fn a_setting_saved_for_a_retired_tool_is_dropped_not_rejected() {

@@ -75,6 +75,7 @@ export interface PanelConfig {
   hotkey: string;
   snip_hotkey: string;
   abort_hotkey: string;
+  show_in_captures: boolean;
   x: number | null;
   y: number | null;
 }
