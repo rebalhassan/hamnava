@@ -42,6 +42,7 @@ services below. The server does not save them.
 | Tavily | Web searches | Hamnava searches the web |
 | Supabase | Your account data; it hosts the server and database | You sign in or use starter credits |
 | Cloudflare Turnstile | Your IP address and browser details, to block bots | You open the sign-in form |
+| Hugging Face and GitHub | Your IP address; they host the voice models | A voice model downloads, which starts by itself on first launch |
 | PostHog | Anonymous usage and error reports | Release builds, unless you turn it off |
 
 Websites Hamnava opens, and any connectors or MCP servers you add, get what is

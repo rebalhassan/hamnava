@@ -46,6 +46,8 @@ You choose the model: local through Ollama, or a cloud provider with your own AP
 3. Open **Settings → Voice output**, add an ElevenLabs API key and accept the notice.
 4. Hold **Alt+C** (**Option+C** on a Mac), ask something, and let go.
 
+The model that turns your speech into text downloads by itself the first time you open Hamnava: 386 MB on Windows, 60 MB on macOS and Linux. The welcome card in Settings shows its progress, and you can cancel it there. On a metered Windows connection, Hamnava asks first. You can type until it's ready.
+
 To try it without any keys, sign in under **Settings → Model** and turn on starter credits. That stores your email; see the [privacy policy](PRIVACY.md).
 
 | | Windows | macOS | Linux |
