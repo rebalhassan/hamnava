@@ -15,16 +15,18 @@ The pinned `ort`/`ort-sys` bindings request **C API 18** (ORT 1.18). A newer run
 Close Hamnava before rebuilding. In PowerShell, select your extracted official Windows SDK (use the matching CPU architecture). `setx` alone changes **future** terminals, not the current process:
 
 ```powershell
-# Replace this example with your actual extracted SDK directory.
-$env:ORT_LIB_LOCATION = "C:\\SDKs\\onnxruntime-win-x64-1.30.0"
+# Replace this example with the `lib` folder of your extracted SDK.
+$env:ORT_LIB_LOCATION = "C:\\SDKs\\onnxruntime-win-x64-1.30.0\\lib"
 setx ORT_LIB_LOCATION "$env:ORT_LIB_LOCATION"
-Test-Path "$env:ORT_LIB_LOCATION\\lib\\onnxruntime.dll"
+Test-Path "$env:ORT_LIB_LOCATION\\onnxruntime.dll"
 # Run from the repository root, then rerun your normal desktop build command.
 cargo clean -p ort-sys
 cargo clean -p hamnava
 ```
 
-`Test-Path` should return `True` for the SDK-root layout above. A direct `lib` path is also supported by the refresh helper. Copy errors stop the build rather than silently retaining a stale DLL; close any running Hamnava process if the file is locked. Do not replace application models or edit the Cargo registry. This is a build/runtime selection repair, not an ORT/Whisper dependency upgrade. Automated Linux tests do not certify Windows DLL loading, WebView2 or physical hotkey/microphone behavior.
+To run the tests on Windows, first run `cargo test --workspace --all-features --no-run` and then `tools/ci/ort_beside_tests.ps1`. Otherwise they load the older copy in System32.
+
+`Test-Path` should return `True`. Use the `lib` folder rather than the SDK root: with recent Cargo versions the root can make `ort-sys` stop with "The system cannot find the path specified". Copy errors stop the build rather than silently retaining a stale DLL; close any running Hamnava process if the file is locked. Do not replace application models or edit the Cargo registry. This is a build/runtime selection repair, not an ORT/Whisper dependency upgrade. Automated Linux tests do not certify Windows DLL loading, WebView2 or physical hotkey/microphone behavior.
 
 ### Capture and inference
 
