@@ -2,12 +2,17 @@ use std::{
     fs::File,
     io::{BufReader, Read},
     path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
 };
 
+use hamnava_net::NetClient;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use crate::AudioError;
+use crate::{
+    models::{fetch, Artifact},
+    AudioError,
+};
 
 const MANIFEST: &str = include_str!("../../cohere-model-manifest.json");
 
@@ -41,7 +46,7 @@ impl CohereArtifact {
     }
 }
 
-/// Local Cohere Transcribe model directory; never downloads.
+/// Local Cohere Transcribe model directory; downloads only through [`Self::install`].
 pub struct CohereAssets(PathBuf);
 
 /// A model file whose size and SHA-256 matched the pinned manifest.
@@ -93,6 +98,40 @@ impl CohereAssets {
         Ok(VerifiedCohereModel(path))
     }
 
+    /// Downloads the pinned model, resuming an earlier partial download.
+    ///
+    /// # Errors
+    /// Returns cancellation, network, I/O or integrity failures.
+    ///
+    /// # Examples
+    /// ```no_run
+    /// # async fn demo(client: &hamnava_net::NetClient) -> Result<(), hamnava_audio::AudioError> {
+    /// use hamnava_audio::cohere::CohereAssets;
+    /// let cancel = std::sync::atomic::AtomicBool::new(false);
+    /// CohereAssets::new("models/cohere".into())
+    ///     .install(client, &cancel, |fraction| println!("{fraction}"))
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    pub async fn install(
+        &self,
+        client: &NetClient,
+        cancel: &AtomicBool,
+        progress: impl Fn(f32),
+    ) -> Result<PathBuf, AudioError> {
+        std::fs::create_dir_all(&self.0)?;
+        let pinned = CohereArtifact::pinned()?;
+        let artifact = Artifact {
+            filename: pinned.name,
+            url: pinned.url,
+            // The revision is part of the pinned URL.
+            revision: String::new(),
+            bytes: pinned.bytes,
+            sha256: pinned.sha256,
+        };
+        fetch(client, &self.0, &artifact, cancel, progress).await
+    }
+
     /// Reports whether the model file is there at full size, without hashing it.
     ///
     /// # Examples
@@ -136,4 +175,24 @@ fn verify(path: &Path, bytes: u64, sha256: &str) -> Result<(), AudioError> {
         return Err(AudioError::Integrity);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_cancelled_install_only_makes_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("dictation").join("model");
+        let result = CohereAssets::new(root.clone())
+            .install(
+                &hamnava_net::NetClient::new().unwrap(),
+                &std::sync::atomic::AtomicBool::new(true),
+                |_| {},
+            )
+            .await;
+        assert!(matches!(result, Err(AudioError::Cancelled)));
+        assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
+    }
 }

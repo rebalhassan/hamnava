@@ -289,135 +289,180 @@ impl ModelStore {
         result
     }
 
-    // A single installation transaction keeps resume/integrity/rename ordering visible.
-    #[allow(clippy::too_many_lines)]
     async fn download(
         &self,
         artifact: &Artifact,
         cancel: &AtomicBool,
         progress: impl Fn(f32),
     ) -> Result<PathBuf, AudioError> {
-        if cancel.load(Ordering::Acquire) {
-            return Err(AudioError::Cancelled);
+        fetch(&self.client, &self.root, artifact, cancel, progress).await
+    }
+
+    /// Installs only the voice detector, for a model that brings its own recognizer.
+    ///
+    /// # Errors
+    /// Returns cancellation, network, I/O or integrity failures.
+    ///
+    /// # Examples
+    /// ```no_run
+    /// # async fn demo(store: hamnava_audio::models::ModelStore) -> Result<(), hamnava_audio::AudioError> {
+    /// let cancel = std::sync::atomic::AtomicBool::new(false);
+    /// store.install_vad(&cancel).await?;
+    /// # Ok(()) }
+    /// ```
+    pub async fn install_vad(&self, cancel: &AtomicBool) -> Result<PathBuf, AudioError> {
+        let _guard = self.installing.lock().await;
+        self.download(self.vad()?, cancel, |_| {}).await
+    }
+
+    /// Whether the verified voice detector is installed, cached until the file changes.
+    ///
+    /// # Examples
+    /// ```no_run
+    /// # fn demo(store: &hamnava_audio::models::ModelStore) {
+    /// if !store.vad_installed() {
+    ///     println!("pauses can't be found yet");
+    /// }
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn vad_installed(&self) -> bool {
+        self.vad()
+            .and_then(|artifact| self.cached_verify(artifact))
+            .is_ok()
+    }
+}
+
+/// Downloads `artifact` into `root`, resuming a partial file and publishing only verified bytes.
+// A single installation transaction keeps resume/integrity/rename ordering visible.
+#[allow(clippy::too_many_lines)]
+pub(crate) async fn fetch(
+    client: &NetClient,
+    root: &Path,
+    artifact: &Artifact,
+    cancel: &AtomicBool,
+    progress: impl Fn(f32),
+) -> Result<PathBuf, AudioError> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(AudioError::Cancelled);
+    }
+    let path = root.join(&artifact.filename);
+    if path.exists() && verify_artifact(&path, artifact).is_ok() {
+        progress(1.0);
+        return Ok(path);
+    }
+    let partial = path.with_extension("partial");
+    let tag_path = path.with_extension("etag");
+    // Reject symlink partials before opening private writable files.
+    for file in [&partial, &tag_path] {
+        if std::fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_symlink()) {
+            std::fs::remove_file(file)?;
         }
-        let path = self.root.join(&artifact.filename);
-        if path.exists() && verify_artifact(&path, artifact).is_ok() {
-            progress(1.0);
-            return Ok(path);
-        }
-        let partial = path.with_extension("partial");
-        let tag_path = path.with_extension("etag");
-        // Reject symlink partials before opening private writable files.
-        for file in [&partial, &tag_path] {
-            if std::fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_symlink()) {
-                std::fs::remove_file(file)?;
-            }
-        }
-        let offset = std::fs::metadata(&partial).map_or(0, |m| m.len());
-        let saved = std::fs::read_to_string(&tag_path).ok();
-        let can_resume = offset > 0
-            && offset < artifact.bytes
-            && saved.as_deref().is_some_and(|tag| !tag.starts_with("W/"));
-        let range = format!("bytes={offset}-");
-        let headers: Vec<(&str, &str)> = if can_resume {
-            vec![
-                ("range", range.as_str()),
-                ("if-range", saved.as_deref().unwrap_or("")),
-            ]
-        } else {
-            Vec::new()
-        };
-        let mut response = model_request(&self.client, &artifact.url, &headers).await?;
-        let etag = response
-            .headers()
-            .get("etag")
-            .and_then(|h| h.to_str().ok())
-            .map(str::to_owned);
-        let resume = can_resume
-            && valid_resume(
-                response.status().as_u16(),
-                response
-                    .headers()
-                    .get("content-range")
-                    .and_then(|h| h.to_str().ok()),
-                etag.as_deref(),
-                saved.as_deref(),
-                offset,
-                artifact.bytes,
-            );
-        if can_resume && !resume && response.status().as_u16() == 206 {
-            response = model_request(&self.client, &artifact.url, &[]).await?;
-        }
-        if (!resume && response.status().as_u16() != 200)
-            || (resume && response.status().as_u16() != 206)
-        {
-            return Err(AudioError::ModelMissing);
-        }
-        let mut options = tokio::fs::OpenOptions::new();
-        options
-            .create(true)
-            .write(true)
-            .append(resume)
-            .truncate(!resume);
+    }
+    let offset = std::fs::metadata(&partial).map_or(0, |m| m.len());
+    let saved = std::fs::read_to_string(&tag_path).ok();
+    let can_resume = offset > 0
+        && offset < artifact.bytes
+        && saved.as_deref().is_some_and(|tag| !tag.starts_with("W/"));
+    let range = format!("bytes={offset}-");
+    let headers: Vec<(&str, &str)> = if can_resume {
+        vec![
+            ("range", range.as_str()),
+            ("if-range", saved.as_deref().unwrap_or("")),
+        ]
+    } else {
+        Vec::new()
+    };
+    let mut response = model_request(client, &artifact.url, &headers).await?;
+    let etag = response
+        .headers()
+        .get("etag")
+        .and_then(|h| h.to_str().ok())
+        .map(str::to_owned);
+    let resume = can_resume
+        && valid_resume(
+            response.status().as_u16(),
+            response
+                .headers()
+                .get("content-range")
+                .and_then(|h| h.to_str().ok()),
+            etag.as_deref(),
+            saved.as_deref(),
+            offset,
+            artifact.bytes,
+        );
+    if can_resume && !resume && response.status().as_u16() == 206 {
+        response = model_request(client, &artifact.url, &[]).await?;
+    }
+    if (!resume && response.status().as_u16() != 200)
+        || (resume && response.status().as_u16() != 206)
+    {
+        return Err(AudioError::ModelMissing);
+    }
+    let mut options = tokio::fs::OpenOptions::new();
+    options
+        .create(true)
+        .write(true)
+        .append(resume)
+        .truncate(!resume);
+    #[cfg(unix)]
+    {
+        options.mode(0o600);
+    }
+    let mut file = options.open(&partial).await?;
+    if let Some(tag) = response
+        .headers()
+        .get("etag")
+        .and_then(|h| h.to_str().ok())
+        .filter(|tag| !tag.starts_with("W/"))
+    {
+        let mut tags = tokio::fs::OpenOptions::new();
+        tags.create(true).write(true).truncate(true);
         #[cfg(unix)]
         {
-            options.mode(0o600);
+            tags.mode(0o600);
         }
-        let mut file = options.open(&partial).await?;
-        if let Some(tag) = response
-            .headers()
-            .get("etag")
-            .and_then(|h| h.to_str().ok())
-            .filter(|tag| !tag.starts_with("W/"))
-        {
-            let mut tags = tokio::fs::OpenOptions::new();
-            tags.create(true).write(true).truncate(true);
-            #[cfg(unix)]
-            {
-                tags.mode(0o600);
-            }
-            let mut meta = tags.open(&tag_path).await?;
-            meta.write_all(tag.as_bytes()).await?;
-        } else {
-            let _ = tokio::fs::remove_file(&tag_path).await;
-        }
-        let mut downloaded = if resume { offset } else { 0 };
-        loop {
-            if cancel.load(Ordering::Acquire) {
-                file.flush().await?;
-                return Err(AudioError::Cancelled);
-            }
-            let chunk = tokio::select! {
-                value = response.chunk() => value.map_err(|_| AudioError::ModelMissing)?,
-                () = tokio::time::sleep(std::time::Duration::from_millis(200)) => { continue; }
-            };
-            let Some(chunk) = chunk else {
-                break;
-            };
-            downloaded = downloaded
-                .checked_add(u64::try_from(chunk.len()).map_err(|_| AudioError::Integrity)?)
-                .ok_or(AudioError::Integrity)?;
-            if downloaded > artifact.bytes {
-                drop(file);
-                let _ = tokio::fs::remove_file(&partial).await;
-                return Err(AudioError::Integrity);
-            }
-            file.write_all(&chunk).await?;
-            #[allow(clippy::cast_precision_loss)]
-            // fraction only; exact byte counts use checked integers.
-            progress((downloaded as f32 / artifact.bytes as f32).clamp(0.0, 1.0));
-        }
-        file.sync_all().await?;
-        drop(file);
-        verify_artifact(&partial, artifact)?;
+        let mut meta = tags.open(&tag_path).await?;
+        meta.write_all(tag.as_bytes()).await?;
+    } else {
+        let _ = tokio::fs::remove_file(&tag_path).await;
+    }
+    let mut downloaded = if resume { offset } else { 0 };
+    loop {
         if cancel.load(Ordering::Acquire) {
+            file.flush().await?;
             return Err(AudioError::Cancelled);
         }
-        tokio::fs::rename(&partial, &path).await?;
-        let _ = tokio::fs::remove_file(&tag_path).await;
-        progress(1.0);
-        Ok(path)
+        let chunk = tokio::select! {
+            value = response.chunk() => value.map_err(|error| AudioError::Network(error.into()))?,
+            () = tokio::time::sleep(std::time::Duration::from_millis(200)) => { continue; }
+        };
+        let Some(chunk) = chunk else {
+            break;
+        };
+        downloaded = downloaded
+            .checked_add(u64::try_from(chunk.len()).map_err(|_| AudioError::Integrity)?)
+            .ok_or(AudioError::Integrity)?;
+        if downloaded > artifact.bytes {
+            drop(file);
+            let _ = tokio::fs::remove_file(&partial).await;
+            return Err(AudioError::Integrity);
+        }
+        file.write_all(&chunk).await?;
+        #[allow(clippy::cast_precision_loss)]
+        // fraction only; exact byte counts use checked integers.
+        progress((downloaded as f32 / artifact.bytes as f32).clamp(0.0, 1.0));
     }
+    file.sync_all().await?;
+    drop(file);
+    verify_artifact(&partial, artifact)?;
+    if cancel.load(Ordering::Acquire) {
+        return Err(AudioError::Cancelled);
+    }
+    tokio::fs::rename(&partial, &path).await?;
+    let _ = tokio::fs::remove_file(&tag_path).await;
+    progress(1.0);
+    Ok(path)
 }
 
 async fn model_request(
@@ -538,6 +583,95 @@ mod tests {
         assert!(request.contains("range: bytes=1-"));
         assert_eq!(std::fs::read(installed).unwrap(), b"abc");
         assert!(!dir.path().join("test.partial").exists());
+    }
+    /// An artifact of `body` whose pinned hash is right.
+    fn artifact_of(filename: &str, url: String, body: &[u8]) -> Artifact {
+        Artifact {
+            filename: filename.into(),
+            url,
+            revision: "fixture".into(),
+            bytes: body.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(body)),
+        }
+    }
+    #[tokio::test]
+    async fn fetch_resumes_a_partial_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("test.partial"), b"abcd").unwrap();
+        std::fs::write(dir.path().join("test.etag"), "\"tag\"").unwrap();
+        let (url, thread) = server("HTTP/1.1 206 Partial Content\r\nContent-Length: 4\r\nContent-Range: bytes 4-7/8\r\nETag: \"tag\"\r\nConnection: close\r\n\r\nefgh");
+        let installed = fetch(
+            &NetClient::new().unwrap(),
+            dir.path(),
+            &artifact_of("test.bin", url, b"abcdefgh"),
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        let request = thread.join().unwrap().to_lowercase();
+        assert!(request.contains("range: bytes=4-"));
+        assert_eq!(std::fs::read(installed).unwrap(), b"abcdefgh");
+    }
+    #[tokio::test]
+    async fn fetch_keeps_the_partial_file_after_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        // The body stops half way, as it would when someone clicks Cancel.
+        let (url, thread) = server(
+            "HTTP/1.1 200 OK\r\nContent-Length: 8\r\nETag: \"tag\"\r\nConnection: close\r\n\r\nabcd",
+        );
+        let cancel = AtomicBool::new(false);
+        let result = fetch(
+            &NetClient::new().unwrap(),
+            dir.path(),
+            &artifact_of("test.bin", url, b"abcdefgh"),
+            &cancel,
+            |_| cancel.store(true, Ordering::Release),
+        )
+        .await;
+        thread.join().unwrap();
+        assert!(matches!(result, Err(AudioError::Cancelled)));
+        assert_eq!(
+            std::fs::read(dir.path().join("test.partial")).unwrap(),
+            b"abcd"
+        );
+    }
+    #[tokio::test]
+    async fn a_dropped_connection_is_a_network_error_that_can_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, thread) = server(
+            "HTTP/1.1 200 OK\r\nContent-Length: 8\r\nETag: \"tag\"\r\nConnection: close\r\n\r\nabcd",
+        );
+        let result = fetch(
+            &NetClient::new().unwrap(),
+            dir.path(),
+            &artifact_of("test.bin", url, b"abcdefgh"),
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .await;
+        thread.join().unwrap();
+        assert!(matches!(result, Err(AudioError::Network(_))), "{result:?}");
+        assert!(dir.path().join("test.partial").exists());
+        assert!(dir.path().join("test.etag").exists());
+    }
+    #[tokio::test]
+    async fn install_vad_fetches_only_the_voice_detector() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            ModelStore::new(dir.path().to_owned(), Arc::new(NetClient::new().unwrap())).unwrap();
+        let (url, thread) =
+            server("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc");
+        store.artifacts[2] = artifact_of("silero_vad.onnx", url, b"abc");
+        assert!(!store.vad_installed());
+        store.install_vad(&AtomicBool::new(false)).await.unwrap();
+        thread.join().unwrap();
+        assert!(store.vad_installed());
+        let files: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|file| file.unwrap().file_name())
+            .collect();
+        assert_eq!(files, ["silero_vad.onnx"]);
     }
     #[tokio::test]
     async fn redirect_off_allowlist_is_rejected_without_request() {
