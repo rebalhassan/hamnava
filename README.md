@@ -46,7 +46,7 @@ You choose the model: local through Ollama, or a cloud provider with your own AP
 3. Open **Settings → Voice output**, add an ElevenLabs API key and accept the notice.
 4. Hold **Alt+C** (**Option+C** on a Mac), ask something, and let go.
 
-To try it without any keys, sign in under **Settings → Model** and turn on starter credits.
+To try it without any keys, sign in under **Settings → Model** and turn on starter credits. That stores your email; see the [privacy policy](PRIVACY.md).
 
 | | Windows | macOS | Linux |
 |---|---|---|---|
@@ -103,7 +103,7 @@ What leaves your computer:
 
 Release builds send anonymous usage and error reports to PostHog, never your text. They are on by default. Turn them off under **Settings → Privacy**. Builds you make yourself send nothing unless you set a key. [Everything that is sent](docs/telemetry.md) is listed.
 
-Read [the threat model](docs/threat-model.md) for the details and known gaps, and [SECURITY.md](SECURITY.md) to report a problem.
+The [privacy policy](PRIVACY.md) says what is stored if you sign in, and how to have it deleted. Read [the threat model](docs/threat-model.md) for the details and known gaps, and [SECURITY.md](SECURITY.md) to report a problem.
 
 Hamnava has not had an outside security audit. AI models make mistakes, so check what it is about to do before you approve it.
 
