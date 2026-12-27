@@ -14,7 +14,7 @@ use hamnava_audio::{
 };
 use hamnava_net::NetClient;
 
-const MODEL: ModelId = ModelId::BaseEnQ5;
+const MODEL: ModelId = ModelId::CohereNano;
 
 fn directory(variable: &str) -> std::path::PathBuf {
     std::env::var_os(variable)
