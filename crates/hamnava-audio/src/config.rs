@@ -1,14 +1,49 @@
 use serde::{Deserialize, Serialize};
 
-/// English-only model selection.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Voice input model selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelId {
+    /// Transcribe 2 Nano: 14 languages. Its runtime is only built for Windows.
+    CohereNano,
     /// Lightweight base English model.
-    #[default]
     BaseEnQ5,
     /// Higher-accuracy small English model.
     SmallEnQ5,
+}
+
+impl ModelId {
+    /// The model to install when nobody has picked one.
+    ///
+    /// # Examples
+    /// ```
+    /// use hamnava_audio::{ModelId, VoiceConfig};
+    /// assert_eq!(VoiceConfig::default().model, ModelId::recommended());
+    /// ```
+    #[must_use]
+    pub const fn recommended() -> Self {
+        if cfg!(windows) {
+            Self::CohereNano
+        } else {
+            Self::BaseEnQ5
+        }
+    }
+
+    /// The Whisper model to use when this one can't run.
+    ///
+    /// # Examples
+    /// ```
+    /// use hamnava_audio::ModelId;
+    /// assert_eq!(ModelId::CohereNano.whisper(), ModelId::BaseEnQ5);
+    /// assert_eq!(ModelId::SmallEnQ5.whisper(), ModelId::SmallEnQ5);
+    /// ```
+    #[must_use]
+    pub const fn whisper(self) -> Self {
+        match self {
+            Self::CohereNano => Self::BaseEnQ5,
+            whisper => whisper,
+        }
+    }
 }
 
 /// Recording shortcut behavior.
@@ -22,7 +57,7 @@ pub enum VoiceMode {
     Toggle,
 }
 
-/// Persisted voice settings (installation is always explicit).
+/// Persisted voice settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct VoiceConfig {
@@ -32,7 +67,7 @@ pub struct VoiceConfig {
     pub hotkey: String,
     /// Hold or toggle behavior.
     pub mode: VoiceMode,
-    /// Installed model to use.
+    /// Model to use once it is installed.
     pub model: ModelId,
 }
 
@@ -42,7 +77,7 @@ impl Default for VoiceConfig {
             enabled: true,
             hotkey: "Ctrl+Alt+Space".to_owned(),
             mode: VoiceMode::Hold,
-            model: ModelId::BaseEnQ5,
+            model: ModelId::recommended(),
         }
     }
 }
@@ -56,6 +91,35 @@ mod tests {
         assert!(config.enabled);
         assert_eq!(config.hotkey, "Ctrl+Alt+Space");
         assert_eq!(config.mode, VoiceMode::Hold);
-        assert_eq!(config.model, ModelId::BaseEnQ5);
+        assert_eq!(config.model, ModelId::recommended());
+    }
+
+    #[test]
+    fn recommended_model_fits_the_platform() {
+        let expected = if cfg!(windows) {
+            ModelId::CohereNano
+        } else {
+            ModelId::BaseEnQ5
+        };
+        assert_eq!(ModelId::recommended(), expected);
+        assert_eq!(VoiceConfig::default().model, expected);
+    }
+
+    #[test]
+    fn old_configs_keep_their_model() {
+        let saved = |model: &str| -> ModelId {
+            let config = serde_json::json!({ "model": model });
+            serde_json::from_value::<VoiceConfig>(config).unwrap().model
+        };
+        assert_eq!(saved("small_en_q5"), ModelId::SmallEnQ5);
+        assert_eq!(saved("base_en_q5"), ModelId::BaseEnQ5);
+        assert_eq!(saved("cohere_nano"), ModelId::CohereNano);
+    }
+
+    #[test]
+    fn only_nano_is_swapped_for_a_whisper_model() {
+        assert_eq!(ModelId::CohereNano.whisper(), ModelId::BaseEnQ5);
+        assert_eq!(ModelId::BaseEnQ5.whisper(), ModelId::BaseEnQ5);
+        assert_eq!(ModelId::SmallEnQ5.whisper(), ModelId::SmallEnQ5);
     }
 }

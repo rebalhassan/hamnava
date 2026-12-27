@@ -119,9 +119,9 @@ pub struct ModelStore {
 }
 
 const fn index(model: ModelId) -> usize {
-    match model {
-        ModelId::BaseEnQ5 => 0,
+    match model.whisper() {
         ModelId::SmallEnQ5 => 1,
+        ModelId::BaseEnQ5 | ModelId::CohereNano => 0,
     }
 }
 

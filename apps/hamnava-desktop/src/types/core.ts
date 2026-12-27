@@ -124,7 +124,7 @@ export interface ProviderConfig {
   custom_api?: import("./customApi").CustomApiConfig;
 }
 
-export type ModelId = "base_en_q5" | "small_en_q5";
+export type ModelId = "cohere_nano" | "base_en_q5" | "small_en_q5";
 export interface VoiceConfig {
   enabled: boolean;
   hotkey: string;

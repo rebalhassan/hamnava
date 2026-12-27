@@ -257,6 +257,18 @@ fn finish_session(
     );
     result
 }
+/// The model a recording would decode with: `picked`, or Whisper base in place of a missing Nano.
+pub(crate) fn usable_model(
+    store: &ModelStore,
+    nano_present: bool,
+    picked: ModelId,
+) -> Option<ModelId> {
+    if picked == ModelId::CohereNano && nano_present {
+        return Some(picked);
+    }
+    let whisper = picked.whisper();
+    store.status(whisper).installed.then_some(whisper)
+}
 /// Decodes Ask turns: Cohere Transcribe where its runtime is built, Whisper elsewhere.
 #[cfg(windows)]
 type AskEngine = hamnava_audio::cohere::CohereChunkEngine;
@@ -265,7 +277,7 @@ type AskEngine = hamnava_audio::Transcriber;
 
 struct LocalBackend {
     store: Arc<ModelStore>,
-    /// The model dictation installs; an Ask turn decodes with it when it is there.
+    /// Transcribe 2 Nano, which dictation uses too.
     #[cfg(windows)]
     cohere: hamnava_audio::cohere::CohereAssets,
     turns: RollingTurns<AskEngine>,
@@ -291,15 +303,15 @@ impl LocalBackend {
         }
     }
 
-    /// Whether some model can decode a turn. Cached by size/mtime: a full hash
+    /// Whether a turn with `model` can be decoded. Cached by size/mtime: a full hash
     /// here delayed every press (3 s+ in dev builds). Loading for transcription
     /// still runs the full integrity check.
     fn can_decode(&self, model: ModelId) -> bool {
         #[cfg(windows)]
-        if self.cohere.is_present() {
-            return true;
-        }
-        self.store.status(model).installed
+        let nano_present = self.cohere.is_present();
+        #[cfg(not(windows))]
+        let nano_present = false;
+        usable_model(&self.store, nano_present, model).is_some()
     }
 }
 impl Backend for LocalBackend {
@@ -393,8 +405,8 @@ pub struct VoiceController {
 impl VoiceController {
     /// Creates one owned local worker without recording or downloading.
     ///
-    /// `dictation_model` is the folder dictation installs its model into; where
-    /// that model can run, turns decode with it and fall back to `store`'s.
+    /// `dictation_model` is the folder Transcribe 2 Nano is installed into; turns
+    /// decode with it when it is picked, and fall back to `store`'s.
     ///
     /// # Errors
     /// Returns a worker-thread creation failure.
@@ -1596,6 +1608,27 @@ mod tests {
         assert!(matches!(result, Ok(None)));
         let offsets = [Some(0), Some(20_000), Some(40_000), Some(60_000), None];
         assert_eq!(reads, offsets);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_recording_uses_only_the_picked_model_or_its_stand_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(
+            dir.path().join("voice"),
+            hamnava_net::NetClient::shared().unwrap(),
+        );
+        let nano = dir.path().join("cohere");
+        let backend = LocalBackend::new(Arc::new(store.unwrap()), nano.clone());
+        assert!(!backend.can_decode(ModelId::CohereNano));
+        let pinned = hamnava_audio::cohere::CohereArtifact::pinned().unwrap();
+        std::fs::create_dir(&nano).unwrap();
+        std::fs::File::create(nano.join(pinned.name))
+            .unwrap()
+            .set_len(pinned.bytes)
+            .unwrap();
+        assert!(backend.can_decode(ModelId::CohereNano));
+        assert!(!backend.can_decode(ModelId::SmallEnQ5));
     }
 
     #[test]

@@ -966,7 +966,12 @@ custom_api = "gemini-flash"
         let cfg: super::Config = toml::from_str("[panel]\nhotkey = \"Ctrl+K\"\n").unwrap();
         let value = serde_json::to_value(cfg).unwrap();
         assert_eq!(value["voice"]["hotkey"], "Ctrl+Alt+Space");
-        assert_eq!(value["voice"]["model"], "base_en_q5");
+        let recommended = if cfg!(windows) {
+            "cohere_nano"
+        } else {
+            "base_en_q5"
+        };
+        assert_eq!(value["voice"]["model"], recommended);
         assert_eq!(value["voice"]["enabled"], true);
     }
 
