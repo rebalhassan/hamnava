@@ -76,10 +76,6 @@ and **Settings → Conversations**.
 Account and usage data is needed to provide the credits you asked for. Stopping
 abuse and fixing errors are legitimate interests in keeping Hamnava working.
 
-## Children
-
-Starter credits are not meant for anyone under 16.
-
 ## Changes
 
 Changes are made in this file, and its history on GitHub shows every one.
