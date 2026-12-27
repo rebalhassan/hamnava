@@ -54,19 +54,6 @@ pub(crate) async fn dictation_readiness(window: tauri::Window) -> Result<Readine
 }
 
 #[tauri::command]
-pub(crate) async fn dictation_install(window: tauri::Window) -> Result<Readiness, String> {
-    crate::bridge::window_guard::require_window(&window, &["settings"])
-        .map_err(|error| error.to_string())?;
-    #[cfg(windows)]
-    {
-        use tauri::Manager;
-        return window.state::<Setup>().install(window.app_handle()).await;
-    }
-    #[cfg(not(windows))]
-    Ok(Readiness::Unsupported)
-}
-
-#[tauri::command]
 pub(crate) async fn dictation_set_enabled(
     window: tauri::Window,
     enabled: bool,

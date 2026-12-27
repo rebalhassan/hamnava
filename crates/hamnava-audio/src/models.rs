@@ -11,7 +11,6 @@ use hamnava_net::{AllowedHost, NetClient, NetPolicy};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::mpsc;
 use url::Url;
 
 use crate::{AudioError, ModelId};
@@ -113,7 +112,6 @@ pub struct ModelStore {
     root: PathBuf,
     client: Arc<NetClient>,
     artifacts: Vec<Artifact>,
-    statuses: Mutex<[ModelStatus; 2]>,
     verified: Mutex<std::collections::HashMap<PathBuf, (u64, std::time::SystemTime)>>,
     installing: tokio::sync::Mutex<()>,
 }
@@ -143,7 +141,6 @@ impl ModelStore {
             root,
             client,
             artifacts,
-            statuses: Mutex::new([ModelStatus::default(), ModelStatus::default()]),
             verified: Mutex::new(std::collections::HashMap::new()),
             installing: tokio::sync::Mutex::new(()),
         })
@@ -182,17 +179,12 @@ impl ModelStore {
         Ok(())
     }
 
-    /// Returns verified setup status, cached until file size/mtime changes.
+    /// Returns verified setup status, cached until file size/mtime changes. Whoever
+    /// runs the download fills in its progress.
     /// Loading always performs an independent full integrity check.
     #[must_use]
     pub fn status(&self, model: ModelId) -> ModelStatus {
-        let mut status = self
-            .statuses
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(index(model))
-            .cloned()
-            .unwrap_or_default();
+        let mut status = ModelStatus::default();
         let verified = self
             .artifact(model)
             .and_then(|artifact| self.cached_verify(artifact))
@@ -234,59 +226,33 @@ impl ModelStore {
         Ok(path)
     }
 
-    fn progress(&self, model: ModelId, fraction: f32, tx: &mpsc::Sender<f32>) {
-        if let Some(status) = self
-            .statuses
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_mut(index(model))
-        {
-            status.progress = fraction;
-        }
-        let _ = tx.try_send(fraction);
-    }
-
-    /// Explicitly installs VAD and the selected model with safe resume.
+    /// Installs VAD and the selected model with safe resume, reporting the overall fraction.
     ///
     /// # Errors
     /// Returns cancellation, network, I/O or integrity failures.
+    ///
+    /// # Examples
+    /// ```no_run
+    /// # async fn demo(store: hamnava_audio::models::ModelStore) -> Result<(), hamnava_audio::AudioError> {
+    /// let cancel = std::sync::atomic::AtomicBool::new(false);
+    /// store
+    ///     .install(hamnava_audio::ModelId::BaseEnQ5, &cancel, |fraction| println!("{fraction}"))
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn install(
         &self,
         model: ModelId,
-        cancel: Arc<AtomicBool>,
-        progress: mpsc::Sender<f32>,
+        cancel: &AtomicBool,
+        progress: impl Fn(f32) + Sync,
     ) -> Result<PathBuf, AudioError> {
         let _guard = self.installing.lock().await;
-        if let Some(status) = self
-            .statuses
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_mut(index(model))
-        {
-            status.downloading = true;
-            status.error = None;
-        }
-        let result = async {
-            self.download(self.vad()?, &cancel, |p| {
-                self.progress(model, p * 0.05, &progress);
-            })
+        self.download(self.vad()?, cancel, |p| progress(p * 0.05))
             .await?;
-            self.download(self.artifact(model)?, &cancel, |p| {
-                self.progress(model, p.mul_add(0.95, 0.05), &progress);
-            })
-            .await
-        }
-        .await;
-        if let Some(status) = self
-            .statuses
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_mut(index(model))
-        {
-            status.downloading = false;
-            status.error = result.as_ref().err().map(ToString::to_string);
-        }
-        result
+        self.download(self.artifact(model)?, cancel, |p| {
+            progress(p.mul_add(0.95, 0.05));
+        })
+        .await
     }
 
     async fn download(

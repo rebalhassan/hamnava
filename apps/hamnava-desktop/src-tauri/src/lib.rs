@@ -25,6 +25,7 @@ pub mod telemetry;
 mod updater;
 mod vision_cache;
 mod voice;
+mod voice_models;
 mod windows;
 
 use tauri::{Emitter, Manager};
@@ -151,7 +152,6 @@ pub fn run(ipc_trigger: tokio::sync::mpsc::Receiver<()>) -> anyhow::Result<()> {
         .manage(hotkey_control)
         .manage(snip_state)
         .manage(account)
-        .manage(bridge::voice_commands::VoiceDownloads::default())
         .manage(windows::canvas::CanvasState::default())
         .manage(windows::agents::TabsState::default())
         .register_uri_scheme_protocol(windows::canvas::CANVAS_SCHEME, |ctx, request| {
@@ -191,7 +191,6 @@ pub fn run(ipc_trigger: tokio::sync::mpsc::Receiver<()>) -> anyhow::Result<()> {
             bridge::voice_commands::voice_cancel,
             bridge::voice_commands::voice_status,
             dictation::dictation_readiness,
-            dictation::dictation_install,
             dictation::dictation_set_enabled,
             dictation::dictation_polish,
             dictation::dictation_set_polish,
@@ -325,6 +324,13 @@ pub fn run(ipc_trigger: tokio::sync::mpsc::Receiver<()>) -> anyhow::Result<()> {
                 app.path().app_data_dir()?.join("voice-models"),
                 hamnava_net::NetClient::shared()?,
             )?);
+            let local_data = app.path().app_local_data_dir()?;
+            let voice_models = std::sync::Arc::new(voice_models::VoiceModels::new(
+                store,
+                dictation::model_dir(&local_data),
+                local_data.join("voice-setup.json"),
+            ));
+            app.manage(voice_models.clone());
             app.manage(windows::driving::StatusBar::default());
             app.manage(bridge::threads::Transcript::new(
                 bridge::threads::threads_dir(app.handle()).ok(),
@@ -332,9 +338,9 @@ pub fn run(ipc_trigger: tokio::sync::mpsc::Receiver<()>) -> anyhow::Result<()> {
             let event_app = app.handle().clone();
             let request_app = app.handle().clone();
             let controller = voice::VoiceController::new(
-                store,
-                dictation::model_dir(&app.path().app_local_data_dir()?),
-                dictation::language_file(&app.path().app_local_data_dir()?),
+                voice_models,
+                dictation::model_dir(&local_data),
+                dictation::language_file(&local_data),
                 voice_config,
                 std::sync::Arc::new(move |event: voice::VoiceEvent| {
                     let listening = matches!(event.event, voice::VoiceEventKind::Recording { .. });
@@ -475,7 +481,7 @@ pub fn run(ipc_trigger: tokio::sync::mpsc::Receiver<()>) -> anyhow::Result<()> {
                 follow.shutdown();
             }
             app_handle
-                .state::<bridge::voice_commands::VoiceDownloads>()
+                .state::<std::sync::Arc<voice_models::VoiceModels>>()
                 .shutdown();
             let controller = app_handle.state::<std::sync::Arc<speech::SpeechController>>();
             controller.new_prompt_attempt();

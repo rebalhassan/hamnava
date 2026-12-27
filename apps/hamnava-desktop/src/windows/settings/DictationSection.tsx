@@ -1,22 +1,35 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState, type JSX } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { useCallback, useEffect, useState, type JSX } from "react";
 import { Field, Section } from "@/components/field";
+import { ModelDownload } from "@/components/ModelDownload";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Switch } from "@/components/ui/switch";
+import {
+  downloadEnded,
+  voiceModelDownload,
+  voiceModelDownloadCancel,
+  voiceStatus,
+  type ModelProgress,
+  type ModelStatus,
+} from "../../bridge/coreCommands";
 import { HotkeyRecorder } from "../../settings/HotkeyRecorder";
 
 type Readiness = "unsupported" | "runtime_unavailable" | "missing" | "off" | "on" | "shortcut_unavailable";
 
-const errorText = (error: unknown, fallback: string): string =>
-  typeof error === "string" ? error : fallback;
+function errorText(error: unknown, fallback: string): string {
+  if (typeof error === "string") return error;
+  const message = (error as { message?: unknown } | null)?.message;
+  return typeof message === "string" ? message : fallback;
+}
 
 function statusText(ready: Readiness | null, hotkey: string): string {
   switch (ready) {
     case null: return "Checking…";
     case "unsupported": return "Dictation is only available on Windows.";
     case "runtime_unavailable": return "This build does not include the local dictation runtime.";
-    case "missing": return "Download the Cohere Transcribe 2 Nano model (about 386 MB) first.";
+    case "missing": return "Download the Transcribe 2 Nano model first. Voice input uses it too.";
     case "shortcut_unavailable": return `${hotkey} is already in use. Pick another shortcut below, or free it and enable dictation again.`;
     case "on": return `On. Hold ${hotkey}, speak, then let go. It never presses Enter or sends.`;
     case "off": return "Off.";
@@ -27,6 +40,7 @@ function statusText(ready: Readiness | null, hotkey: string): string {
 export function DictationSection(): JSX.Element {
   const [ready, setReady] = useState<Readiness | null>(null);
   const [hotkey, setHotkey] = useState<string | null>(null);
+  const [model, setModel] = useState<ModelStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -45,19 +59,51 @@ export function DictationSection(): JSX.Element {
     return () => { current = false; };
   }, []);
 
-  const update = async (): Promise<void> => {
+  const refreshModel = useCallback(async (): Promise<void> => {
+    setModel((await voiceStatus()).nano);
+  }, []);
+
+  // The download belongs to the app, not this page: pick up one that is already running.
+  useEffect(() => {
+    let current = true;
+    let unlisten: (() => void) | undefined;
+    const failed = (): void => {
+      if (current) setError("Couldn't check the voice model.");
+    };
+    void listen<ModelProgress>("voice-model-progress", ({ payload }) => {
+      if (!current || payload.model !== "cohere_nano") return;
+      if (!downloadEnded(payload)) {
+        setModel((known) => known && { ...known, downloading: true, progress: payload.progress, error: null });
+        return;
+      }
+      void Promise.all([refreshModel(), invoke<Readiness>("dictation_readiness").then(setReady)]).catch(failed);
+    }).then((stop) => {
+      if (current) unlisten = stop;
+      else stop();
+    });
+    refreshModel().catch(failed);
+    return () => { current = false; unlisten?.(); };
+  }, [refreshModel]);
+
+  const run = async (change: () => Promise<void>, fallback: string): Promise<void> => {
     setBusy(true);
     setError(null);
     try {
-      setReady(ready === "missing"
-        ? await invoke<Readiness>("dictation_install")
-        : await invoke<Readiness>("dictation_set_enabled", { enabled: ready !== "on" }));
+      await change();
     } catch (err) {
-      setError(errorText(err, "Couldn't update local dictation."));
+      setError(errorText(err, fallback));
     } finally {
       setBusy(false);
     }
   };
+  const toggle = (): Promise<void> => run(
+    async () => setReady(await invoke<Readiness>("dictation_set_enabled", { enabled: ready !== "on" })),
+    "Couldn't update local dictation.",
+  );
+  const download = (cancel: boolean): Promise<void> => run(async () => {
+    await (cancel ? voiceModelDownloadCancel() : voiceModelDownload("cohere_nano"));
+    await refreshModel();
+  }, "Couldn't update the voice model. Please retry.");
 
   const usable = ready !== null && ready !== "unsupported" && ready !== "runtime_unavailable";
   const installed = usable && ready !== "missing";
@@ -68,11 +114,18 @@ export function DictationSection(): JSX.Element {
       description="Hold a shortcut and talk to type into any app. Speech is turned into text on this device. Changes on this page apply right away."
     >
       <Field label="Dictation" hint={statusText(ready, hotkey ?? "the shortcut")}>
-        {usable && (
-          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void update()}>
-            {busy ? (ready === "missing" ? "Downloading dictation model…" : "Updating dictation…")
-              : ready === "missing" ? "Download dictation model"
-              : ready === "on" ? "Disable dictation" : "Enable dictation"}
+        {ready === "missing" && model && (
+          <ModelDownload
+            size="386 MB"
+            status={model}
+            disabled={busy}
+            onStart={() => void download(false)}
+            onCancel={() => void download(true)}
+          />
+        )}
+        {installed && (
+          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void toggle()}>
+            {busy ? "Updating dictation…" : ready === "on" ? "Disable dictation" : "Enable dictation"}
           </Button>
         )}
         {error && <p role="alert" className="text-xs text-destructive">{error}</p>}

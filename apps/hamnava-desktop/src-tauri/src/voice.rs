@@ -7,6 +7,7 @@ use std::sync::{
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::voice_models::VoiceModels;
 use hamnava_audio::{
     models::{ModelStatus, ModelStore},
     AudioError, Capture, ChunkEngine, ModelId, RollingTranscript, SensitivePcm, Transcript,
@@ -79,6 +80,10 @@ pub struct VoiceStatus {
     pub base: ModelStatus,
     /// Small English model setup state.
     pub small: ModelStatus,
+    /// Transcribe 2 Nano setup state; `None` where it can't run.
+    pub nano: Option<ModelStatus>,
+    /// The model a recording would use now, if any.
+    pub in_use: Option<ModelId>,
     /// Active capture/transcription identity.
     pub active_session: Option<u64>,
 }
@@ -258,7 +263,7 @@ fn finish_session(
     result
 }
 /// The model a recording would decode with: `picked`, or Whisper base in place of a missing Nano.
-pub(crate) fn usable_model(
+pub fn usable_model(
     store: &ModelStore,
     nano_present: bool,
     picked: ModelId,
@@ -418,21 +423,22 @@ pub struct VoiceController {
     request: RequestSink,
     clock: Clock,
     hold_supported: AtomicBool,
-    /// Shared model setup state.
+    /// Shared model files.
     pub store: Arc<ModelStore>,
+    models: Arc<VoiceModels>,
 }
 
 impl VoiceController {
     /// Creates one owned local worker without recording or downloading.
     ///
     /// `dictation_model` is the folder Transcribe 2 Nano is installed into; turns
-    /// decode with it when it is picked, and fall back to `store`'s. `language` is the
+    /// decode with it when it is picked, and fall back to Whisper. `language` is the
     /// file its spoken language is saved in.
     ///
     /// # Errors
     /// Returns a worker-thread creation failure.
     pub fn new(
-        store: Arc<ModelStore>,
+        models: Arc<VoiceModels>,
         dictation_model: PathBuf,
         language: PathBuf,
         config: VoiceConfig,
@@ -440,9 +446,13 @@ impl VoiceController {
         request: RequestSink,
         before_capture: BeforeCapture,
     ) -> Result<Self, AudioError> {
-        let backend = Box::new(LocalBackend::new(store.clone(), dictation_model, language));
+        let backend = Box::new(LocalBackend::new(
+            models.store().clone(),
+            dictation_model,
+            language,
+        ));
         Self::with_backend(
-            store,
+            models,
             config,
             emit,
             request,
@@ -453,7 +463,7 @@ impl VoiceController {
     }
 
     fn with_backend(
-        store: Arc<ModelStore>,
+        models: Arc<VoiceModels>,
         config: VoiceConfig,
         emit: EventSink,
         request: RequestSink,
@@ -494,7 +504,8 @@ impl VoiceController {
             request,
             clock,
             hold_supported: AtomicBool::new(false),
-            store,
+            store: models.store().clone(),
+            models,
         })
     }
 
@@ -665,9 +676,11 @@ impl VoiceController {
         };
         VoiceStatus {
             hold_supported: self.hold_supported.load(Ordering::Acquire),
+            base: self.models.status(ModelId::BaseEnQ5),
+            small: self.models.status(ModelId::SmallEnQ5),
+            nano: cfg!(windows).then(|| self.models.status(ModelId::CohereNano)),
+            in_use: self.models.in_use(config.model),
             config,
-            base: self.store.status(ModelId::BaseEnQ5),
-            small: self.store.status(ModelId::SmallEnQ5),
             active_session,
         }
     }
@@ -940,6 +953,9 @@ fn worker(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn models(store: Arc<ModelStore>) -> Arc<VoiceModels> {
+        Arc::new(VoiceModels::new(store, "no-nano".into(), "no-state".into()))
+    }
     struct TestCaptureLease;
     impl CaptureLease for TestCaptureLease {}
     struct FakeRecording {
@@ -1015,7 +1031,7 @@ mod tests {
         let store = Arc::new(ModelStore::new(dir.path().to_owned(), client).unwrap());
         let unloads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let controller = VoiceController::with_backend(
-            store,
+            models(store),
             VoiceConfig::default(),
             Arc::new(|_| {}),
             Arc::new(|_| {}),
@@ -1064,7 +1080,7 @@ mod tests {
         let stops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (tx, rx) = mpsc::channel();
         let controller = VoiceController::with_backend(
-            store,
+            models(store),
             VoiceConfig::default(),
             Arc::new(move |e| {
                 let _ = tx.send(e);
@@ -1098,7 +1114,7 @@ mod tests {
             .unwrap(),
         );
         VoiceController::with_backend(
-            store,
+            models(store),
             VoiceConfig::default(),
             Arc::new(|_| {}),
             Arc::new(|_| {}),
@@ -1468,7 +1484,7 @@ mod tests {
         let (ticks, base) = (millis.clone(), Instant::now());
         let (tx, events) = mpsc::channel();
         let voice = VoiceController::with_backend(
-            Arc::new(store.unwrap()),
+            models(Arc::new(store.unwrap())),
             VoiceConfig::default(),
             Arc::new(move |event| {
                 let _ = tx.send(event);
