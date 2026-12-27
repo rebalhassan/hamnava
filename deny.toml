@@ -56,4 +56,8 @@ ignore = [
   { id = "RUSTSEC-2026-0545", reason = "zip 4 via tauri-plugin-updater: only unpacks updates whose signature was verified; fixed in 2.14, which needs tauri 2.12" },
   { id = "RUSTSEC-2026-0548", reason = "zip 4 via tauri-plugin-updater: only unpacks updates whose signature was verified; fixed in 2.14, which needs tauri 2.12" },
   { id = "RUSTSEC-2026-0543", reason = "chrono: unmaintained, no known flaw; also required by oauth2 <- rmcp" },
+  { id = "RUSTSEC-2026-0192", reason = "ttf-parser: unmaintained, no known flaw; reads fonts in PDFs via lopdf, no replacement release" },
+  { id = "RUSTSEC-2026-0370", reason = "zvariant: unmaintained, no known flaw; via zbus (Linux D-Bus), no replacement release" },
+  { id = "RUSTSEC-2026-0371", reason = "zbus_names: unmaintained, no known flaw; via zbus (Linux D-Bus), no replacement release" },
+  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: unmaintained, no known flaw; via zbus (Linux D-Bus), no replacement release" },
 ]

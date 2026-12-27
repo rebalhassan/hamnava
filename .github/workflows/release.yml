@@ -58,7 +58,9 @@ jobs:
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
           if ($hash -ne "c6ba983baf5681af108599675d2a89c2d145512d02de28aed0bff177cd0ba949") { throw "onnxruntime checksum mismatch: $hash" }
           Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
-          $sdk = "$env:RUNNER_TEMP\onnxruntime-win-x64-$version"
+          # The lib folder, not the SDK root: for a root, ort-sys copies DLLs into
+          # folders that Cargo 1.100+ no longer creates, and panics.
+          $sdk = "$env:RUNNER_TEMP\onnxruntime-win-x64-$version\lib"
           "ORT_LIB_LOCATION=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           $env:ORT_LIB_LOCATION = $sdk
           ./apps/hamnava-desktop/scripts/collect-runtime.ps1
