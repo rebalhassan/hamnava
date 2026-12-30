@@ -26,11 +26,25 @@ pub mod telemetry;
 mod updater;
 mod vision_cache;
 mod voice;
+mod voice_models;
 mod windows;
 
 use tauri::{Emitter, Manager};
 
 use state::AppState;
+
+/// Saves the voice model an upgrade settled on, before any window reads the config.
+fn save_voice_model(model: hamnava_core::ModelId, config_write: &tokio::sync::Mutex<()>) {
+    let _guard = tauri::async_runtime::block_on(config_write.lock());
+    let path = hamnava_core::config_path();
+    let saved = hamnava_core::load_config(&path).and_then(|mut config| {
+        config.voice.model = model;
+        hamnava_core::save_config(&path, &config)
+    });
+    if let Err(err) = saved {
+        tracing::warn!(%err, "couldn't save the voice model choice");
+    }
+}
 
 /// Spawns the `hamnava-core` session actor, wires it into Tauri managed
 /// state, and runs the application until the window system requests
@@ -152,7 +166,6 @@ pub fn run(ipc_trigger: tokio::sync::mpsc::Receiver<()>) -> anyhow::Result<()> {
         .manage(hotkey_control)
         .manage(snip_state)
         .manage(account)
-        .manage(bridge::voice_commands::VoiceDownloads::default())
         .manage(captcha::BrowserCheck::default())
         .manage(windows::canvas::CanvasState::default())
         .manage(windows::agents::TabsState::default())
@@ -194,7 +207,6 @@ pub fn run(ipc_trigger: tokio::sync::mpsc::Receiver<()>) -> anyhow::Result<()> {
             bridge::voice_commands::voice_cancel,
             bridge::voice_commands::voice_status,
             dictation::dictation_readiness,
-            dictation::dictation_install,
             dictation::dictation_set_enabled,
             dictation::dictation_polish,
             dictation::dictation_set_polish,
@@ -204,6 +216,7 @@ pub fn run(ipc_trigger: tokio::sync::mpsc::Receiver<()>) -> anyhow::Result<()> {
             dictation::dictation_set_language,
             bridge::voice_commands::voice_model_download,
             bridge::voice_commands::voice_model_download_cancel,
+            bridge::voice_commands::voice_setup_decline,
             bridge::voice_commands::open_voice_settings,
             bridge::model_setup::model_credentials_available,
             bridge::model_setup::fetch_provider_models,
@@ -328,6 +341,20 @@ pub fn run(ipc_trigger: tokio::sync::mpsc::Receiver<()>) -> anyhow::Result<()> {
                 app.path().app_data_dir()?.join("voice-models"),
                 hamnava_net::NetClient::shared()?,
             )?);
+            let local_data = app.path().app_local_data_dir()?;
+            let voice_models = std::sync::Arc::new(voice_models::VoiceModels::new(
+                store,
+                dictation::model_dir(&local_data),
+                local_data.join("voice-setup.json"),
+            ));
+            app.manage(voice_models.clone());
+            let mut voice_config = voice_config;
+            let model = voice_models.upgraded(voice_config.model);
+            if model != voice_config.model {
+                voice_config.model = model;
+                save_voice_model(model, &app_state.config_write);
+            }
+            voice_models.first_launch(app.handle(), &voice_config);
             app.manage(windows::driving::StatusBar::default());
             app.manage(bridge::threads::Transcript::new(
                 bridge::threads::threads_dir(app.handle()).ok(),
@@ -335,8 +362,9 @@ pub fn run(ipc_trigger: tokio::sync::mpsc::Receiver<()>) -> anyhow::Result<()> {
             let event_app = app.handle().clone();
             let request_app = app.handle().clone();
             let controller = voice::VoiceController::new(
-                store,
-                dictation::model_dir(&app.path().app_local_data_dir()?),
+                voice_models,
+                dictation::model_dir(&local_data),
+                dictation::language_file(&local_data),
                 voice_config,
                 std::sync::Arc::new(move |event: voice::VoiceEvent| {
                     let listening = matches!(event.event, voice::VoiceEventKind::Recording { .. });
@@ -380,6 +408,10 @@ pub fn run(ipc_trigger: tokio::sync::mpsc::Receiver<()>) -> anyhow::Result<()> {
             tracing::info!("Tauri setup hook entered; creating panel window");
             #[cfg(target_os = "macos")]
             windows::macos::configure_app(app.handle());
+            let capture_app = app.handle().clone();
+            hamnava_platform::watch_captures(move |phase| {
+                windows::around_own_capture(&capture_app, phase);
+            });
             let panel = windows::panel::create_panel_window(app.handle())?;
             windows::follow::start(app.handle());
             windows::draw::create_draw_window(app.handle())?;
@@ -477,7 +509,7 @@ pub fn run(ipc_trigger: tokio::sync::mpsc::Receiver<()>) -> anyhow::Result<()> {
                 follow.shutdown();
             }
             app_handle
-                .state::<bridge::voice_commands::VoiceDownloads>()
+                .state::<std::sync::Arc<voice_models::VoiceModels>>()
                 .shutdown();
             let controller = app_handle.state::<std::sync::Arc<speech::SpeechController>>();
             controller.new_prompt_attempt();

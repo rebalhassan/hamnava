@@ -159,6 +159,12 @@ export type VoiceStatus = {
   config: VoiceConfig;
   base: ModelStatus;
   small: ModelStatus;
+  /** Null where Transcribe 2 Nano can't run. */
+  nano: ModelStatus | null;
+  /** The model a recording would use now; null when none is installed. */
+  inUse: ModelId | null;
+  /** The first-launch download is waiting for a yes, because the connection is metered. */
+  askFirst: boolean;
   activeSession: number | null;
 };
 export type VoiceEvent = { sessionId: number } & (
@@ -177,10 +183,15 @@ export const voiceStop = (sessionId: number) =>
 export const voiceCancel = () => invoke<void>("voice_cancel");
 export const voiceStatus = (reveal = false) =>
   invoke<VoiceStatus>("voice_status", { reveal });
+/** The `voice-model-progress` event. A download has ended at progress 1 or with an error. */
+export type ModelProgress = { model: ModelId; progress: number; error: string | null };
+export const downloadEnded = ({ progress, error }: ModelProgress) => progress >= 1 || error !== null;
 export const voiceModelDownload = (model: ModelId) =>
   invoke<void>("voice_model_download", { model });
 export const voiceModelDownloadCancel = () =>
   invoke<void>("voice_model_download_cancel");
+/** Turns down the first-launch download, for good. */
+export const voiceSetupDecline = () => invoke<void>("voice_setup_decline");
 export const openVoiceSettings = () => invoke<void>("open_voice_settings");
 
 export type HotkeyStatus = {

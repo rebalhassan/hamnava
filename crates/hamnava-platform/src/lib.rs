@@ -6,6 +6,7 @@
 
 mod accelerator;
 mod capability;
+mod capture_gate;
 mod hold;
 pub use hold::{HotkeyEdge, HotkeyHold};
 mod tier;
@@ -18,4 +19,5 @@ pub use capability::{
     MonitorBounds, MonitorIdRef, MouseButton, PlatformBackend, PlatformError, PointerSample,
     PointerTracker, ScreenCapturer, WindowManager, WindowSummary,
 };
+pub use capture_gate::{capture_turn, watch_captures, CapturePhase, CaptureTurn};
 pub use tier::{NullBackend, Tier, TierDetector, TierReport};

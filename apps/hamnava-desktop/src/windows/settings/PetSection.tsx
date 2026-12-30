@@ -1,6 +1,7 @@
 import type { JSX } from "react";
 import { Field, Section } from "@/components/field";
 import { NativeSelect } from "@/components/ui/native-select";
+import { Switch } from "@/components/ui/switch";
 import { HotkeyRecorder } from "../../settings/HotkeyRecorder";
 import type { HotkeyStatus } from "../../bridge/coreCommands";
 import type { AppConfig } from "../../types/core";
@@ -28,15 +29,17 @@ interface Props {
   onChange: (config: AppConfig) => void;
 }
 
-/** Pet shortcuts and where the pet sits until it is dragged. */
+/** Pet shortcuts, where the pet sits until it is dragged, and who else sees it. */
 export function PetSection({ config, hotkeys, onChange }: Props): JSX.Element {
   const panel = (patch: Partial<AppConfig["panel"]>): void =>
     onChange({ ...config, panel: { ...config.panel, ...patch } });
+  // Linux has no way to hide a window from captures.
+  const canHide = !/Linux/i.test(navigator.userAgent);
   return (
     <Section
       id="pet-heading"
       title="Pet"
-      description="Shortcuts that work from anywhere, and where the pet appears."
+      description="Shortcuts that work from anywhere, where the pet appears, and who can see it."
     >
       <Field
         label="Talk hotkey"
@@ -78,6 +81,24 @@ export function PetSection({ config, hotkeys, onChange }: Props): JSX.Element {
           <option value="bottom-right">Bottom right</option>
         </NativeSelect>
       </Field>
+      {canHide && (
+        <Field
+          label="Screen sharing"
+          htmlFor="pet-show-in-captures"
+          hint="When off, only you see the pet, its replies and its drawings. When on, so does anyone who sees your screen: meetings, recordings and screenshots. They may blink for viewers when Hamnava looks at your screen. Permission prompts always stay hidden."
+        >
+          <div className="flex items-center gap-3">
+            <Switch
+              id="pet-show-in-captures"
+              checked={config.panel.show_in_captures}
+              onCheckedChange={(show_in_captures) => panel({ show_in_captures })}
+            />
+            <label htmlFor="pet-show-in-captures" className="text-[13px]">
+              Show Hamnava in meetings and recordings
+            </label>
+          </div>
+        </Field>
+      )}
     </Section>
   );
 }

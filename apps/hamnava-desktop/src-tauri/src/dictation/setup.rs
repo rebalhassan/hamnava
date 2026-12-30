@@ -1,26 +1,21 @@
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
 };
 
-use hamnava_audio::cohere::{CohereArtifact, CohereAssets, CohereRecognizer, LANGUAGES};
+use hamnava_audio::cohere::{CohereAssets, CohereRecognizer, LANGUAGES};
 use hamnava_platform::{Accelerator, Key};
 use tauri::{AppHandle, Manager};
-use tokio::{io::AsyncWriteExt, sync::Mutex};
+use tokio::sync::Mutex;
 
 use super::{Controller, Readiness};
 
-const INSTALL_ERROR: &str = "Couldn't install the verified dictation model. Check your connection and available disk space, then try again.";
-/// A download that delivers nothing for this long is abandoned.
-const STALL: Duration = Duration::from_secs(60);
-const MAX_REDIRECTS: usize = 5;
 const DEFAULT_HOTKEY: &str = "Ctrl+Alt+D";
 const DEFAULT_LANGUAGE: &str = "en";
 /// Saved in place of a code when the model should detect the language.
 const AUTO_LANGUAGE: &str = "auto";
-const LEGACY_MOONSHINE: &str = "small-en-quantized_26_11_02";
 
+/// Guards settings changes, which are quick; downloads belong to `VoiceModels`.
 #[derive(Default)]
 pub struct Setup(Mutex<()>);
 
@@ -81,7 +76,7 @@ fn saved_language(path: &Path) -> String {
 }
 
 /// The language to transcribe in, or `None` to detect it.
-pub(super) fn spoken_language(path: &Path) -> Option<String> {
+pub fn spoken_language(path: &Path) -> Option<String> {
     Some(saved_language(path)).filter(|language| language != AUTO_LANGUAGE)
 }
 
@@ -102,64 +97,6 @@ async fn verified(path: PathBuf) -> bool {
     tauri::async_runtime::spawn_blocking(move || CohereAssets::new(path).verified_model().is_ok())
         .await
         .unwrap_or(false)
-}
-
-fn chunk_fits(received: u64, size: usize, expected: u64) -> Option<u64> {
-    received
-        .checked_add(u64::try_from(size).ok()?)
-        .filter(|&total| total <= expected)
-}
-
-/// Hugging Face serves `resolve` URLs through redirects to its own CDN hosts.
-fn trusted_host(host: &str) -> bool {
-    ["huggingface.co", "hf.co"]
-        .iter()
-        .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
-}
-
-fn redirect_policy() -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(|attempt| {
-        let allowed =
-            attempt.url().scheme() == "https" && attempt.url().host_str().is_some_and(trusted_host);
-        if attempt.previous().len() >= MAX_REDIRECTS || !allowed {
-            attempt.stop()
-        } else {
-            attempt.follow()
-        }
-    })
-}
-
-async fn download(dir: &Path) -> Result<(), String> {
-    let artifact = CohereArtifact::pinned().map_err(|_| INSTALL_ERROR)?;
-    let client = reqwest::Client::builder()
-        .https_only(true)
-        .redirect(redirect_policy())
-        .connect_timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|_| INSTALL_ERROR)?;
-    let mut response = client
-        .get(&artifact.url)
-        .send()
-        .await
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(|_| INSTALL_ERROR)?;
-    let mut file = tokio::fs::File::create(dir.join(&artifact.name))
-        .await
-        .map_err(|_| INSTALL_ERROR)?;
-    let mut received = 0;
-    while let Some(chunk) = tokio::time::timeout(STALL, response.chunk())
-        .await
-        .map_err(|_| INSTALL_ERROR)?
-        .map_err(|_| INSTALL_ERROR)?
-    {
-        received = chunk_fits(received, chunk.len(), artifact.bytes).ok_or(INSTALL_ERROR)?;
-        file.write_all(&chunk).await.map_err(|_| INSTALL_ERROR)?;
-    }
-    if received != artifact.bytes {
-        return Err(INSTALL_ERROR.into());
-    }
-    file.flush().await.map_err(|_| INSTALL_ERROR)?;
-    Ok(())
 }
 
 fn controller(app: &AppHandle) -> Option<Arc<Controller>> {
@@ -186,37 +123,6 @@ impl Setup {
         })
     }
 
-    pub(super) async fn install(&self, app: &AppHandle) -> Result<Readiness, String> {
-        let _operation = self
-            .0
-            .try_lock()
-            .map_err(|_| "Dictation setup is already running.")?;
-        let status = self.status(app).await?;
-        if status != Readiness::Missing {
-            return Ok(status);
-        }
-        let paths = Paths::resolve(app)?;
-        tokio::fs::create_dir_all(&paths.root)
-            .await
-            .map_err(|_| INSTALL_ERROR)?;
-        let stage = tempfile::tempdir_in(&paths.root).map_err(|_| INSTALL_ERROR)?;
-        download(stage.path()).await?;
-        if !verified(stage.path().to_path_buf()).await {
-            return Err(INSTALL_ERROR.into());
-        }
-        match tokio::fs::remove_dir_all(paths.model()).await {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(INSTALL_ERROR.into()),
-        }
-        tokio::fs::rename(stage.path(), paths.model())
-            .await
-            .map_err(|_| INSTALL_ERROR)?;
-        // Best effort: the earlier Moonshine trial installed ~143 MB here.
-        let _ = tokio::fs::remove_dir_all(paths.root.join(LEGACY_MOONSHINE)).await;
-        Ok(Readiness::Off)
-    }
-
     pub(super) async fn set_enabled(
         &self,
         app: &AppHandle,
@@ -225,7 +131,7 @@ impl Setup {
         let _operation = self
             .0
             .try_lock()
-            .map_err(|_| "Dictation setup is already running.")?;
+            .map_err(|_| "Dictation settings are being changed. Try again in a moment.")?;
         let paths = Paths::resolve(app)?;
         if enabled {
             return activate(app, &paths).await;
@@ -250,7 +156,7 @@ impl Setup {
         let _operation = self
             .0
             .try_lock()
-            .map_err(|_| "Dictation setup is already running.")?;
+            .map_err(|_| "Dictation settings are being changed. Try again in a moment.")?;
         let paths = Paths::resolve(app)?;
         let saved = if enabled {
             tokio::fs::create_dir_all(&paths.root).await.is_ok()
@@ -296,7 +202,7 @@ impl Setup {
         let _operation = self
             .0
             .try_lock()
-            .map_err(|_| "Dictation setup is already running.")?;
+            .map_err(|_| "Dictation settings are being changed. Try again in a moment.")?;
         let hotkey = usable_hotkey(hotkey)?;
         let paths = Paths::resolve(app)?;
         let previous = paths.saved_hotkey();
@@ -370,10 +276,7 @@ async fn activate(app: &AppHandle, paths: &Paths) -> Result<Readiness, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        chunk_fits, saved_language, spoken_language, trusted_host, usable_hotkey, usable_language,
-        DEFAULT_HOTKEY,
-    };
+    use super::{saved_language, spoken_language, usable_hotkey, usable_language, DEFAULT_HOTKEY};
 
     #[test]
     fn dictation_language_defaults_to_english_and_auto_means_detect() {
@@ -401,21 +304,5 @@ mod tests {
         assert!(usable_hotkey("D").is_err());
         assert!(usable_hotkey("Shift+D").is_err());
         assert!(usable_hotkey("").is_err());
-    }
-
-    #[test]
-    fn dictation_model_rejects_overlong_download_before_writing() {
-        assert_eq!(chunk_fits(2, 3, 5), Some(5));
-        assert_eq!(chunk_fits(2, 4, 5), None);
-        assert_eq!(chunk_fits(u64::MAX, 1, u64::MAX), None);
-    }
-
-    #[test]
-    fn dictation_model_redirects_stay_on_hugging_face_hosts() {
-        assert!(trusted_host("huggingface.co"));
-        assert!(trusted_host("cdn-lfs.hf.co"));
-        assert!(trusted_host("cas-bridge.xethub.hf.co"));
-        assert!(!trusted_host("evilhf.co"));
-        assert!(!trusted_host("huggingface.co.example.com"));
     }
 }

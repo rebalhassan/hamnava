@@ -14,9 +14,10 @@ const IDLE: Duration = Duration::from_secs(120);
 
 /// Cohere Transcribe for rolling transcription, optionally with Whisper as the fallback.
 ///
-/// A turn decodes with Cohere when its pinned model is installed and loads;
-/// otherwise it decodes with the Whisper model the caller names, or fails if
-/// it was made by [`Self::without_fallback`]. Pauses are
+/// A turn decodes with Cohere when the caller picks [`ModelId::CohereNano`] and
+/// it is installed and loads. Otherwise it decodes with Whisper: the model the
+/// caller names, or the base one in place of Nano. An engine made by
+/// [`Self::without_fallback`] always decodes with Cohere, or fails. Pauses are
 /// found by the same voice-activity model either way.
 pub struct CohereChunkEngine {
     assets: CohereAssets,
@@ -86,6 +87,20 @@ impl CohereChunkEngine {
         self.language = language;
     }
 
+    /// The language later recordings are decoded in; `None` detects it.
+    ///
+    /// # Examples
+    /// ```
+    /// # fn demo(engine: &mut hamnava_audio::cohere::CohereChunkEngine) {
+    /// engine.set_language(Some("fr".to_owned()));
+    /// assert_eq!(engine.language(), Some("fr"));
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn language(&self) -> Option<&str> {
+        self.language.as_deref()
+    }
+
     /// Cheap check that a recording could be decoded, without loading or hashing.
     #[cfg(feature = "capture")]
     pub(super) fn check_ready(&self) -> Result<(), AudioError> {
@@ -136,6 +151,11 @@ impl CohereChunkEngine {
         usize::from(self.recognizer.is_some())
     }
 
+    /// Whether a turn with `model` should try Cohere first.
+    fn decodes_with_nano(&self, model: ModelId) -> bool {
+        !self.fallback || model == ModelId::CohereNano
+    }
+
     fn load(&mut self) -> Result<&mut CohereRecognizer, AudioError> {
         if self.recognizer.is_none() {
             self.assets.check_present()?;
@@ -177,14 +197,15 @@ impl ChunkEngine for CohereChunkEngine {
             self.load()?;
             return self.whisper.load_vad();
         }
-        self.cohere = match self.load() {
-            Ok(_) => true,
-            Err(AudioError::ModelMissing) => false,
-            Err(err) => {
-                tracing::warn!(%err, "cohere model unavailable; using whisper");
-                false
-            }
-        };
+        self.cohere = self.decodes_with_nano(model)
+            && match self.load() {
+                Ok(_) => true,
+                Err(AudioError::ModelMissing) => false,
+                Err(err) => {
+                    tracing::warn!(%err, "cohere model unavailable; using whisper");
+                    false
+                }
+            };
         if self.cohere {
             self.whisper.load_vad()
         } else {
@@ -254,6 +275,37 @@ mod tests {
         ));
         assert!(!engine.cohere);
         assert_eq!(engine.resident_models(), 0);
+    }
+
+    #[test]
+    fn a_picked_whisper_model_is_not_replaced() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut engine = engine(directory.path());
+        let pinned = super::super::CohereArtifact::pinned().unwrap();
+        std::fs::create_dir(directory.path().join("cohere")).unwrap();
+        std::fs::File::create(directory.path().join("cohere").join(pinned.name))
+            .unwrap()
+            .set_len(pinned.bytes)
+            .unwrap();
+        assert!(engine.assets.is_present());
+        assert!(!engine.decodes_with_nano(ModelId::SmallEnQ5));
+        assert!(engine.decodes_with_nano(ModelId::CohereNano));
+        assert!(matches!(
+            engine.prepare(ModelId::SmallEnQ5),
+            Err(AudioError::ModelMissing)
+        ));
+        assert!(!engine.cohere);
+    }
+
+    #[test]
+    fn nano_falls_back_to_whisper_base() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut engine = engine(directory.path());
+        assert!(matches!(
+            engine.prepare(ModelId::CohereNano),
+            Err(AudioError::ModelMissing)
+        ));
+        assert!(!engine.cohere);
     }
 
     #[test]

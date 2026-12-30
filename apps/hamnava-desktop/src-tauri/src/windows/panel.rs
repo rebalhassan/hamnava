@@ -48,11 +48,11 @@ pub struct TypingState(pub std::sync::atomic::AtomicBool);
 /// Current content layout of the pet window; see [`PetLayout`].
 pub struct PetLayoutState(pub std::sync::Mutex<PetLayout>);
 
-/// Hides the pet window from every screen capture (Windows only).
+/// Hides the pet window from every screen capture, unless shown on purpose (Windows only).
 #[cfg(target_os = "windows")]
 fn exclude_from_capture(window: &tauri::WebviewWindow) {
     if !super::capture_protected() {
-        tracing::info!("capture exclusion disabled by HAMNAVA_NO_CAPTURE_EXCLUDE");
+        tracing::info!("the pet is visible to screen capture");
         return;
     }
     match window.hwnd() {
@@ -91,6 +91,9 @@ pub fn create_panel_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindo
         height = config.panel.height,
         "building pet WebView window"
     );
+
+    // The first overlay: the ones built after it read this too.
+    super::show_in_captures(app, config.panel.show_in_captures);
 
     let sprite = config.panel.sprite();
     app.manage(TypingState(std::sync::atomic::AtomicBool::new(false)));

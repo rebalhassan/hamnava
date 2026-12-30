@@ -7,6 +7,7 @@ use std::sync::{
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::voice_models::VoiceModels;
 use hamnava_audio::{
     models::{ModelStatus, ModelStore},
     AudioError, Capture, ChunkEngine, ModelId, RollingTranscript, SensitivePcm, Transcript,
@@ -29,6 +30,9 @@ pub enum VoiceError {
     /// Voice was disabled in Settings.
     #[error("Enable voice input in Voice settings first.")]
     Disabled,
+    /// No model is installed yet, but one is on its way; holds the percentage.
+    #[error("The voice model is still downloading ({0:.0}%). You can type until it's ready.")]
+    Downloading(f32),
     /// Local capture or inference failed.
     #[error(transparent)]
     Audio(#[from] AudioError),
@@ -79,6 +83,12 @@ pub struct VoiceStatus {
     pub base: ModelStatus,
     /// Small English model setup state.
     pub small: ModelStatus,
+    /// Transcribe 2 Nano setup state; `None` where it can't run.
+    pub nano: Option<ModelStatus>,
+    /// The model a recording would use now, if any.
+    pub in_use: Option<ModelId>,
+    /// The first-launch download is waiting for a yes on a metered connection.
+    pub ask_first: bool,
     /// Active capture/transcription identity.
     pub active_session: Option<u64>,
 }
@@ -257,6 +267,14 @@ fn finish_session(
     );
     result
 }
+/// The model a recording would decode with: `picked`, or Whisper base in place of a missing Nano.
+pub fn usable_model(store: &ModelStore, nano_present: bool, picked: ModelId) -> Option<ModelId> {
+    if picked == ModelId::CohereNano && nano_present {
+        return Some(picked);
+    }
+    let whisper = picked.whisper();
+    store.status(whisper).installed.then_some(whisper)
+}
 /// Decodes Ask turns: Cohere Transcribe where its runtime is built, Whisper elsewhere.
 #[cfg(windows)]
 type AskEngine = hamnava_audio::cohere::CohereChunkEngine;
@@ -265,41 +283,46 @@ type AskEngine = hamnava_audio::Transcriber;
 
 struct LocalBackend {
     store: Arc<ModelStore>,
-    /// The model dictation installs; an Ask turn decodes with it when it is there.
+    /// Transcribe 2 Nano, which dictation uses too.
     #[cfg(windows)]
     cohere: hamnava_audio::cohere::CohereAssets,
+    /// Where the spoken language is saved; dictation shares it.
+    #[cfg(windows)]
+    language: PathBuf,
     turns: RollingTurns<AskEngine>,
 }
 impl LocalBackend {
     #[cfg(windows)]
-    fn new(store: Arc<ModelStore>, dictation_model: PathBuf) -> Self {
+    fn new(store: Arc<ModelStore>, dictation_model: PathBuf, language: PathBuf) -> Self {
         use hamnava_audio::cohere::CohereAssets;
         let engine = AskEngine::new(CohereAssets::new(dictation_model.clone()), store.clone());
         Self {
             turns: RollingTurns::new(engine),
             cohere: CohereAssets::new(dictation_model),
+            language,
             store,
         }
     }
 
     #[cfg(not(windows))]
-    fn new(store: Arc<ModelStore>, dictation_model: PathBuf) -> Self {
-        drop(dictation_model); // The Cohere runtime is only built for Windows.
+    fn new(store: Arc<ModelStore>, dictation_model: PathBuf, language: PathBuf) -> Self {
+        // The Cohere runtime is only built for Windows, and Whisper is English only.
+        drop((dictation_model, language));
         Self {
             turns: RollingTurns::new(AskEngine::new(store.clone())),
             store,
         }
     }
 
-    /// Whether some model can decode a turn. Cached by size/mtime: a full hash
+    /// Whether a turn with `model` can be decoded. Cached by size/mtime: a full hash
     /// here delayed every press (3 s+ in dev builds). Loading for transcription
     /// still runs the full integrity check.
     fn can_decode(&self, model: ModelId) -> bool {
         #[cfg(windows)]
-        if self.cohere.is_present() {
-            return true;
-        }
-        self.store.status(model).installed
+        let nano_present = self.cohere.is_present();
+        #[cfg(not(windows))]
+        let nano_present = false;
+        usable_model(&self.store, nano_present, model).is_some()
     }
 }
 impl Backend for LocalBackend {
@@ -323,6 +346,21 @@ impl Backend for LocalBackend {
         self.turns.transcribe(model, &pcm, &cancel)
     }
     fn preload(&mut self, model: ModelId, cancel: &Arc<AtomicBool>) {
+        // Ends the last turn first, so nothing else holds the engine.
+        self.turns.abandon();
+        #[cfg(windows)]
+        {
+            let language = crate::dictation::spoken_language(&self.language);
+            match self.turns.engine.try_lock() {
+                Ok(mut engine) => engine.set_language(language),
+                Err(TryLockError::Poisoned(poisoned)) => {
+                    poisoned.into_inner().set_language(language);
+                }
+                Err(TryLockError::WouldBlock) => {
+                    tracing::warn!("voice engine busy; keeping the previous language");
+                }
+            }
+        }
         self.turns.start(model, cancel);
     }
     fn roll(&mut self, recording: &dyn Recording) {
@@ -386,29 +424,36 @@ pub struct VoiceController {
     request: RequestSink,
     clock: Clock,
     hold_supported: AtomicBool,
-    /// Shared model setup state.
+    /// Shared model files.
     pub store: Arc<ModelStore>,
+    models: Arc<VoiceModels>,
 }
 
 impl VoiceController {
     /// Creates one owned local worker without recording or downloading.
     ///
-    /// `dictation_model` is the folder dictation installs its model into; where
-    /// that model can run, turns decode with it and fall back to `store`'s.
+    /// `dictation_model` is the folder Transcribe 2 Nano is installed into; turns
+    /// decode with it when it is picked, and fall back to Whisper. `language` is the
+    /// file its spoken language is saved in.
     ///
     /// # Errors
     /// Returns a worker-thread creation failure.
     pub fn new(
-        store: Arc<ModelStore>,
+        models: Arc<VoiceModels>,
         dictation_model: PathBuf,
+        language: PathBuf,
         config: VoiceConfig,
         emit: EventSink,
         request: RequestSink,
         before_capture: BeforeCapture,
     ) -> Result<Self, AudioError> {
-        let backend = Box::new(LocalBackend::new(store.clone(), dictation_model));
+        let backend = Box::new(LocalBackend::new(
+            models.store().clone(),
+            dictation_model,
+            language,
+        ));
         Self::with_backend(
-            store,
+            models,
             config,
             emit,
             request,
@@ -419,7 +464,7 @@ impl VoiceController {
     }
 
     fn with_backend(
-        store: Arc<ModelStore>,
+        models: Arc<VoiceModels>,
         config: VoiceConfig,
         emit: EventSink,
         request: RequestSink,
@@ -460,7 +505,8 @@ impl VoiceController {
             request,
             clock,
             hold_supported: AtomicBool::new(false),
-            store,
+            store: models.store().clone(),
+            models,
         })
     }
 
@@ -554,6 +600,10 @@ impl VoiceController {
         }
         match ack.await {
             Ok(Ok(())) => Ok(id),
+            Ok(Err(AudioError::ModelMissing)) => Err(self.models.downloading().map_or_else(
+                || AudioError::ModelMissing.into(),
+                |fraction| VoiceError::Downloading(fraction * 100.0),
+            )),
             Ok(Err(error)) => Err(error.into()),
             Err(_) => {
                 cancel.store(true, Ordering::Release);
@@ -631,9 +681,12 @@ impl VoiceController {
         };
         VoiceStatus {
             hold_supported: self.hold_supported.load(Ordering::Acquire),
+            base: self.models.status(ModelId::BaseEnQ5),
+            small: self.models.status(ModelId::SmallEnQ5),
+            nano: cfg!(windows).then(|| self.models.status(ModelId::CohereNano)),
+            in_use: self.models.in_use(config.model),
+            ask_first: self.models.ask_first(),
             config,
-            base: self.store.status(ModelId::BaseEnQ5),
-            small: self.store.status(ModelId::SmallEnQ5),
             active_session,
         }
     }
@@ -906,6 +959,9 @@ fn worker(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn models(store: Arc<ModelStore>) -> Arc<VoiceModels> {
+        Arc::new(VoiceModels::new(store, "no-nano".into(), "no-state".into()))
+    }
     struct TestCaptureLease;
     impl CaptureLease for TestCaptureLease {}
     struct FakeRecording {
@@ -981,7 +1037,7 @@ mod tests {
         let store = Arc::new(ModelStore::new(dir.path().to_owned(), client).unwrap());
         let unloads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let controller = VoiceController::with_backend(
-            store,
+            models(store),
             VoiceConfig::default(),
             Arc::new(|_| {}),
             Arc::new(|_| {}),
@@ -1030,7 +1086,7 @@ mod tests {
         let stops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (tx, rx) = mpsc::channel();
         let controller = VoiceController::with_backend(
-            store,
+            models(store),
             VoiceConfig::default(),
             Arc::new(move |e| {
                 let _ = tx.send(e);
@@ -1064,7 +1120,7 @@ mod tests {
             .unwrap(),
         );
         VoiceController::with_backend(
-            store,
+            models(store),
             VoiceConfig::default(),
             Arc::new(|_| {}),
             Arc::new(|_| {}),
@@ -1434,7 +1490,7 @@ mod tests {
         let (ticks, base) = (millis.clone(), Instant::now());
         let (tx, events) = mpsc::channel();
         let voice = VoiceController::with_backend(
-            Arc::new(store.unwrap()),
+            models(Arc::new(store.unwrap())),
             VoiceConfig::default(),
             Arc::new(move |event| {
                 let _ = tx.send(event);
@@ -1564,7 +1620,11 @@ mod tests {
             dir.path().to_owned(),
             hamnava_net::NetClient::shared().unwrap(),
         );
-        let mut backend = LocalBackend::new(Arc::new(store.unwrap()), dir.path().join("cohere"));
+        let mut backend = LocalBackend::new(
+            Arc::new(store.unwrap()),
+            dir.path().join("cohere"),
+            dir.path().join("language"),
+        );
         let engine = backend.turns.engine.clone();
         let decoding = engine.lock().unwrap();
         let (done, finished) = mpsc::channel();
@@ -1596,6 +1656,86 @@ mod tests {
         assert!(matches!(result, Ok(None)));
         let offsets = [Some(0), Some(20_000), Some(40_000), Some(60_000), None];
         assert_eq!(reads, offsets);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_new_recording_uses_the_saved_language() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(
+            dir.path().join("voice"),
+            hamnava_net::NetClient::shared().unwrap(),
+        );
+        let language = dir.path().join("language");
+        let mut backend = LocalBackend::new(
+            Arc::new(store.unwrap()),
+            dir.path().join("cohere"),
+            language.clone(),
+        );
+        for (saved, spoken) in [("fr", Some("fr")), ("auto", None)] {
+            std::fs::write(&language, saved).unwrap();
+            backend.preload(ModelId::CohereNano, &Arc::default());
+            backend.abandon();
+            let engine = backend.turns.engine.lock().unwrap();
+            assert_eq!(engine.language(), spoken);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_recording_uses_only_the_picked_model_or_its_stand_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(
+            dir.path().join("voice"),
+            hamnava_net::NetClient::shared().unwrap(),
+        );
+        let nano = dir.path().join("cohere");
+        let backend = LocalBackend::new(
+            Arc::new(store.unwrap()),
+            nano.clone(),
+            dir.path().join("language"),
+        );
+        assert!(!backend.can_decode(ModelId::CohereNano));
+        let pinned = hamnava_audio::cohere::CohereArtifact::pinned().unwrap();
+        std::fs::create_dir(&nano).unwrap();
+        std::fs::File::create(nano.join(pinned.name))
+            .unwrap()
+            .set_len(pinned.bytes)
+            .unwrap();
+        assert!(backend.can_decode(ModelId::CohereNano));
+        assert!(!backend.can_decode(ModelId::SmallEnQ5));
+    }
+
+    #[tokio::test]
+    async fn recording_during_a_download_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(
+            dir.path().join("voice"),
+            hamnava_net::NetClient::shared().unwrap(),
+        );
+        let models = models(Arc::new(store.unwrap()));
+        let voice = VoiceController::new(
+            models.clone(),
+            dir.path().join("cohere"),
+            dir.path().join("language"),
+            VoiceConfig::default(),
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+            Arc::new(|| Ok(Box::new(TestCaptureLease))),
+        )
+        .unwrap();
+        let missing = voice.start(None).await.unwrap_err();
+        assert!(matches!(
+            missing,
+            VoiceError::Audio(AudioError::ModelMissing)
+        ));
+        models.pretend_download(ModelId::recommended(), 0.42);
+        let waiting = voice.start(None).await.unwrap_err();
+        assert_eq!(
+            waiting.to_string(),
+            "The voice model is still downloading (42%). You can type until it's ready."
+        );
+        voice.shutdown().await.unwrap();
     }
 
     #[test]

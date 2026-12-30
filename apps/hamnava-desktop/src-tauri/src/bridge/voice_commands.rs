@@ -1,12 +1,10 @@
 //! Window-authorized voice control and explicit model setup.
 use super::window_guard::{require_window, WindowError};
 use crate::voice::{VoiceController, VoiceError, VoiceStatus};
-use hamnava_audio::{models::ModelStore, ModelId};
+use crate::voice_models::VoiceModels;
+use hamnava_audio::ModelId;
 use serde::Serialize;
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Mutex, PoisonError,
-};
+use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State, Window};
 
 /// Recording/draft control is panel-only.
@@ -36,6 +34,7 @@ impl From<VoiceError> for VoiceCommandError {
             VoiceError::Expired => "expired",
             VoiceError::Busy => "busy",
             VoiceError::Disabled => "disabled",
+            VoiceError::Downloading(_) => "downloading",
             VoiceError::Audio(error) => {
                 crate::telemetry::audio_failed(error);
                 "audio"
@@ -44,34 +43,6 @@ impl From<VoiceError> for VoiceCommandError {
         Self {
             code,
             message: error.to_string(),
-        }
-    }
-}
-
-/// Owns the explicit download task and cancellation flag.
-#[derive(Default)]
-pub struct VoiceDownloads {
-    cancel: Mutex<Option<Arc<AtomicBool>>>,
-    task: Mutex<Option<tokio::task::JoinHandle<()>>>,
-}
-impl VoiceDownloads {
-    /// Cancels and aborts owned setup work on application shutdown.
-    pub fn shutdown(&self) {
-        let cancel = self
-            .cancel
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(cancel) = cancel {
-            cancel.store(true, Ordering::Release);
-        }
-        let task = self
-            .task
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(task) = task {
-            task.abort();
         }
     }
 }
@@ -150,71 +121,29 @@ pub fn voice_status(
     Ok(voice.status())
 }
 
-#[derive(Serialize, Clone)]
-struct ModelUpdate {
-    model: ModelId,
-    progress: f32,
-    error: Option<String>,
-}
-
-/// Starts explicit setup from Settings, never on a voice hotkey.
+/// Starts, or resumes, a model download from Settings.
 ///
 /// # Errors
-/// Rejects unauthorized windows and overlapping installations.
+/// Rejects unauthorized windows, and a second model while one is downloading.
 #[tauri::command]
-pub async fn voice_model_download(
+#[allow(clippy::needless_pass_by_value)] // Tauri injects owned Window.
+pub fn voice_model_download(
     app: AppHandle,
     window: Window,
-    voice: State<'_, VoiceController>,
-    downloads: State<'_, VoiceDownloads>,
+    models: State<'_, Arc<VoiceModels>>,
     model: ModelId,
 ) -> Result<(), VoiceCommandError> {
     require_window(&window, VOICE_SETUP_ONLY)?;
-    let mut task_slot = downloads
-        .task
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if task_slot.as_ref().is_some_and(|task| !task.is_finished()) {
-        return Err(VoiceError::Busy.into());
-    }
-    if let Some(task) = task_slot.take() {
-        task.abort();
-    }
-    let cancel = Arc::new(AtomicBool::new(false));
-    *downloads
-        .cancel
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(cancel.clone());
-    let store: Arc<ModelStore> = voice.store.clone();
-    *task_slot = Some(tokio::spawn(async move {
-        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
-        let install = store.install(model, cancel, tx);
-        tokio::pin!(install);
-        let result = loop {
-            tokio::select! {
-                result = &mut install => break result,
-                progress = rx.recv() => {
-                    if let Some(progress) = progress { let _ = app.emit_to("settings", "voice-model-progress", ModelUpdate { model, progress, error: None }); }
-                }
-            }
-        };
-        if let Err(error) = &result {
-            crate::telemetry::audio_failed(error);
-        }
-        let _ = app.emit_to(
-            "settings",
-            "voice-model-progress",
-            ModelUpdate {
-                model,
-                progress: if result.is_ok() { 1.0 } else { 0.0 },
-                error: result.err().map(|e| e.to_string()),
-            },
-        );
-    }));
-    drop(task_slot);
-    Ok(())
+    models.start(&app, model).map_err(|error| match error {
+        VoiceError::Busy => VoiceCommandError {
+            code: "busy",
+            message: "Another voice model is downloading. Wait for it to finish or cancel it."
+                .into(),
+        },
+        other => other.into(),
+    })
 }
-/// Requests download cancellation, preserving only private partial data.
+/// Cancels the running download, preserving only private partial data.
 ///
 /// # Errors
 /// Rejects unauthorized windows.
@@ -222,17 +151,24 @@ pub async fn voice_model_download(
 #[allow(clippy::needless_pass_by_value)] // Tauri injects owned Window.
 pub fn voice_model_download_cancel(
     window: Window,
-    downloads: State<'_, VoiceDownloads>,
+    models: State<'_, Arc<VoiceModels>>,
 ) -> Result<(), VoiceCommandError> {
     require_window(&window, VOICE_SETUP_ONLY)?;
-    if let Some(cancel) = downloads
-        .cancel
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-    {
-        cancel.store(true, Ordering::Release);
-    }
+    models.cancel();
+    Ok(())
+}
+/// Turns down the download offered on a metered first launch.
+///
+/// # Errors
+/// Rejects unauthorized windows.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri injects owned Window.
+pub fn voice_setup_decline(
+    window: Window,
+    models: State<'_, Arc<VoiceModels>>,
+) -> Result<(), VoiceCommandError> {
+    require_window(&window, VOICE_SETUP_ONLY)?;
+    models.decline();
     Ok(())
 }
 /// Opens Settings and targets the Voice section from a pet error action.

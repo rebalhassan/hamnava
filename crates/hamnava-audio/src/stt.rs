@@ -79,6 +79,7 @@ impl Transcriber {
     }
 
     fn load_context(&mut self, model: ModelId) -> Result<(), AudioError> {
+        let model = model.whisper();
         if self.context.as_ref().map(|(id, _)| *id) != Some(model) {
             self.context = None; // release the old model BEFORE loading the new one.
             let path = self.store.verified_path(model)?;
