@@ -14,6 +14,7 @@ mod backend_select;
 // outside this crate and its integration tests depends on this being
 // `pub`.
 pub mod bridge;
+pub mod captcha;
 pub mod dictation;
 mod hotkey;
 mod llm_warmup;
@@ -165,6 +166,7 @@ pub fn run(ipc_trigger: tokio::sync::mpsc::Receiver<()>) -> anyhow::Result<()> {
         .manage(hotkey_control)
         .manage(snip_state)
         .manage(account)
+        .manage(captcha::BrowserCheck::default())
         .manage(windows::canvas::CanvasState::default())
         .manage(windows::agents::TabsState::default())
         .register_uri_scheme_protocol(windows::canvas::CANVAS_SCHEME, |ctx, request| {
@@ -179,6 +181,7 @@ pub fn run(ipc_trigger: tokio::sync::mpsc::Receiver<()>) -> anyhow::Result<()> {
             bridge::files_commands::search_key_set,
             bridge::files_commands::search_key_clear,
             bridge::account_commands::account_status,
+            bridge::account_commands::account_browser_check,
             bridge::account_commands::account_send_code,
             bridge::account_commands::account_verify_code,
             bridge::account_commands::account_sign_out,

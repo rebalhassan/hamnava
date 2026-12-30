@@ -161,6 +161,26 @@ pub async fn account_status(
     Ok(view)
 }
 
+/// Runs the Cloudflare check in the user's browser and returns its token.
+///
+/// # Errors
+/// Browser, timeout or replaced-attempt failures (curated).
+#[command]
+pub async fn account_browser_check(
+    window: Window,
+    check: State<'_, crate::captcha::BrowserCheck>,
+    site_key: String,
+) -> Result<String, WindowError> {
+    require_window(&window, SETTINGS_ONLY)?;
+    let browser = |page: &str| open::that_detached(page).map_err(|error| error.to_string());
+    let token = check
+        .run(&site_key, browser)
+        .await
+        .map_err(|error| WindowError::InvalidInput(error.to_string()))?;
+    let _ = window.set_focus();
+    Ok(token)
+}
+
 /// Emails a sign-in code.
 ///
 /// # Errors
