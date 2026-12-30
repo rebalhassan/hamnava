@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hamnava_agent::teamwork::{ReportStatus, TaskItem, WorkerId, WorkerReport, MAX_SUMMARY};
-use hamnava_agent::AgentLoopLimits;
+use hamnava_agent::{AgentLoopLimits, KnownUrls};
 use hamnava_llm::Provider;
 use hamnava_secrets::SecretStore;
 use rusqlite::Connection;
@@ -65,6 +65,7 @@ enum Request {
         brief: String,
         tasks: Vec<String>,
         folders: Vec<String>,
+        known_urls: KnownUrls,
         reply: Reply<WorkerId>,
     },
     ClaimWrite {
@@ -77,6 +78,7 @@ enum Request {
         origin: SpawnOrigin,
         provider: Arc<dyn Provider>,
         text: String,
+        known_urls: KnownUrls,
         reply: Reply<()>,
     },
     Stop {
@@ -162,7 +164,8 @@ impl SupervisorHandle {
 
     /// Starts a worker on `brief` with `provider`, which it keeps for life.
     /// Its file tools are confined to `folders` inside the grant, or to the
-    /// whole grant when `folders` is empty.
+    /// whole grant when `folders` is empty. It may open `known_urls` without
+    /// asking; any other address in `brief` or `tasks` asks.
     ///
     /// # Errors
     /// [`SupervisorError::TooManyWorkers`] when every slot is taken,
@@ -179,6 +182,7 @@ impl SupervisorHandle {
         brief: String,
         tasks: Vec<String>,
         folders: Vec<String>,
+        known_urls: KnownUrls,
     ) -> Result<WorkerId, SupervisorError> {
         self.ask(|reply| Request::Spawn {
             parent_run_id,
@@ -188,6 +192,7 @@ impl SupervisorHandle {
             brief,
             tasks,
             folders,
+            known_urls,
             reply,
         })
         .await
@@ -215,7 +220,8 @@ impl SupervisorHandle {
 
     /// Sends a worker a message: queued for a running worker, a revival for
     /// a parked, done or blocked one. A revived worker goes on with
-    /// `provider`, the model the session uses now.
+    /// `provider`, the model the session uses now. The worker may then open
+    /// `known_urls` without asking; any other address in `text` asks.
     ///
     /// # Errors
     /// [`SupervisorError::UnknownWorker`] for a missing, stopped or failed
@@ -229,12 +235,14 @@ impl SupervisorHandle {
         origin: SpawnOrigin,
         provider: Arc<dyn Provider>,
         text: String,
+        known_urls: KnownUrls,
     ) -> Result<(), SupervisorError> {
         self.ask(|reply| Request::Message {
             id,
             origin,
             provider,
             text,
+            known_urls,
             reply,
         })
         .await
@@ -402,6 +410,8 @@ struct Assignment {
     name: String,
     brief: String,
     tasks: Vec<String>,
+    /// The addresses in it the main agent vouched for.
+    known_urls: KnownUrls,
 }
 
 /// `path` as a claim key: Windows paths compare without case.
@@ -528,6 +538,7 @@ impl Supervisor {
                 brief,
                 tasks,
                 folders,
+                known_urls,
                 reply,
             } => {
                 let result = self
@@ -535,7 +546,12 @@ impl Supervisor {
                         parent_run_id,
                         origin,
                         provider,
-                        Assignment { name, brief, tasks },
+                        Assignment {
+                            name,
+                            brief,
+                            tasks,
+                            known_urls,
+                        },
                         &folders,
                     )
                     .await;
@@ -553,9 +569,10 @@ impl Supervisor {
                 origin,
                 provider,
                 text,
+                known_urls,
                 reply,
             } => {
-                let result = self.message(id, origin, provider, text).await;
+                let result = self.message(id, origin, provider, text, known_urls).await;
                 let _ = reply.send(result);
             }
             Request::Stop { id, reply } => {
@@ -673,7 +690,12 @@ impl Supervisor {
         parent_run_id: String,
         origin: SpawnOrigin,
         provider: Arc<dyn Provider>,
-        Assignment { name, brief, tasks }: Assignment,
+        Assignment {
+            name,
+            brief,
+            tasks,
+            known_urls,
+        }: Assignment,
         folders: &[String],
     ) -> Result<WorkerId, SupervisorError> {
         let max = usize::try_from(self.deps.config.max_workers).unwrap_or(usize::MAX);
@@ -735,6 +757,7 @@ impl Supervisor {
             id,
             run_id: run_id.clone(),
             goal,
+            known_urls,
             provider,
             ledger_opener: Arc::clone(&self.deps.ledger_opener),
             secrets: Arc::clone(&self.deps.secrets),
@@ -772,6 +795,7 @@ impl Supervisor {
         origin: SpawnOrigin,
         provider: Arc<dyn Provider>,
         text: String,
+        known_urls: KnownUrls,
     ) -> Result<(), SupervisorError> {
         let max_revivals = self.deps.config.max_revivals;
         let limits = self.limits();
@@ -787,7 +811,10 @@ impl Supervisor {
         match worker.info.status {
             WorkerStatus::Working | WorkerStatus::WaitingApproval => {
                 if let Some(inbox) = &worker.inbox {
-                    let _ = inbox.send(WorkerInput::Message(text.clone()));
+                    let _ = inbox.send(WorkerInput::Message {
+                        text: text.clone(),
+                        known_urls,
+                    });
                 }
             }
             WorkerStatus::Parked | WorkerStatus::Done | WorkerStatus::Blocked => {
@@ -808,9 +835,11 @@ impl Supervisor {
                 worker.info.finished = None;
                 if let Some(agent) = run.agent.as_mut() {
                     agent.revive(limits);
+                    agent.known_urls().learn_all(&known_urls);
                     agent.push_message("main agent", &text);
                 } else {
                     use std::fmt::Write as _;
+                    run.setup.known_urls.learn_all(&known_urls);
                     let _ = write!(run.setup.goal, "\n\nMessage from the main agent: {text}");
                 }
                 self.spend_unattended(origin)?;
@@ -1041,6 +1070,7 @@ mod tests {
     use std::time::Duration;
 
     use futures_util::stream::BoxStream;
+    use hamnava_agent::KnownUrls;
     use hamnava_llm::testing::{MockProvider, MockResponse};
     use hamnava_llm::{ChatEvent, ChatRequest, Provider, ProviderId, StopReason};
     use hamnava_secrets::{NullSecretStore, SecretStore};
@@ -1338,6 +1368,7 @@ mod tests {
                 format!("brief for {name}"),
                 vec!["first task".into()],
                 Vec::new(),
+                KnownUrls::default(),
             )
             .await
             .unwrap()
@@ -1454,6 +1485,7 @@ mod tests {
                 "brief".into(),
                 vec![],
                 Vec::new(),
+                KnownUrls::default(),
             )
             .await
             .unwrap_err();
@@ -1485,6 +1517,7 @@ mod tests {
                 SpawnOrigin::Attended,
                 provider.clone(),
                 "check the invoice total".into(),
+                KnownUrls::default(),
             )
             .await
             .unwrap();
@@ -1528,6 +1561,7 @@ mod tests {
                 SpawnOrigin::Attended,
                 provider.clone(),
                 "write it in French".into(),
+                KnownUrls::default(),
             )
             .await
             .unwrap();
@@ -1561,6 +1595,7 @@ mod tests {
                 SpawnOrigin::Attended,
                 provider.clone(),
                 "Sam Lee".into(),
+                KnownUrls::default(),
             )
             .await
             .unwrap();
@@ -1594,6 +1629,7 @@ mod tests {
                     SpawnOrigin::Attended,
                     provider.clone(),
                     format!("hint {n}"),
+                    KnownUrls::default(),
                 )
                 .await
                 .unwrap();
@@ -1607,6 +1643,7 @@ mod tests {
                 SpawnOrigin::Attended,
                 provider.clone(),
                 "one more".into(),
+                KnownUrls::default(),
             )
             .await
             .unwrap_err();
@@ -1626,6 +1663,7 @@ mod tests {
                     "brief".into(),
                     vec![],
                     Vec::new(),
+                    KnownUrls::default(),
                 )
                 .await
                 .unwrap();
@@ -1643,6 +1681,7 @@ mod tests {
                 "brief".into(),
                 vec![],
                 Vec::new(),
+                KnownUrls::default(),
             )
             .await
             .unwrap_err();
@@ -1658,6 +1697,7 @@ mod tests {
                 "brief".into(),
                 vec![],
                 Vec::new(),
+                KnownUrls::default(),
             )
             .await
             .unwrap();
@@ -1681,6 +1721,7 @@ mod tests {
                 SpawnOrigin::Attended,
                 Arc::new(Never),
                 "hello?".into(),
+                KnownUrls::default(),
             )
             .await
             .unwrap_err();

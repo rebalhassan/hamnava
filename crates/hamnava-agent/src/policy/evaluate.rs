@@ -277,7 +277,7 @@ pub fn evaluate(call: &ToolCall, ctx: &PolicyContext, file: &PolicyFile) -> Poli
     if let Some(url) = call.web_address() {
         if !ctx.url_known && !matches!(base, PolicyDecision::Blocked { .. }) {
             return PolicyDecision::Confirm {
-                summary: format!("Open an address the assistant wrote itself: {url}"),
+                summary: format!("Open an address that did not come from you or a search: {url}"),
                 risk: RiskLevel::High,
                 rule_id: None,
             };

@@ -24,7 +24,17 @@ fn download(url: &str) -> ToolCall {
     }
 }
 
+/// A run whose goal is the user's own words, as the driver vouches for them.
 fn agent_with_goal<P: AgentProvider>(goal: &str, provider: P) -> AgentLoop<InMemoryStore, P> {
+    let mut run = agent_with_unvouched_goal(goal, provider);
+    run.known_urls().learn_text(goal);
+    run
+}
+
+fn agent_with_unvouched_goal<P: AgentProvider>(
+    goal: &str,
+    provider: P,
+) -> AgentLoop<InMemoryStore, P> {
     AgentLoop::new(
         "run-1".into(),
         goal.into(),
@@ -123,7 +133,7 @@ async fn a_made_up_url_is_confirm_for_every_role() {
     assert_eq!(prompt.risk, crate::policy::RiskLevel::High);
     assert!(prompt
         .summary
-        .contains("Open an address the assistant wrote itself"));
+        .contains("Open an address that did not come from you or a search"));
 }
 
 #[tokio::test]
@@ -134,23 +144,10 @@ async fn a_made_up_url_is_confirm_for_a_worker_even_when_the_goal_is_empty() {
 }
 
 #[tokio::test]
-async fn a_message_pushed_into_the_loop_makes_its_urls_known() {
-    let mut run = agent_with_goal("Help", ScriptedProvider::new(vec![fetch(FROM_USER)]))
-        .with_role(AgentRole::Worker);
-    assert!(!run.known_urls().is_known(FROM_USER));
-    run.push_message(
-        "main agent",
-        &format!("Please read {FROM_USER} and report."),
-    );
-    assert!(run.known_urls().is_known(FROM_USER));
-    assert!(runs_unasked(&mut run).await);
-}
-
-#[tokio::test]
-async fn a_message_does_not_make_unrelated_urls_known() {
+async fn a_message_pushed_into_the_loop_does_not_make_its_urls_known() {
     let mut run = agent_with_goal("Help", ScriptedProvider::new(vec![fetch(MADE_UP)]))
         .with_role(AgentRole::Worker);
-    run.push_message("main agent", &format!("Please read {FROM_USER}"));
+    run.push_message("main agent", &format!("Please read {MADE_UP} and report."));
     assert!(!run.known_urls().is_known(MADE_UP));
     assert!(!runs_unasked(&mut run).await);
 }
@@ -272,9 +269,11 @@ fn noting_a_path_twice_is_harmless() {
     assert!(run.created("C:/docs/a.txt"));
 }
 
-#[test]
-fn the_goal_url_is_known_from_the_start() {
-    let mut run = agent_with_goal(&format!("Fetch {FROM_USER}"), ScriptedProvider::new(vec![]));
-    assert!(run.known_urls().is_known(FROM_USER));
-    assert!(!run.known_urls().is_known(MADE_UP));
+#[tokio::test]
+async fn a_url_in_the_goal_is_not_known_until_the_driver_vouches_for_it() {
+    // A goal also carries text no user wrote: a worker's brief, its report,
+    // window titles, earlier replies.
+    let goal = format!("Fetch {MADE_UP}");
+    let mut run = agent_with_unvouched_goal(&goal, ScriptedProvider::new(vec![fetch(MADE_UP)]));
+    assert!(!runs_unasked(&mut run).await);
 }

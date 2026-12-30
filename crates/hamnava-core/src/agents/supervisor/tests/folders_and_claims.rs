@@ -32,6 +32,7 @@ async fn spawn_in(
             format!("brief for {name}"),
             vec!["first task".into()],
             folders,
+            KnownUrls::default(),
         )
         .await
 }

@@ -108,7 +108,13 @@ async fn revival_runs_on_the_provider_it_is_given() {
 
     let (second, second_seen) = Recording::new(ProviderId::Ollama, vec![report("done", "Sent.")]);
     env.handle
-        .message(id, SpawnOrigin::Attended, second, "Sam Lee".into())
+        .message(
+            id,
+            SpawnOrigin::Attended,
+            second,
+            "Sam Lee".into(),
+            KnownUrls::default(),
+        )
         .await
         .unwrap();
     let finished = ended(&mut env.events, id).await;
@@ -142,6 +148,7 @@ async fn revival_respects_the_worker_limit() {
             SpawnOrigin::Attended,
             scripted(vec![report("done", "again")]),
             "again".into(),
+            KnownUrls::default(),
         )
         .await
         .unwrap_err();
@@ -161,6 +168,7 @@ async fn a_full_inbox_never_blocks_the_supervisor() {
                 SpawnOrigin::Attended,
                 Arc::new(Never),
                 format!("note {n}"),
+                KnownUrls::default(),
             ),
         )
         .await
@@ -211,6 +219,7 @@ async fn a_worker_reads_memory_and_mcp_from_the_saved_config_at_each_drive() {
             "brief".into(),
             vec![],
             Vec::new(),
+            KnownUrls::default(),
         )
         .await
         .unwrap();

@@ -20,6 +20,9 @@ The main risk, and one no current model fully resists.
 - Clicking, typing, opening apps and links, reading the clipboard, and editing,
   moving or deleting files ask first by default. A user can choose to always
   allow some of these.
+- A web address opens without asking only if the user wrote it in the current
+  request or a search returned it. A link on a page, or an address in a file, an
+  earlier reply, a worker's orders or its report, asks first.
 - Typing into a password prompt or a system permission window is refused.
 - Text from tools and background workers is marked as data in the prompt. This
   lowers the risk; it does not remove it.

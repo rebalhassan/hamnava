@@ -114,7 +114,7 @@ fn file_and_web_schemas() -> Vec<(&'static str, &'static str, Value)> {
         ("read_document", "Read the text of a PDF, Word (.docx) or Excel (.xlsx) file, one page at a time.", json!({"path":path,"offset":offset})),
         ("save_document", "Save Markdown (headings, paragraphs, bold, italic, lists, links) as a Word or PDF document.", json!({"path":path,"format":{"type":"string","enum":["docx","pdf"]},"markdown":body})),
         ("web_search", "Search the web. Returns titles, addresses and snippets; fetch a result to read it.", json!({"query":{"type":"string","maxLength":300}})),
-        ("fetch_url", "Read the text and links of a web page, one page at a time. Addresses from the user, search results or fetched pages run without asking; any other address asks the user.", json!({"url":url,"offset":offset})),
+        ("fetch_url", "Read the text of a web page, one page at a time. Addresses from the user or search results run without asking; any other address, a link on a page included, asks the user.", json!({"url":url,"offset":offset})),
         ("download_file", "Download a file from the web into a granted folder. Always asks the user.", json!({"url":url,"path":path})),
     ]
 }
