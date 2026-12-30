@@ -1,9 +1,12 @@
-//! The web addresses a run has legitimately seen.
+//! The web addresses a run may open without asking.
 //!
-//! They come from the user's words, a search hit, or a fetched page's links.
-//! An address the model composed itself (for example one carrying file
-//! content in its query string) is not known, so the policy asks before it
-//! is opened or fetched.
+//! They come only from the user's own words or a search hit; one agent may
+//! pass on to another those it knows itself. An address the model composed
+//! (for example one carrying file content in its query string) is not known,
+//! wherever it was written down since: a worker's brief, a report, an earlier
+//! reply. Nor is a link on a fetched page: the page's author picks those, so
+//! which one is opened can carry data out. The policy asks before opening or
+//! fetching any address that is not known.
 
 use std::collections::{HashSet, VecDeque};
 
@@ -62,6 +65,47 @@ impl KnownUrls {
         }
         self.set.insert(url.clone());
         self.order.push_back(url);
+    }
+
+    /// Learns every address `other` knows.
+    ///
+    /// # Examples
+    /// ```
+    /// use hamnava_agent::KnownUrls;
+    /// let mut brief = KnownUrls::default();
+    /// brief.learn("https://a.example/x");
+    /// let mut known = KnownUrls::default();
+    /// known.learn_all(&brief);
+    /// assert!(known.is_known("https://a.example/x"));
+    /// ```
+    pub fn learn_all(&mut self, other: &Self) {
+        for url in &other.order {
+            self.learn(url);
+        }
+    }
+
+    /// The known addresses that `text` names: what an agent handing `text`
+    /// to another may vouch for. An address in `text` that is not known here
+    /// is left out.
+    ///
+    /// # Examples
+    /// ```
+    /// use hamnava_agent::KnownUrls;
+    /// let mut known = KnownUrls::default();
+    /// known.learn("https://a.example/x");
+    /// let named = known.named_in("Read https://a.example/x and https://b.example/?d=secret");
+    /// assert!(named.is_known("https://a.example/x"));
+    /// assert!(!named.is_known("https://b.example/?d=secret"));
+    /// ```
+    #[must_use]
+    pub fn named_in(&self, text: &str) -> Self {
+        let mut named = Self::default();
+        for candidate in extract(text) {
+            if self.is_known(candidate) {
+                named.learn(candidate);
+            }
+        }
+        named
     }
 
     /// Whether `url` was learned (fragment, host case and default port

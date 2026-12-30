@@ -248,7 +248,7 @@ fn fetch_url_to_an_unknown_address_is_confirm_high_naming_the_address() {
         RiskLevel::High,
     );
     assert!(
-        summary.contains("Open an address the assistant wrote itself"),
+        summary.contains("Open an address that did not come from you or a search"),
         "{summary}"
     );
     assert!(summary.contains(URL), "{summary}");
@@ -267,7 +267,7 @@ fn open_url_to_a_known_address_keeps_its_current_confirm_class() {
 fn open_url_to_an_unknown_address_is_confirm_high_naming_the_address() {
     let summary = assert_confirm(&open_url(), &ctx_with(false, false, false), RiskLevel::High);
     assert!(
-        summary.contains("Open an address the assistant wrote itself"),
+        summary.contains("Open an address that did not come from you or a search"),
         "{summary}"
     );
     assert!(summary.contains(URL), "{summary}");

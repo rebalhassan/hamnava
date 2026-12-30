@@ -353,14 +353,16 @@ pub struct AgentLoop<S: LedgerStore, P: AgentProvider> {
     /// `step` when the run was last revived; the step budget counts from here
     /// so ledger rows keep unique step numbers.
     step_base: u32,
-    /// Web addresses this run has legitimately seen.
+    /// Web addresses this run may open without asking.
     known_urls: crate::known_urls::KnownUrls,
     /// Paths this run created, as the driver reported them.
     created: std::collections::HashSet<String>,
 }
 
 impl<S: LedgerStore, P: AgentProvider> AgentLoop<S, P> {
-    /// Starts a new run in `Planning` state.
+    /// Starts a new run in `Planning` state. It knows no web address yet:
+    /// `goal` may hold text no user wrote, so the driver adds the ones it can
+    /// vouch for through [`Self::known_urls`].
     #[must_use]
     pub fn new(
         run_id: String,
@@ -371,9 +373,6 @@ impl<S: LedgerStore, P: AgentProvider> AgentLoop<S, P> {
         limits: AgentLoopLimits,
         ctx: PolicyContext,
     ) -> Self {
-        // The user's own words are the first source of known addresses.
-        let mut known_urls = crate::known_urls::KnownUrls::default();
-        known_urls.learn_text(&goal);
         Self {
             run_id,
             goal,
@@ -412,7 +411,7 @@ impl<S: LedgerStore, P: AgentProvider> AgentLoop<S, P> {
             report: None,
             messages: Vec::new(),
             step_base: 0,
-            known_urls,
+            known_urls: crate::known_urls::KnownUrls::default(),
             created: std::collections::HashSet::new(),
         }
     }
@@ -420,7 +419,8 @@ impl<S: LedgerStore, P: AgentProvider> AgentLoop<S, P> {
     /// Adds a message to every later planning prompt, as
     /// `<message from="…">…</message>` after the goal. The text is clipped
     /// to [`MAX_MESSAGE`] characters and escaped, so it cannot close its
-    /// envelope or forge a tool result.
+    /// envelope or forge a tool result. Web addresses in it do not become
+    /// known: another agent may have composed them.
     ///
     /// # Examples
     /// ```
@@ -430,7 +430,6 @@ impl<S: LedgerStore, P: AgentProvider> AgentLoop<S, P> {
     /// ```
     pub fn push_message(&mut self, from: &str, text: &str) {
         let text: String = text.chars().take(MAX_MESSAGE).collect();
-        self.known_urls.learn_text(&text);
         self.messages.push(format!(
             "<message from=\"{}\">{}</message>",
             escape(from).replace('"', "&quot;"),
@@ -438,8 +437,9 @@ impl<S: LedgerStore, P: AgentProvider> AgentLoop<S, P> {
         ));
     }
 
-    /// The web addresses this run has seen; a driver adds search hits and
-    /// a fetched page's links here.
+    /// The web addresses this run may open without asking; a driver adds
+    /// those in the user's own words and search hits here, never a fetched
+    /// page's links or text a model wrote.
     ///
     /// # Examples
     /// ```

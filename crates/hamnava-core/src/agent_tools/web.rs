@@ -1,7 +1,6 @@
-//! Web search and page reading. Every address a search hit or a fetched
-//! page links to is handed back for the known-URL rule; a page's own text is
-//! never scanned for addresses, so an address it merely mentions stays
-//! unknown.
+//! Web search and page reading. A search hit's address is handed back for the
+//! known-URL rule. Nothing on a fetched page is: its author picks both its
+//! links and its text, so opening either asks first.
 
 use std::sync::Arc;
 
@@ -53,11 +52,7 @@ pub(crate) async fn perform(
             };
             hamnava_tools::web::fetch_page(web, url, start(*offset))
                 .await
-                .map(|(page, links)| ToolOutcome {
-                    text: paged(&page),
-                    created: None,
-                    learned_urls: links,
-                })
+                .map(|(page, _links)| ToolOutcome::text(&paged(&page)))
         }
         _ => return None,
     };

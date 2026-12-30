@@ -11,8 +11,8 @@ use futures_util::StreamExt as _;
 use hamnava_agent::ledger::{verify_chain_to, Ledger, LedgerHead, LedgerStore};
 use hamnava_agent::policy::rules::PolicyFile;
 use hamnava_agent::{
-    AgentError, AgentLoop, AgentLoopLimits, AgentState as LoopState, LedgerEntry, PolicyContext,
-    RiskLevel as AgentRisk, TaggedInjector, ToolCall, TrustLevel,
+    AgentError, AgentLoop, AgentLoopLimits, AgentState as LoopState, KnownUrls, LedgerEntry,
+    PolicyContext, RiskLevel as AgentRisk, TaggedInjector, ToolCall, TrustLevel,
 };
 use hamnava_llm::{ChatEvent, ChatRequest, Provider, ProviderError};
 use hamnava_platform::{InputInjector, MouseButton, PlatformBackend};
@@ -586,7 +586,9 @@ struct Team {
 }
 
 impl Team {
-    async fn perform(&self, call: &ToolCall) -> Result<String, String> {
+    /// Runs a teamwork call. A worker is told which addresses in its orders
+    /// are in `known`, so one this agent made up still asks there.
+    async fn perform(&self, call: &ToolCall, known: &KnownUrls) -> Result<String, String> {
         let refused = |e: crate::agents::SupervisorError| e.to_string();
         match call {
             ToolCall::SpawnAgent {
@@ -605,6 +607,7 @@ impl Team {
                         brief.clone(),
                         tasks.clone(),
                         folders.clone(),
+                        known.named_in(&format!("{brief}\n{}", tasks.join("\n"))),
                     )
                     .await
                     .map_err(refused)?;
@@ -612,7 +615,13 @@ impl Team {
             }
             ToolCall::MessageAgent { id, text } => {
                 self.supervisor
-                    .message(*id, self.origin, Arc::clone(&self.provider), text.clone())
+                    .message(
+                        *id,
+                        self.origin,
+                        Arc::clone(&self.provider),
+                        text.clone(),
+                        known.named_in(text),
+                    )
                     .await
                     .map_err(refused)?;
                 Ok(format!("message sent to {id}"))
@@ -735,6 +744,7 @@ impl Actuator {
         &self,
         call: &ToolCall,
         target: Result<Option<crate::agent_safety::KeyboardTarget>, String>,
+        known: &KnownUrls,
     ) -> Result<String, String> {
         let target = match target {
             Err(pending) if pending == FOCUS_AFTER_APPROVAL => {
@@ -783,7 +793,7 @@ impl Actuator {
         // A located click_on is guarded exactly like a click the model aimed itself.
         self.safety.guard(call, target.as_ref()).await?;
         self.show_motion(call).await;
-        let done = self.perform(call).await?;
+        let done = self.perform(call, known).await?;
         Ok(match call {
             ToolCall::Click { u, v, monitor, .. } if done.is_empty() => {
                 format!("clicked at u={u:.3} v={v:.3} on monitor {monitor}")
@@ -931,7 +941,7 @@ impl Actuator {
     /// Carries out one cleared call. `Ok` text is recorded in the ledger.
     // The closed dispatch table keeps policy-cleared side effects in one place.
     #[allow(clippy::too_many_lines)]
-    async fn perform(&self, call: &ToolCall) -> Result<String, String> {
+    async fn perform(&self, call: &ToolCall, known: &KnownUrls) -> Result<String, String> {
         match call {
             ToolCall::Mcp {
                 server,
@@ -1188,7 +1198,7 @@ impl Actuator {
             | ToolCall::MessageAgent { .. }
             | ToolCall::ListAgents
             | ToolCall::StopAgent { .. } => match &self.team {
-                Some(team) => team.perform(call).await,
+                Some(team) => team.perform(call, known).await,
                 None => Err("workers are not available in this session".into()),
             },
             // The loop refuses worker-only tools by role before they get here.
@@ -1601,6 +1611,14 @@ pub async fn drive(
     .with_computer_use(computer_use.load(std::sync::atomic::Ordering::Acquire))
     .with_builtin_restrictions(Vec::new(), builtin_never)
     .with_context_source(file_facts);
+    // Only what the user wrote just now. The goal also holds worker reports,
+    // window titles and earlier replies, and an address in those may be one a
+    // model composed.
+    if !unattended {
+        agent
+            .known_urls()
+            .learn_text(crate::prompt::current_request(&request));
+    }
     for failure in servers.failures {
         agent.note_tool_failure(&failure);
     }
@@ -1764,7 +1782,11 @@ pub async fn drive(
         let started = std::time::Instant::now();
         let result = match crate::agent_tools::perform_tool(&toolbox, &call).await {
             Some(result) => result.map(|outcome| learn(&mut agent, outcome)),
-            None => actuator.perform_approved(&call, keyboard_target).await,
+            None => {
+                actuator
+                    .perform_approved(&call, keyboard_target, agent.known_urls())
+                    .await
+            }
         };
         // Never the text itself: only how much was typed, to spot truncation.
         let typed_chars = match &call {

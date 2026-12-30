@@ -14,7 +14,7 @@ use hamnava_agent::ledger::Ledger;
 use hamnava_agent::policy::rules::PolicyFile;
 use hamnava_agent::role::AgentRole;
 use hamnava_agent::teamwork::{TaskItem, WorkerId, WorkerReport};
-use hamnava_agent::{AgentLoop, AgentLoopLimits, AgentState, ToolCall};
+use hamnava_agent::{AgentLoop, AgentLoopLimits, AgentState, KnownUrls, ToolCall};
 use hamnava_llm::Provider;
 use hamnava_mcp::Connection;
 use hamnava_secrets::SecretStore;
@@ -37,6 +37,8 @@ pub struct WorkerSetup {
     pub run_id: String,
     /// The brief and the first task list.
     pub goal: String,
+    /// The web addresses the main agent vouched for in what it wrote.
+    pub known_urls: KnownUrls,
     /// The model it was spawned with; it keeps it for life.
     pub provider: Arc<dyn Provider>,
     /// Opens its ledger connection.
@@ -87,7 +89,12 @@ pub enum WorkerMsg {
 #[derive(Debug)]
 pub enum WorkerInput {
     /// A message from the main agent, seen at the next plan.
-    Message(String),
+    Message {
+        /// What it says.
+        text: String,
+        /// The addresses in it the main agent vouched for.
+        known_urls: KnownUrls,
+    },
     /// The user's decision on an approval.
     Decision {
         /// The approval it answers.
@@ -249,7 +256,7 @@ async fn build(
         ObservationSlot::default(),
     )
     .with_mcp_registry(registry.clone());
-    Ok(AgentLoop::new(
+    let mut agent = AgentLoop::new(
         setup.run_id.clone(),
         setup.goal.clone(),
         Ledger::new(MemoryLedgerStore::new(conn)),
@@ -265,7 +272,9 @@ async fn build(
         inner: None,
         base: crate::agent_run::policy_context(),
         guard: setup.tools.guard.clone(),
-    })))
+    }));
+    agent.known_urls().learn_all(&setup.known_urls);
+    Ok(agent)
 }
 
 /// Ends the run as cancelled, completing any pending ledger row.
@@ -295,11 +304,12 @@ async fn steps(
         // Messages and blocks that arrived during the last step.
         while let Ok(input) = inbox.try_recv() {
             match input {
-                WorkerInput::Message(text) => {
+                WorkerInput::Message { text, known_urls } => {
                     // A finished worker plans again, or it would end with the message unread.
                     if agent.state() == AgentState::Done {
                         agent.revive(setup.limits);
                     }
+                    agent.known_urls().learn_all(&known_urls);
                     agent.push_message("main agent", &text);
                 }
                 WorkerInput::Block(reason) => {
@@ -358,7 +368,8 @@ async fn steps(
                             approved,
                             always_allow,
                         })) if answered == action_id => break (approved, always_allow),
-                        Some(Some(WorkerInput::Message(text))) => {
+                        Some(Some(WorkerInput::Message { text, known_urls })) => {
+                            agent.known_urls().learn_all(&known_urls);
                             agent.push_message("main agent", &text);
                         }
                         Some(Some(WorkerInput::Block(reason))) => {

@@ -137,3 +137,14 @@ proptest! {
         prop_assert!(!known.is_known(&url));
     }
 }
+
+#[test]
+fn named_in_vouches_only_for_addresses_that_are_both_known_and_named() {
+    let mut known = KnownUrls::default();
+    known.learn("https://a.example/x");
+    known.learn("https://a.example/unnamed");
+    let named = known.named_in("Read https://a.example/x, then https://a.example/x?d=secret.");
+    assert!(named.is_known("https://a.example/x"));
+    assert!(!named.is_known("https://a.example/x?d=secret"));
+    assert!(!named.is_known("https://a.example/unnamed"));
+}

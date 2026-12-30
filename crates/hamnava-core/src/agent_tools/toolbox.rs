@@ -2,7 +2,7 @@
 //!
 //! [`perform_tool`] runs one of them and says what the run learned: a file
 //! it created (so later edits need no approval) and addresses it may now
-//! open (search hits and a fetched page's links).
+//! open (search hits).
 
 use std::path::PathBuf;
 use std::sync::Arc;
