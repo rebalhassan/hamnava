@@ -10,6 +10,7 @@ mod config;
 pub mod models;
 #[cfg(feature = "output")]
 pub mod output;
+pub mod pitch;
 pub mod tts;
 pub use tts::{TtsConfig, TtsError};
 #[cfg(feature = "inference")]
