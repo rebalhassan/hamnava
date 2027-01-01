@@ -240,7 +240,7 @@ mod native {
     use super::{allowed, confirm, filled, once, step, toggled, unavailable, unsure, Step, Ways};
     use crate::ax::{require_permission, within, Element, MESSAGING_TIMEOUT};
     use crate::undone::Undone;
-    use crate::windows_list::{listed, on_screen, Window};
+    use crate::windows_list::{focused_id, Window};
 
     /// The longest all checks before the action may take.
     const CHECK_TIME: Duration = Duration::from_secs(1);
@@ -279,7 +279,7 @@ mod native {
             return Ok(ActOutcome::Unsupported);
         }
         if !matches!(place, Place::Tree { .. }) {
-            check_main(&window)?;
+            check_focused(&window)?;
         }
         let ready = Ready {
             element,
@@ -305,17 +305,15 @@ mod native {
     }
 
     /// Refuses a menu entry unless the window is the one it would work on: menus
-    /// belong to the whole app and act on its main window.
-    fn check_main(window: &Window) -> Result<(), PlatformError> {
+    /// belong to the whole app and act on its focused window.
+    fn check_focused(window: &Window) -> Result<(), PlatformError> {
         let app = Element::application(window.pid, within(CHECK_TIME))?;
-        let main = app.element("AXMainWindow")?;
-        let windows = on_screen()?;
-        let listed = main.map(|main| listed(&windows, window.pid, &main));
-        match listed.transpose()?.flatten() {
-            Some(main) if main.number == window.number => Ok(()),
-            _ => Err(unavailable(
+        if focused_id(window.pid, &app)? == Some(window.id()) {
+            Ok(())
+        } else {
+            Err(unavailable(
                 "the app's menus now work on another window; bring this one to the front first",
-            )),
+            ))
         }
     }
 

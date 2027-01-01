@@ -186,6 +186,12 @@ fn foreground_id(deadline: Instant) -> Result<Option<String>, PlatformError> {
     let Some((pid, app)) = frontmost(deadline)? else {
         return Ok(None);
     };
+    focused_id(pid, &app)
+}
+
+/// The id of the window that an app works on now: a sheet or a panel in front of
+/// its main window, or that one.
+pub fn focused_id(pid: i32, app: &Element) -> Result<Option<String>, PlatformError> {
     let Some(window) = app.element(kAXFocusedWindowAttribute)? else {
         return Ok(None);
     };
