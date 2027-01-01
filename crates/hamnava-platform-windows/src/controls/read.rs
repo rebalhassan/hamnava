@@ -2,7 +2,6 @@
 use std::{
     collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
-    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -33,7 +32,7 @@ use windows_sys::Win32::{
     },
 };
 
-use super::row::{rows, Row};
+use super::row::{rows, Print, Row, Value};
 use crate::input_safety::{password_flag, runtime_id, Apartment};
 
 /// The most controls one read visits.
@@ -119,6 +118,8 @@ impl WakeWatch {
 struct Facts {
     kind: UIA_CONTROLTYPE_ID,
     dialog: bool,
+    /// It is shown by a browser, also by one that is a part of another app.
+    browser: bool,
     /// None when the app does not report it.
     password: Option<bool>,
     invoke: bool,
@@ -177,10 +178,31 @@ impl Facts {
             .unwrap_or_else(|| self.kind == UIA_EditControlTypeId)
     }
 
-    /// Only when the app said it is no password. A link's value is its
-    /// address, which nobody sees on the screen.
+    /// In a web page the name of a link is its text, and its value is only the
+    /// address. A page can have hundreds of them, and each value is a request.
+    fn is_web_link(&self) -> bool {
+        self.browser && self.kind == UIA_HyperlinkControlTypeId
+    }
+
+    /// Only when the app said it is no password.
     fn may_read_value(&self) -> bool {
-        self.value && self.password == Some(false) && self.kind != UIA_HyperlinkControlTypeId
+        self.value && self.password == Some(false) && !self.is_web_link()
+    }
+
+    /// What a row knows of the value before it is read. The value of a tick box
+    /// only says whether it is ticked, and ticking it makes no other row. Two rows
+    /// of a web page that differ only in the address of a link are not told
+    /// apart.
+    fn row_value(&self) -> Value {
+        if !self.value || self.is_web_link() {
+            Value::Without
+        } else if !self.may_read_value() {
+            Value::Closed
+        } else if self.toggle.is_some() {
+            Value::Without
+        } else {
+            Value::Unread
+        }
     }
 
     fn verbs(&self) -> Vec<ControlVerb> {
@@ -232,6 +254,32 @@ pub(super) struct Seen {
     /// The app says that this is no password field.
     pub(super) no_password: bool,
     pub(super) may_read_value: bool,
+    pub(super) row_value: Value,
+}
+
+/// The value as the map may have it. Nobody sees the address of a link on the
+/// screen, but some tables keep the text of a link here.
+fn shown(role: ControlRole, text: String) -> Option<String> {
+    (role != ControlRole::Link || !is_address(&text)).then(|| capped(text))
+}
+
+/// Whether the text begins with `www.` or a scheme, such as `https:`. In "Order:
+/// Anna" a space follows, which only scripts have there.
+fn is_address(text: &str) -> bool {
+    let text = text.trim_start();
+    let www = text.get(..4);
+    if www.is_some_and(|start| start.eq_ignore_ascii_case("www.")) {
+        return true;
+    }
+    let Some((scheme, rest)) = text.split_once(':') else {
+        return false;
+    };
+    scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        && (rest.starts_with(|c: char| !c.is_whitespace())
+            || scheme.eq_ignore_ascii_case("javascript"))
 }
 
 fn capped(text: String) -> String {
@@ -351,12 +399,19 @@ pub(super) fn describe(element: &IUIAutomationElement) -> windows::core::Result<
             element.CachedAutomationId().unwrap_or_default(),
             element.CachedBoundingRectangle().unwrap_or_default(),
             element.CachedIsEnabled()?.as_bool(),
-            element.CachedHasKeyboardFocus()?.as_bool(),
+            // A row of a `WinForms` grid answers this with a text.
+            element
+                .CachedHasKeyboardFocus()
+                .is_ok_and(windows::Win32::Foundation::BOOL::as_bool),
         )
     };
+    // SAFETY: as above. Chromium says "Chrome" in every app that it is a part of.
+    let browser = unsafe { element.CachedFrameworkId() }
+        .is_ok_and(|name| name == "Chrome" || name == "Gecko");
     let facts = Facts {
         kind,
         dialog: has(UIA_IsDialogPropertyId) || class == "#32770",
+        browser,
         password: flag(element, UIA_IsPasswordPropertyId),
         invoke: has(UIA_IsInvokePatternAvailablePropertyId),
         // A title bar offers its title as text to change, which does nothing.
@@ -378,6 +433,7 @@ pub(super) fn describe(element: &IUIAutomationElement) -> windows::core::Result<
     Ok(Seen {
         no_password: facts.password == Some(false),
         may_read_value: facts.may_read_value(),
+        row_value: facts.row_value(),
         node: ControlNode {
             key,
             parent: None,
@@ -590,6 +646,7 @@ impl Client {
             for property in CACHED {
                 single.AddProperty(property)?;
             }
+            single.AddProperty(UIA_FrameworkIdPropertyId)?;
             let subtree = single.Clone()?;
             // What is off the screen stays in the app: on a long page that is
             // nearly everything, and sending it is what takes the time.
@@ -600,7 +657,6 @@ impl Client {
             )?;
             subtree.SetTreeFilter(&shown)?;
             subtree.SetTreeScope(TreeScope_Subtree)?;
-            single.AddProperty(UIA_FrameworkIdPropertyId)?;
             single.AddProperty(UIA_NativeWindowHandlePropertyId)?;
             let value = automation.CreateCacheRequest()?;
             value.AddProperty(UIA_ValueValuePropertyId)?;
@@ -674,30 +730,35 @@ impl Client {
         &self,
         element: &IUIAutomationElement,
         key: &ControlKey,
-    ) -> windows::core::Result<Vec<ControlNode>> {
+    ) -> windows::core::Result<Snapshot> {
         // SAFETY: live interfaces; the result is a new element with its cache.
         let root = unsafe { element.BuildUpdatedCache(&self.subtree)? };
         let mut part = Snapshot::default();
         part.add(root, key.clone());
-        Ok(part.nodes)
+        Ok(part)
     }
 
-    /// The text of a control already known to be no password field. The system
-    /// checks that again in the same request that fetches the value.
-    pub(super) fn value(&self, element: &IUIAutomationElement) -> Option<String> {
+    /// The whole text of a control already known to be no password field, if it
+    /// has one. The system checks that again in the same request that fetches it.
+    pub(super) fn value(
+        &self,
+        element: &IUIAutomationElement,
+    ) -> windows::core::Result<Option<String>> {
         // SAFETY: live interfaces; no match is an error and ends here.
         let found = unsafe {
-            element.FindFirstBuildCache(TreeScope_Element, &self.no_password, &self.value)
+            element.FindFirstBuildCache(TreeScope_Element, &self.no_password, &self.value)?
         };
-        let value = cached(&found.ok()?, UIA_ValueValuePropertyId)?;
-        Some(capped(BSTR::try_from(&value).ok()?.to_string()))
+        let value = cached(&found, UIA_ValueValuePropertyId);
+        Ok(value.and_then(|value| Some(BSTR::try_from(&value).ok()?.to_string())))
     }
 }
 
 /// The controls of one read, with their live elements.
 #[derive(Default)]
-struct Snapshot {
-    nodes: Vec<ControlNode>,
+pub(super) struct Snapshot {
+    pub(super) nodes: Vec<ControlNode>,
+    /// What the rows need to know of the value of each node.
+    pub(super) values: Vec<Value>,
     elements: HashMap<ControlKey, IUIAutomationElement>,
     /// Nodes whose value may be read.
     valued: Vec<usize>,
@@ -738,6 +799,7 @@ impl Snapshot {
                 if seen.may_read_value {
                     self.valued.push(index);
                 }
+                self.values.push(seen.row_value);
                 self.elements.insert(seen.node.key.clone(), element.clone());
                 self.nodes.push(ControlNode {
                     parent,
@@ -757,28 +819,41 @@ impl Snapshot {
         }
     }
 
+    /// Reads the value of one node, which may be no password field.
+    pub(super) fn read_value(&mut self, client: &Client, at: usize) {
+        let Some(node) = self.nodes.get_mut(at) else {
+            return;
+        };
+        let element = self.elements.get(&node.key);
+        if let Some(Ok(text)) = element.map(|element| client.value(element)) {
+            let print = Print::of(text.as_deref().unwrap_or_default());
+            node.value = text.and_then(|text| shown(node.role, text));
+            if self.values.get(at) == Some(&Value::Unread) {
+                self.set_value(at, Value::Read(print));
+            }
+        }
+    }
+
+    pub(super) fn set_value(&mut self, at: usize, value: Value) {
+        if let Some(known) = self.values.get_mut(at) {
+            *known = value;
+        }
+    }
+
     /// Second step of a read: the texts of what the first step showed to be no
-    /// password field, text fields first.
+    /// password field. Text fields come first, and then the first cell of every
+    /// row before the second of any.
     fn read_values(&mut self, client: &Client) {
         let started = Instant::now();
         let mut valued = std::mem::take(&mut self.valued);
-        valued.sort_by_key(|&index| {
-            self.nodes.get(index).map_or(true, |node| {
-                !matches!(node.role, ControlRole::Edit | ControlRole::ComboBox)
-            })
-        });
+        sort_valued(&self.nodes, &mut valued);
         let mut read = 0_usize;
         for &index in valued.iter().take(MAX_VALUES) {
             if started.elapsed() > VALUE_TIME {
                 break;
             }
-            if let Some(node) = self.nodes.get_mut(index) {
-                node.value = self
-                    .elements
-                    .get(&node.key)
-                    .and_then(|element| client.value(element));
-                read += 1;
-            }
+            self.read_value(client, index);
+            read += 1;
         }
         tracing::debug!(
             values = read,
@@ -787,6 +862,27 @@ impl Snapshot {
             "control values read"
         );
     }
+}
+
+/// Puts the nodes whose value matters most to the front. Links come last, as
+/// most of their values are addresses.
+fn sort_valued(nodes: &[ControlNode], valued: &mut [usize]) {
+    let mut in_parent: HashMap<Option<usize>, usize> = HashMap::new();
+    let order: HashMap<usize, (u8, usize)> = valued
+        .iter()
+        .filter_map(|at| {
+            let node = nodes.get(*at)?;
+            let rank = match node.role {
+                ControlRole::Edit | ControlRole::ComboBox => 0,
+                ControlRole::Link => 2,
+                _ => 1,
+            };
+            let count = in_parent.entry(node.parent).or_default();
+            *count += 1;
+            Some((*at, (rank, *count)))
+        })
+        .collect();
+    valued.sort_by_key(|at| order.get(at).copied());
 }
 
 fn children(element: &IUIAutomationElement) -> Vec<IUIAutomationElement> {
@@ -820,15 +916,16 @@ struct Known {
 /// Puts each live control together with its row.
 fn held(
     nodes: &[ControlNode],
+    values: &[Value],
     mut elements: HashMap<ControlKey, IUIAutomationElement>,
     window: (i32, i32),
     around: Option<&Row>,
-    others: &HashSet<Rc<str>>,
+    others: &HashSet<Print>,
     cut_off: bool,
 ) -> HashMap<ControlKey, Held> {
     nodes
         .iter()
-        .zip(rows(nodes, window, around, others, cut_off))
+        .zip(rows(nodes, values, window, around, others, cut_off))
         .filter_map(|(node, row)| {
             let element = elements.remove(&node.key)?;
             Some((node.key.clone(), Held { element, row }))
@@ -920,12 +1017,21 @@ impl Session {
         }
         let Snapshot {
             nodes,
+            values,
             elements,
             truncated,
             ..
         } = snapshot;
         let corner = corner_of(target.window)?;
-        let controls_read = held(&nodes, elements, corner, None, &HashSet::new(), truncated);
+        let controls_read = held(
+            &nodes,
+            &values,
+            elements,
+            corner,
+            None,
+            &HashSet::new(),
+            truncated,
+        );
         self.known = Some(Known {
             window_id: target.id.clone(),
             controls: controls_read,
@@ -942,7 +1048,7 @@ impl Session {
     }
 
     /// What the rows of the known window are called that `part` does not show.
-    fn labels_besides(&self, part: &[ControlNode]) -> HashSet<Rc<str>> {
+    fn labels_besides(&self, part: &[ControlNode]) -> HashSet<Print> {
         let part: HashSet<&ControlKey> = part.iter().map(|node| &node.key).collect();
         let known = self.known.iter().flat_map(|known| known.controls.values());
         known
@@ -983,6 +1089,7 @@ impl Session {
         let others = self.labels_besides(&part.nodes);
         let controls_read = held(
             &part.nodes,
+            &part.values,
             part.elements,
             corner,
             control.row.as_ref(),
@@ -1145,6 +1252,92 @@ mod tests {
         };
         assert!(!custom.may_read_value());
         assert!(!custom.verbs().contains(&ControlVerb::Fill));
+    }
+
+    #[test]
+    fn a_row_knows_which_values_it_misses() {
+        let cell = |kind, password| Facts {
+            password,
+            value: true,
+            ..facts(kind)
+        };
+        let item = UIA_DataItemControlTypeId;
+        assert!(facts(item).row_value() == Value::Without);
+        assert!(cell(item, Some(false)).row_value() == Value::Unread);
+        // What a link shows can be in its value alone.
+        let link = cell(UIA_HyperlinkControlTypeId, Some(false));
+        assert!(link.may_read_value());
+        assert!(link.row_value() == Value::Unread);
+        for kind in [item, UIA_EditControlTypeId, UIA_HyperlinkControlTypeId] {
+            for password in [None, Some(true)] {
+                assert!(!cell(kind, password).may_read_value());
+                assert!(cell(kind, password).row_value() == Value::Closed);
+            }
+        }
+    }
+
+    #[test]
+    fn the_value_of_a_link_in_a_web_page_is_not_even_requested() {
+        let link = |browser, password| Facts {
+            browser,
+            password,
+            value: true,
+            ..facts(UIA_HyperlinkControlTypeId)
+        };
+        for password in [Some(false), Some(true), None] {
+            assert!(!link(true, password).may_read_value());
+            assert!(link(true, password).row_value() == Value::Without);
+        }
+        assert!(link(false, Some(false)).may_read_value());
+        assert!(link(false, Some(false)).row_value() == Value::Unread);
+        let field = Facts {
+            browser: true,
+            value: true,
+            ..facts(UIA_EditControlTypeId)
+        };
+        assert!(field.row_value() == Value::Unread, "only links");
+    }
+
+    #[test]
+    fn a_tick_does_not_make_a_row_another_one() {
+        let tick = Facts {
+            value: true,
+            toggle: Some(ToggleState_Off),
+            ..facts(UIA_CheckBoxControlTypeId)
+        };
+        assert!(tick.may_read_value(), "the map has it");
+        assert!(tick.row_value() == Value::Without);
+    }
+
+    #[test]
+    fn the_address_of_a_link_stays_out_of_the_map() {
+        let link = |text: &str| shown(ControlRole::Link, text.into());
+        for address in [
+            "https://example.com/a?b=c",
+            "HTTP://example.com",
+            " https://example.com",
+            "mailto:a@example.com",
+            "file:///c:/a.txt",
+            "javascript: open()",
+            "ms-settings:display",
+            "www.example.com/a",
+            " WWW.example.com",
+        ] {
+            assert_eq!(link(address), None, "{address}");
+            let text = shown(ControlRole::Edit, address.into());
+            assert_eq!(text.as_deref(), Some(address));
+        }
+        for text in [
+            "Anna",
+            "Order: Anna",
+            "12:30",
+            "Anna & Ben: 2",
+            "www",
+            ":",
+            "",
+        ] {
+            assert_eq!(link(text).as_deref(), Some(text));
+        }
     }
 
     #[test]
@@ -1377,5 +1570,29 @@ mod tests {
         let mut other = session();
         assert!(other.read("1", &Caller::default()).is_err());
         assert!(other.known.is_some());
+    }
+
+    #[test]
+    fn every_row_gets_a_value_before_any_gets_its_second() {
+        let mut nodes = vec![row("Grid"), row("One"), row("Two")];
+        for parent in [1, 1, 1, 2, 2, 2] {
+            nodes.push(ControlNode {
+                parent: Some(parent),
+                role: ControlRole::ListItem,
+                ..row("Cell")
+            });
+        }
+        nodes.push(ControlNode {
+            parent: Some(0),
+            role: ControlRole::Edit,
+            ..row("Search")
+        });
+        let mut valued = vec![3, 4, 5, 6, 7, 8, 9];
+        sort_valued(&nodes, &mut valued);
+        assert_eq!(valued, [9, 3, 6, 4, 7, 5, 8]);
+        // Most links only have an address.
+        nodes[3].role = ControlRole::Link;
+        sort_valued(&nodes, &mut valued);
+        assert_eq!(valued, [9, 6, 4, 7, 5, 8, 3]);
     }
 }

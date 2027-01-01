@@ -375,7 +375,10 @@ fn open(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{read::Places, row::changed};
+    use super::super::{
+        read::Places,
+        row::{changed, Value},
+    };
     use super::*;
     use hamnava_platform::{ControlKey, ControlNode, ControlOrigin, ControlRole, MonitorBounds};
     use windows::{
@@ -560,6 +563,7 @@ mod tests {
     fn seen() -> Seen {
         Seen {
             may_read_value: true,
+            row_value: Value::Unread,
             no_password: true,
             node: ControlNode {
                 key: ControlKey(vec![1, 2]),
