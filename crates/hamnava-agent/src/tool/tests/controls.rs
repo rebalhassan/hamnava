@@ -268,3 +268,35 @@ fn the_system_command_schema_names_every_command_and_page() {
     }
     assert!(crate::PREAPPROVABLE_TOOLS.contains(&"system_command"));
 }
+
+#[test]
+fn a_system_value_may_be_a_json_number() {
+    assert_eq!(
+        parse("system_command", json!({"command":"set_volume","value":30})).unwrap(),
+        system("set_volume", Some("30"))
+    );
+    assert_eq!(
+        schema_of("system_command")["properties"]["value"]["type"],
+        "string"
+    );
+}
+
+#[test]
+fn every_wrong_system_command_can_be_planned_again() {
+    for input in [
+        json!({"command":"set_volume","value":101}),
+        json!({"command":"set_volume","value":-1}),
+        json!({"command":"set_volume","value":30.5}),
+        json!({"command":"set_volume","value":[30]}),
+        json!({"command":"mute","value":true}),
+        json!({"command":"open_settings","value":{"page":"sound"}}),
+        json!({"command":7}),
+        json!({"command":null}),
+        json!({"value":"30"}),
+        json!({}),
+        json!(null),
+    ] {
+        let result = parse("system_command", input.clone());
+        assert!(can_be_replanned(&result), "{input}: {result:?}");
+    }
+}

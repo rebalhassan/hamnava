@@ -173,3 +173,20 @@ fn windows_lock_and_sign_in_screens_block_using_a_control() {
         }
     }
 }
+
+#[test]
+fn the_card_names_a_control_only_by_what_the_user_can_see() {
+    let ctx = base_ctx();
+    for (target, expected) in [
+        ("63", "Press a control"),
+        (" #63 ", "Press a control"),
+        ("#", "Press #"),
+        ("Save\u{202e}eteleD", "Press SaveeteleD"),
+        ("Sa\u{200b}ve \u{7}button", "Press Save button"),
+        ("\u{200b}\u{200d} \u{feff}", "Press a control"),
+        ("\u{200b}#63", "Press a control"),
+    ] {
+        let call = use_control(target, ControlAction::Press, None);
+        assert_eq!(summary_of(&call, &ctx), expected, "{target:?}");
+    }
+}

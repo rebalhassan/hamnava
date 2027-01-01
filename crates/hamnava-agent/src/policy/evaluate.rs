@@ -254,11 +254,43 @@ fn system_words(command: &str, value: Option<&str>) -> String {
     words.into()
 }
 
-/// A control's name on one short line; a number means nothing to the user.
+/// Whether `c` shows nothing itself: control characters, and formatting that
+/// hides or reorders the text around it.
+fn is_invisible(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{34f}'
+                | '\u{61c}'
+                | '\u{115f}'..='\u{1160}'
+                | '\u{17b4}'..='\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff0}'..='\u{fffb}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e0fff}'
+        )
+}
+
+/// A control's visible name on one short line; a number means nothing to
+/// the user.
 fn control_name(target: &str) -> String {
-    let name = target.split_whitespace().collect::<Vec<_>>().join(" ");
-    let number = name.strip_prefix('#');
-    if number.is_some_and(|digits| digits.chars().all(|c| c.is_ascii_digit())) {
+    let words = target
+        .split_whitespace()
+        .map(|word| word.chars().filter(|c| !is_invisible(*c)).collect())
+        .filter(|word: &String| !word.is_empty());
+    let name = words.collect::<Vec<_>>().join(" ");
+    let digits = name.strip_prefix('#').unwrap_or(&name);
+    let is_number = !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit());
+    if name.is_empty() || is_number {
         return "a control".into();
     }
     let mut chars = name.chars();

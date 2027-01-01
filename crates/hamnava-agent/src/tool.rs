@@ -788,14 +788,33 @@ fn check_teamwork(call: &ToolCall) -> Result<(), AgentError> {
 /// Providers send `"input": {}` for a tool with no parameters, but a unit
 /// variant only parses from an absent or null `input`. `show_part` is the
 /// reverse: its only field is optional, and it parses from an empty object.
+/// The fields of `system_command` are turned into text, so that a number is
+/// a volume and anything wrong gets an error the model can plan again on.
 fn normalize_input(raw: &mut serde_json::Value) {
     let Some(obj) = raw.as_object_mut() else {
         return;
     };
+    let name = obj.get("name").and_then(serde_json::Value::as_str);
+    let is_system = name == Some("system_command");
+    let needs_object = is_system || name == Some("show_part");
     let input = obj.get("input");
-    if obj.get("name").and_then(serde_json::Value::as_str) == Some("show_part") {
+    if needs_object {
         if input.map_or(true, serde_json::Value::is_null) {
             obj.insert("input".into(), serde_json::json!({}));
+        }
+        let fields = obj
+            .get_mut("input")
+            .and_then(serde_json::Value::as_object_mut);
+        if let Some(fields) = fields.filter(|_| is_system) {
+            fields.entry("command").or_insert_with(|| "".into());
+            for field in ["command", "value"] {
+                if let Some(value) = fields.get_mut(field) {
+                    let left_out = field == "value" && value.is_null();
+                    if !left_out && !value.is_string() {
+                        *value = value.to_string().into();
+                    }
+                }
+            }
         }
     } else if input
         .and_then(serde_json::Value::as_object)
