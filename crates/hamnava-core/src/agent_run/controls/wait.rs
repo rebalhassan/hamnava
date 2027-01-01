@@ -8,6 +8,8 @@ use hamnava_agent::ControlState;
 
 use super::{
     names::{is_text, label, pick, Pick},
+    needs_picture,
+    text::{is_picture, pick_line},
     Controls, Seen, State, POLL,
 };
 use crate::control_map::{Control, ControlId};
@@ -65,10 +67,22 @@ impl Controls {
             Ok(seen) => seen,
             Err(reason) => return Look::NotYet(reason.trim_end_matches('.').to_owned()),
         };
-        if self.refresh(state, &seen.window.id, None).await.is_err() {
+        let read = self.refresh(state, &seen.window.id, None).await;
+        let mut found = read
+            .as_ref()
+            .map_or(Pick::None, |_| pick(&state.map, target));
+        let by_sight = found == Pick::None && needs_picture(&state.map, &read);
+        if by_sight {
+            if self.read_text(state, &seen.window).await.is_err() {
+                self.miss();
+                return Look::not_yet("the window could not be read");
+            }
+            found = pick_line(&state.map, target);
+        }
+        if read.is_err() && found == Pick::None && wanted == ControlState::Gone {
             return Look::not_yet("the window could not be read");
         }
-        let hit = match pick(&state.map, target) {
+        let hit = match found {
             Pick::One(id) | Pick::Close(id) => Some(id),
             Pick::None => None,
             Pick::Equal | Pick::Several => match wanted {
@@ -83,7 +97,11 @@ impl Controls {
             },
         };
         let look = match (hit, wanted) {
-            (None, ControlState::Gone) => self.is_gone(state, target, &seen).await,
+            (None, ControlState::Gone) => match self.is_gone(state, target, &seen).await {
+                // A picture can be read wrongly.
+                Look::Met(_) if by_sight => Look::Met("not seen in the window any more".into()),
+                look => look,
+            },
             (None, _) => {
                 self.miss();
                 Look::not_yet("it is not there")
@@ -114,6 +132,9 @@ impl Controls {
             None => state.place.window().map(str::to_owned),
         };
         if let Some(other) = other.filter(|other| *other != seen.window.id) {
+            if is_picture(&other) {
+                return Look::not_yet("it was seen in another window");
+            }
             match self.refresh(state, &other, None).await {
                 Ok(_) if pick(&state.map, target) != Pick::None => {
                     return Look::not_yet("it is still there, behind the window in front")

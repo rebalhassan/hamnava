@@ -3277,7 +3277,8 @@ mod tests {
             self.native.lock().unwrap().is_some()
         }
         fn monitor_bounds(&self, monitor: u32) -> Option<hamnava_platform::MonitorBounds> {
-            (monitor == 0).then_some(hamnava_platform::MonitorBounds {
+            // 42 is the screen of `FixedFrameCapturer`.
+            matches!(monitor, 0 | 42).then_some(hamnava_platform::MonitorBounds {
                 x: 0,
                 y: 0,
                 width: 1000,

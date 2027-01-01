@@ -87,10 +87,10 @@ impl Actuator {
         let controls = self.controls.as_ref().ok_or(NO_CONTROLS)?;
         let aim = match controls.target(target).await? {
             Found::Control(aim) => aim,
-            Found::NotInMap(window) if action == ControlAction::Press => {
-                return self.press_by_sight(call, target, &window.id).await;
+            Found::NotInMap(window, frame) if action == ControlAction::Press => {
+                return self.press_by_sight(call, target, &window.id, frame).await;
             }
-            Found::NotInMap(_) => {
+            Found::NotInMap(..) => {
                 return Err("No control has that name here. Nothing was done.".into())
             }
         };
@@ -102,8 +102,18 @@ impl Actuator {
         }
         // The window can have changed while the control was looked for.
         self.safety.guard_control(call, &aim.window.id).await?;
-        let verb = verb(action);
-        let done = match controls.act(&aim, verb, text).await? {
+        if aim.is_line() && !matches!(action, ControlAction::Press | ControlAction::Select) {
+            return Err(
+                "That is text in the window's picture; it can only be pressed. Nothing was done."
+                    .into(),
+            );
+        }
+        let used = if aim.is_line() {
+            ActOutcome::Unsupported
+        } else {
+            controls.act(&aim, verb(action), text).await?
+        };
+        let done = match used {
             ActOutcome::Unsupported => {
                 let done = self.use_by_input(&aim, action, text).await?;
                 controls.after_act(&aim).await;
@@ -201,9 +211,7 @@ impl Actuator {
     /// Clicks the middle of a control that was just read.
     async fn click_control(&self, aim: &Aim) -> Result<(), String> {
         let click = self.click_at(aim.node.bounds).await?;
-        let hit = self.hit(aim).await;
-        let native = self.platform.requires_input_safety();
-        if hit == Hit::Elsewhere || (hit == Hit::Unknown && native) {
+        if !self.may_click(self.hit(aim).await) {
             return Err("Something else may be in front of that control. Nothing was done.".into());
         }
         self.click_in(&click, &aim.window.id).await
@@ -239,16 +247,7 @@ impl Actuator {
                 // Only a capture tells which screen is in use.
                 let _ = self.observe().await;
             }
-            let monitor = *self
-                .monitor
-                .lock()
-                .map_err(|_| "capture monitor unavailable")?;
-            let platform = std::sync::Arc::clone(&self.platform);
-            // xcap enumeration blocks; keep it off the runtime workers.
-            let screen = tokio::task::spawn_blocking(move || platform.monitor_bounds(monitor))
-                .await
-                .ok()
-                .flatten();
+            let (monitor, screen) = self.screen().await?;
             if let Some((u, v)) = screen.and_then(|screen| part_of(screen, (x, y))) {
                 return Ok(ToolCall::Click {
                     u,
@@ -262,9 +261,62 @@ impl Actuator {
         Err("That control is not on the screen Hamnava sees. Nothing was done.".into())
     }
 
+    /// The screen of the last capture, and where it is.
+    async fn screen(&self) -> Result<(u32, Option<MonitorBounds>), String> {
+        let monitor = *self
+            .monitor
+            .lock()
+            .map_err(|_| "capture monitor unavailable")?;
+        let platform = std::sync::Arc::clone(&self.platform);
+        // xcap enumeration blocks; keep it off the runtime workers.
+        let screen = tokio::task::spawn_blocking(move || platform.monitor_bounds(monitor))
+            .await
+            .ok()
+            .flatten();
+        Ok((monitor, screen))
+    }
+
+    /// Where a click that was found by sight lands.
+    async fn point_of(&self, click: &ToolCall) -> Result<(i64, i64), String> {
+        let (_, screen) = self.screen().await?;
+        let (ToolCall::Click { u, v, .. }, Some(screen)) = (click, screen) else {
+            return Err("The screen is not known. Nothing was done.".into());
+        };
+        // In range: the fractions are between 0 and 1.
+        #[allow(clippy::cast_possible_truncation)]
+        let along = |start: i32, size: u32, part: f64| {
+            i64::from(start) + (f64::from(size) * part.clamp(0.0, 1.0)) as i64
+        };
+        Ok((
+            along(screen.x, screen.width, *u),
+            along(screen.y, screen.height, *v),
+        ))
+    }
+
+    /// Windows answers nothing where Hamnava itself is on top, so there only
+    /// a certain answer will do.
+    fn may_click(&self, hit: Hit) -> bool {
+        match hit {
+            Hit::Target => true,
+            Hit::Elsewhere => false,
+            Hit::Unknown => !self.platform.requires_input_safety(),
+        }
+    }
+
     /// Asks the system what is at the middle of a control.
     async fn hit(&self, aim: &Aim) -> Hit {
-        let (x, y) = middle(aim.node.bounds);
+        // A line is drawn on some larger control of the same window.
+        let around = if aim.is_line() {
+            aim.frame
+        } else {
+            Some(aim.node.bounds)
+        };
+        self.hit_at(middle(aim.node.bounds), around).await
+    }
+
+    /// Whether what is at a point lies inside `around`. Where that is not
+    /// known, any other program's element counts.
+    async fn hit_at(&self, (x, y): (i64, i64), around: Option<MonitorBounds>) -> Hit {
         let (Some(windows), Ok(x), Ok(y)) =
             (self.platform.windows(), i32::try_from(x), i32::try_from(y))
         else {
@@ -277,7 +329,7 @@ impl Actuator {
             found = windows.element_at(x, y).await;
         }
         match found {
-            Ok(Some(there)) if is_inside(there, aim.node.bounds, EDGE) => Hit::Target,
+            Ok(Some(there)) if is_inside(there, around.unwrap_or(there), EDGE) => Hit::Target,
             Ok(Some(_)) => Hit::Elsewhere,
             Ok(None) | Err(_) => Hit::Unknown,
         }
@@ -289,11 +341,17 @@ impl Actuator {
         call: &ToolCall,
         target: &str,
         window_id: &str,
+        frame: Option<MonitorBounds>,
     ) -> Result<String, String> {
         let click = self
             .locate_by_sight(target, ClickButton::Left, ClickCount::One)
             .await
             .map_err(|_| "No control has that name here, and it was not seen on the screen either. Nothing was done.")?;
+        let point = self.point_of(&click).await?;
+        let is_outside = frame.is_some_and(|frame| part_of(frame, point).is_none());
+        if is_outside || !self.may_click(self.hit_at(point, frame).await) {
+            return Err("No control has that name here, and what was seen may be outside the window. Nothing was done.".into());
+        }
         self.safety.guard_control(call, window_id).await?;
         self.click_in(&click, window_id).await?;
         Ok("sent: clicked where it was seen on the screen".into())

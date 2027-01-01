@@ -11,6 +11,7 @@ mod front;
 mod names;
 mod place;
 mod system;
+mod text;
 mod wait;
 
 use std::{
@@ -23,14 +24,15 @@ use std::{
 };
 
 use hamnava_platform::{
-    ActOutcome, ControlNode, ControlSource, ControlTarget, ControlVerb, PlatformBackend,
-    PlatformError, WindowControls,
+    ActOutcome, ControlNode, ControlOrigin, ControlRole, ControlSource, ControlTarget, ControlVerb,
+    MonitorBounds, PlatformBackend, PlatformError, WindowControls,
 };
-use tokio::sync::{Mutex, MutexGuard};
+use tokio::sync::Mutex;
 
 use self::{
     names::{is_number, label, pick, Pick},
     place::Place,
+    text::{is_line, pick_line},
 };
 use crate::{
     agent_safety::{FrontWindow, LiveSafety},
@@ -95,9 +97,16 @@ struct Aim {
     node: ControlNode,
     /// Its number, kind and name, such as `#63 button "Save"`.
     label: String,
+    /// Where the window is, when its controls could be read.
+    frame: Option<MonitorBounds>,
 }
 
 impl Aim {
+    /// Whether it is a line in a picture, which can only be clicked.
+    fn is_line(&self) -> bool {
+        self.node.origin == ControlOrigin::RecognisedText
+    }
+
     fn target(&self) -> ControlTarget {
         ControlTarget {
             window_id: self.window.id.clone(),
@@ -110,8 +119,9 @@ impl Aim {
 
 enum Found {
     Control(Box<Aim>),
-    /// Nothing in this window is called that.
-    NotInMap(FrontWindow),
+    /// Nothing in this window is called that. Also where the window is, when
+    /// its controls could be read.
+    NotInMap(FrontWindow, Option<MonitorBounds>),
 }
 
 /// The window in front and the ids of all that are open.
@@ -243,32 +253,61 @@ impl Controls {
 
     /// Answers `find_control`.
     pub(super) async fn find(&self, query: &str) -> Result<String, String> {
-        let state = self.look_again().await?;
-        let found = state.map.find(query);
-        self.note(found);
+        let mut state = self.state.lock().await;
+        let (window, read) = self.look_again(&mut state).await?;
+        let mut found = read.as_ref().ok().map(|()| state.map.find(query));
+        if needs_picture(&state.map, &read) && self.read_text(&mut state, &window).await.is_ok() {
+            let lines = state.map.find(query);
+            found = match found {
+                Some(found) if found.starts_with('#') && lines.starts_with('#') => {
+                    Some(format!("{found}\n{lines}"))
+                }
+                Some(found) if found.starts_with('#') => Some(found),
+                _ => Some(lines),
+            };
+        }
+        self.note(found.ok_or_else(|| read.err().unwrap_or_default())?);
         Ok("searched the window in front".into())
     }
 
     /// Answers `show_part`.
     pub(super) async fn part(&self, id: Option<&str>, request: &str) -> Result<String, String> {
-        let id = id
+        let number = id
             .map(str::parse::<ControlId>)
             .transpose()
             .map_err(|_| "show_part needs a number such as #51")?;
-        let state = self.look_again().await?;
-        let part = state.map.part(id, request)?;
-        self.note(part);
+        let mut state = self.state.lock().await;
+        let (window, read) = self.look_again(&mut state).await?;
+        let wants_line = id.is_some_and(|id| is_line(&state.map, id));
+        let mut part = match &read {
+            Ok(()) if !wants_line => Some(state.map.part(number, request)?),
+            _ => None,
+        };
+        if needs_picture(&state.map, &read)
+            && (wants_line || number.is_none())
+            && self.read_text(&mut state, &window).await.is_ok()
+        {
+            let lines = state.map.part(number, request)?;
+            part = Some(part.map_or_else(
+                || lines.clone(),
+                |part| format!("{part}\nText in its picture:\n{lines}"),
+            ));
+        }
+        let unread = || read.err().unwrap_or_else(|| "it could not be read".into());
+        self.note(part.ok_or_else(unread)?);
         Ok("read the window in front".into())
     }
 
     /// Reads the window in front because the agent asked to see it, whichever
-    /// it is now.
-    async fn look_again(&self) -> Result<MutexGuard<'_, State>, String> {
-        let mut state = self.state.lock().await;
+    /// it is now, and says whether its controls could be read.
+    async fn look_again(
+        &self,
+        state: &mut State,
+    ) -> Result<(FrontWindow, Result<(), String>), String> {
         let seen = self.look_at_front(&state.place, false).await?;
-        self.refresh(&mut state, &seen.window.id, None).await?;
+        let read = self.refresh(state, &seen.window.id, None).await;
         state.place.settle(&seen.window, seen.open);
-        Ok(state)
+        Ok((seen.window, read.map(|_| ())))
     }
 
     /// The control a planned step means, freshly read. A name may take up to
@@ -286,9 +325,20 @@ impl Controls {
             }
             tokio::time::sleep(POLL).await;
         };
+        let mut found = found;
+        let frame = found.as_ref().ok().and_then(|_| frame(&state.map));
+        if matches!(found, Ok(Pick::None) | Err(_))
+            && (!is_number(target) || is_line(&state.map, target))
+            && needs_picture(&state.map, &found)
+            && self.read_text(&mut state, &seen.window).await.is_ok()
+        {
+            found = Ok(pick_line(&state.map, target));
+        }
         let found = match found {
-            Ok(Pick::One(id)) => aim(&state.map, id, &seen.window)
-                .map_or_else(|| Found::NotInMap(seen.window.clone()), Found::Control),
+            Ok(Pick::One(id)) => aim(&state.map, id, &seen.window, frame).map_or_else(
+                || Found::NotInMap(seen.window.clone(), frame),
+                Found::Control,
+            ),
             Ok(Pick::Equal | Pick::Several) => {
                 self.miss();
                 self.note(state.map.find(target));
@@ -311,7 +361,7 @@ impl Controls {
             }
             Ok(Pick::None) | Err(_) => {
                 self.miss();
-                Found::NotInMap(seen.window.clone())
+                Found::NotInMap(seen.window.clone(), frame)
             }
         };
         state.place.settle(&seen.window, seen.open);
@@ -338,8 +388,16 @@ impl Controls {
         {
             return Ok(None);
         }
-        match pick(&state.map, target) {
-            Pick::One(id) => Ok(aim(&state.map, id, &seen.window)),
+        let frame = frame(&state.map);
+        let mut found = pick(&state.map, target);
+        if found == Pick::None
+            && state.map.blind()
+            && self.read_text(&mut state, &seen.window).await.is_ok()
+        {
+            found = pick_line(&state.map, target);
+        }
+        match found {
+            Pick::One(id) => Ok(aim(&state.map, id, &seen.window, frame)),
             Pick::Equal => {
                 self.miss();
                 self.note(state.map.find(target));
@@ -470,7 +528,10 @@ fn is_quiet(diff: &Diff) -> bool {
 /// The part that holds `id`, when reading the whole window takes long.
 fn slow_part<'map>(map: &'map ControlMap, window_id: &str, id: ControlId) -> Option<&'map Control> {
     let window = map.current()?;
-    if window.window_id != window_id || window.read_ms <= SLOW_READ_MS {
+    if window.window_id != window_id
+        || window.read_ms <= SLOW_READ_MS
+        || map.window_of(id) != Some(window_id)
+    {
         return None;
     }
     let control = map.get(id)?;
@@ -482,14 +543,34 @@ fn slow_part<'map>(map: &'map ControlMap, window_id: &str, id: ControlId) -> Opt
         .or(Some(control))
 }
 
-fn aim(map: &ControlMap, id: ControlId, window: &FrontWindow) -> Option<Box<Aim>> {
+fn aim(
+    map: &ControlMap,
+    id: ControlId,
+    window: &FrontWindow,
+    frame: Option<MonitorBounds>,
+) -> Option<Box<Aim>> {
     let control = map.get(id)?;
     Some(Box::new(Aim {
         window: window.clone(),
         id,
         node: control.node.clone(),
         label: label(&map.line(id)).to_string(),
+        frame,
     }))
+}
+
+/// Where the current window is.
+fn frame(map: &ControlMap) -> Option<MonitorBounds> {
+    let outer = map.children(None);
+    let window = outer.first()?;
+    matches!(window.node.role, ControlRole::Window | ControlRole::Dialog)
+        .then_some(window.node.bounds)
+}
+
+/// Whether the picture of a window says more than its controls: they could
+/// not be read, or there are too few. Otherwise no picture is taken.
+fn needs_picture<T>(map: &ControlMap, read: &Result<T, String>) -> bool {
+    read.is_err() || map.blind()
 }
 
 /// What a platform error says, without its prefix.

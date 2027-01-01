@@ -22,6 +22,8 @@ pub(super) struct FakeControls {
     reads: Arc<Mutex<HashMap<String, VecDeque<Read>>>>,
     /// Answers to part reads; without one the part is as it was read last.
     parts: Arc<Mutex<VecDeque<Read>>>,
+    /// The lines in the picture of any window; an error without any.
+    text: Option<Vec<ControlNode>>,
     /// Answers to actions; `Sent` when none is left.
     outcomes: Arc<Mutex<VecDeque<Acted>>>,
     /// `read:editor`, `part:editor`, `act:Press:Save:None` and so on.
@@ -144,6 +146,12 @@ impl ControlSource for FakeSource {
             Ok(read)
         });
         read.map_err(PlatformError::Unavailable)
+    }
+
+    async fn recognise_text(&self, window_id: &str) -> Result<Vec<ControlNode>, PlatformError> {
+        self.log(format!("text:{window_id}"));
+        let lines = self.fake.text.clone();
+        lines.ok_or_else(|| PlatformError::Unavailable("the window is not in front".into()))
     }
 
     async fn act(
@@ -1024,7 +1032,14 @@ async fn a_name_without_a_control_is_looked_for_by_sight() {
         ]),
         call("done", json!({"summary": "finished"})),
     ];
-    let fake = FakeControls::of(app());
+    let fake = FakeControls::of(with(app(), |nodes| {
+        nodes[0].bounds = MonitorBounds {
+            x: 0,
+            y: 0,
+            width: 1000,
+            height: 1000,
+        };
+    }));
     let options = FocusOptions {
         controls: Some(fake.clone()),
         always_allow_input: true,
@@ -1035,4 +1050,171 @@ async fn a_name_without_a_control_is_looked_for_by_sight() {
     assert_eq!(fake.logged("act:").len(), 0);
     let outcome = run.summary.rows[0].outcome.as_deref().unwrap();
     assert!(outcome.contains("sent: clicked where it was seen"));
+}
+
+/// A game: one picture, and two lines in it.
+fn game() -> FakeControls {
+    let mut play = node(i32::MIN, None, ControlRole::Text, "Play  now\n");
+    play.bounds = MonitorBounds {
+        x: 400,
+        y: 400,
+        width: 200,
+        height: 20,
+    };
+    let menu = node(i32::MIN + 1, None, ControlRole::Text, "File Edit View");
+    let mut fake = FakeControls::of(vec![node(1, None, ControlRole::Window, "Game")]);
+    fake.text = Some(vec![play, menu]);
+    fake
+}
+
+#[tokio::test]
+async fn a_blind_window_uses_text_before_vision() {
+    let run = steps(game(), vec![use_control("Play now button", "press")]).await;
+    assert_eq!((run.clicks(), run.acts().len()), (1, 0));
+    assert!(run
+        .outcome(0)
+        .contains("sent: clicked #2 text \"Play now\""));
+    // A word in a longer line is no button.
+    let run = steps(game(), vec![use_control("Edit", "press")]).await;
+    assert_eq!(run.clicks(), 0);
+}
+
+#[tokio::test]
+async fn readable_windows_never_run_text_recognition() {
+    let mut fake = FakeControls::of(app());
+    fake.text = Some(Vec::new());
+    let run = run_batches(
+        fake,
+        capturing(),
+        "editor",
+        vec![
+            vec![("find_control", json!({"query": "Nowhere"}))],
+            vec![("show_part", json!({}))],
+            vec![wait_for("Nowhere", "appears", 100)],
+            vec![fill("Nowhere", "x")],
+            vec![use_control("Save", "press")],
+        ],
+    )
+    .await;
+    assert_eq!(run.fake.logged("text:").len(), 0);
+}
+
+#[tokio::test]
+async fn a_line_keeps_its_number_and_can_only_be_pressed() {
+    let run = run_batches(
+        game(),
+        FocusOptions::default(),
+        "editor",
+        vec![
+            vec![("find_control", json!({"query": "play"}))],
+            vec![use_control("#2", "press")],
+            vec![fill("#2", "x")],
+        ],
+    )
+    .await;
+    assert_eq!(run.clicks(), 1);
+    assert!(run.outcome(1).contains("clicked #2"));
+    assert!(run.outcome(2).contains("only be pressed"));
+}
+
+#[tokio::test]
+async fn a_line_under_another_window_is_not_clicked() {
+    let mut fake = game();
+    fake.hit = Some(MonitorBounds {
+        x: -50,
+        y: 0,
+        width: 600,
+        height: 600,
+    });
+    let run = steps(fake, vec![use_control("Play now", "press")]).await;
+    assert_eq!(run.clicks(), 0);
+    assert!(run.outcome(0).contains("in front of that control"));
+}
+
+#[tokio::test]
+async fn a_window_that_cannot_be_read_falls_back_to_its_text() {
+    let mut fake = game();
+    fake.reads = Arc::default();
+    let fake = fake.then_read("editor", Err("busy".into()));
+    let run = run_batches(
+        fake,
+        capturing(),
+        "editor",
+        vec![
+            vec![("find_control", json!({"query": "play"}))],
+            vec![wait_for("Play now", "gone", 100)],
+            vec![wait_for("Play now", "appears", 100)],
+        ],
+    )
+    .await;
+    assert!(run.outcome(0).starts_with("executed"));
+    assert!(run.outcome(1).contains("still there"));
+    assert!(run.outcome(2).contains("is there"));
+    assert!(!run.prompt().contains("Screen now:"));
+    assert!(run.run.mock.last_request().unwrap().image.is_some());
+}
+
+#[tokio::test]
+async fn no_picture_is_read_on_a_lock_screen() {
+    let mut fake = game().with_window("lock", "LockApp");
+    fake.text = Some(Vec::new());
+    let run = run_batches(
+        fake,
+        FocusOptions::default(),
+        "lock",
+        vec![
+            vec![("find_control", json!({"query": "play"}))],
+            vec![wait_for("Play now", "appears", 100)],
+        ],
+    )
+    .await;
+    assert_eq!(run.fake.log.lock().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn a_line_is_not_clicked_when_the_system_cannot_say_what_is_there() {
+    // Windows answers nothing where Hamnava's own window is on top.
+    let run = run_batches(
+        game(),
+        native(),
+        "editor",
+        vec![vec![use_control("Play now", "press")]],
+    )
+    .await;
+    assert_eq!(run.clicks(), 0);
+    assert!(run.outcome(0).contains("in front of that control"));
+}
+
+#[tokio::test]
+async fn a_place_seen_outside_the_window_is_not_clicked() {
+    // The window ends at 300, and the vision model points at 500.
+    let nodes = with(app(), |nodes| {
+        nodes[0].bounds = MonitorBounds {
+            x: 0,
+            y: 0,
+            width: 300,
+            height: 300,
+        };
+    });
+    let script = vec![
+        batch(vec![use_control("Round knob", "press")]),
+        MockResponse::Events(vec![
+            ChatEvent::TextDelta {
+                text: r#"{"found":true,"u":0.5,"v":0.5}"#.into(),
+            },
+            ChatEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            },
+        ]),
+        call("done", json!({"summary": "finished"})),
+    ];
+    let options = FocusOptions {
+        controls: Some(FakeControls::of(nodes)),
+        always_allow_input: true,
+        ..capturing()
+    };
+    let run = drive_desktop(true, true, "editor", options, script).await;
+    assert_eq!(run.events.len(), 0);
+    let outcome = run.summary.rows[0].outcome.as_deref().unwrap();
+    assert!(outcome.contains("outside the window"), "{outcome}");
 }
