@@ -18,19 +18,40 @@ mod capture;
 #[cfg(target_os = "macos")]
 mod launch;
 #[cfg(target_os = "macos")]
+mod main_thread;
+#[cfg(target_os = "macos")]
 mod pointer;
 #[cfg(target_os = "macos")]
+mod process;
+#[cfg(target_os = "macos")]
 mod windows_list;
+
+// Not offered yet: `controls()` and `system()` still return `None`.
+#[allow(dead_code)]
+mod controls;
+#[allow(dead_code)]
+mod system;
+#[allow(dead_code)]
+mod text;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod undone;
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+mod volume;
 
 // Partly gated: off macOS only their tests use the pure half.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod elements;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod frame;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod hotkey;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod input;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod input_safety;
+#[cfg(all(test, target_os = "macos"))]
+mod live;
 
 use hamnava_platform::{
     AppLauncher, BackendProbe, Capability, CapabilityStatus, HotkeyRegistrar, InputInjector,

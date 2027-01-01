@@ -12,6 +12,7 @@ mod hold;
 pub use hold::{HotkeyEdge, HotkeyHold};
 mod system;
 mod tier;
+pub mod worker;
 
 pub use accelerator::{canonical_shortcuts, Accelerator, AcceleratorError, Key, Modifiers};
 pub use capability::{

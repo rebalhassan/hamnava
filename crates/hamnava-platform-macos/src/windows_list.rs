@@ -19,14 +19,15 @@ use core_foundation::string::{CFString, CFStringRef};
 use core_graphics::geometry::CGRect;
 use core_graphics::window::{
     copy_window_info, kCGNullWindowID, kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer,
-    kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly, kCGWindowName,
-    kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID,
+    kCGWindowListExcludeDesktopElements, kCGWindowListOptionAll, kCGWindowListOptionOnScreenOnly,
+    kCGWindowName, kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID, CGWindowListOption,
 };
 use hamnava_platform::{
     InputSafetySnapshot, MonitorBounds, PlatformError, WindowManager, WindowSummary,
 };
 
-use crate::ax::{frontmost, is_own, items, require_permission, within, Element, Frame};
+use crate::ax::{frontmost, is_own, items, require_permission, within, Element};
+use crate::frame::Frame;
 
 /// Window control through `CoreGraphics` and Accessibility.
 #[derive(Debug, Default)]
@@ -35,6 +36,8 @@ pub struct MacWindowManager;
 /// Another app's ordinary window, as `CoreGraphics` reports it.
 #[derive(Debug, Clone)]
 pub struct Window {
+    /// 0 is the normal one; menus and overlays are above it.
+    pub layer: i32,
     pub pid: i32,
     pub number: u32,
     pub app: String,
@@ -54,7 +57,8 @@ fn unavailable(message: &str) -> PlatformError {
     PlatformError::Unavailable(message.into())
 }
 
-fn parse_id(id: &str) -> Option<(i32, u32)> {
+/// Process id and window number.
+pub fn parse_id(id: &str) -> Option<(i32, u32)> {
     let (pid, number) = id.split_once(':')?;
     let pid = pid.parse().ok().filter(|pid| *pid > 0)?;
     Some((pid, number.parse().ok()?))
@@ -62,8 +66,24 @@ fn parse_id(id: &str) -> Option<(i32, u32)> {
 
 /// Visible windows on the normal layer, front to back, without our own.
 pub fn on_screen() -> Result<Vec<Window>, PlatformError> {
+    let mut windows = all_on_screen()?;
+    windows.retain(|window| window.layer == 0 && !is_own(window.pid));
+    Ok(windows)
+}
+
+/// Every visible window, front to back: menus, overlays and our own too.
+pub fn all_on_screen() -> Result<Vec<Window>, PlatformError> {
+    windows_with(kCGWindowListOptionOnScreenOnly)
+}
+
+/// Every window there is, minimized ones and those of other Spaces too.
+pub fn all_anywhere() -> Result<Vec<Window>, PlatformError> {
+    windows_with(kCGWindowListOptionAll)
+}
+
+fn windows_with(options: CGWindowListOption) -> Result<Vec<Window>, PlatformError> {
     let list = copy_window_info(
-        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+        options | kCGWindowListExcludeDesktopElements,
         kCGNullWindowID,
     )
     .ok_or_else(|| unavailable("macOS couldn't list the windows"))?;
@@ -91,12 +111,13 @@ fn window(info: &CFDictionary) -> Option<Window> {
     let invisible = number_of(alpha)
         .and_then(|alpha| alpha.to_f64())
         .is_some_and(|alpha| alpha <= 0.0);
-    if number_of(layer)?.to_i32()? != 0 || invisible {
+    if invisible {
         return None;
     }
-    let pid = number_of(pid)?.to_i32().filter(|pid| !is_own(*pid))?;
+    let pid = number_of(pid)?.to_i32()?;
     let rect = CGRect::from_dict_representation(&field(info, bounds)?.downcast()?)?;
     Some(Window {
+        layer: number_of(layer)?.to_i32()?,
         pid,
         number: u32::try_from(number_of(number)?.to_i64()?).ok()?,
         app: text_of(app).filter(|app| !app.is_empty())?,
@@ -165,10 +186,53 @@ fn foreground_id(deadline: Instant) -> Result<Option<String>, PlatformError> {
     let Some((pid, app)) = frontmost(deadline)? else {
         return Ok(None);
     };
+    focused_id(pid, &app)
+}
+
+/// The id of the window that an app works on now: a sheet or a panel in front of
+/// its main window, or that one.
+pub fn focused_id(pid: i32, app: &Element) -> Result<Option<String>, PlatformError> {
     let Some(window) = app.element(kAXFocusedWindowAttribute)? else {
         return Ok(None);
     };
     Ok(listed(&on_screen()?, pid, &window)?.map(Window::id))
+}
+
+/// The Accessibility window behind a listed window of `pid`.
+///
+/// An open Save panel is a sheet that the app does not list, but names as its
+/// focused window, and it is matched by its frame like any window (question 5 of
+/// `docs/notes/mac-live-checks.md`).
+pub fn ax_window(
+    windows: &[Window],
+    pid: i32,
+    number: u32,
+    deadline: Instant,
+) -> Result<Element, PlatformError> {
+    let app = Element::application(pid, deadline)?;
+    let is_it = |window: &Element| {
+        Ok::<_, PlatformError>(
+            listed(windows, pid, window)?.is_some_and(|found| found.number == number),
+        )
+    };
+    let mut matches = Vec::new();
+    for window in app.elements(kAXWindowsAttribute)? {
+        if is_it(&window)? {
+            matches.push(window);
+        }
+    }
+    if matches.is_empty() {
+        if let Some(window) = app.element(kAXFocusedWindowAttribute)? {
+            if is_it(&window)? {
+                matches.push(window);
+            }
+        }
+    }
+    match matches.pop() {
+        Some(only) if matches.is_empty() => Ok(only),
+        None => Err(unavailable("the window is gone or minimized")),
+        Some(_) => Err(unavailable("that window can't be told apart from another")),
+    }
 }
 
 fn focus_window(pid: i32, number: u32, deadline: Instant) -> Result<(), PlatformError> {
@@ -183,15 +247,7 @@ fn focus_window(pid: i32, number: u32, deadline: Instant) -> Result<(), Platform
         return Ok(());
     }
     let app = Element::application(pid, deadline)?;
-    let mut matches = Vec::new();
-    for window in app.elements(kAXWindowsAttribute)? {
-        if listed(&windows, pid, &window)?.is_some_and(|found| found.number == number) {
-            matches.push(window);
-        }
-    }
-    let [window] = matches.as_slice() else {
-        return Err(unavailable("that window can't be told apart from another"));
-    };
+    let window = ax_window(&windows, pid, number, deadline)?;
     // Apps may refuse any one of these and still end up in front, so the check
     // below decides, not their results.
     let _ = window.set_true(kAXMainAttribute);
@@ -260,6 +316,7 @@ mod tests {
 
     fn at(number: u32, x: f64, title: &str) -> Window {
         Window {
+            layer: 0,
             pid: 7,
             number,
             app: "App".into(),

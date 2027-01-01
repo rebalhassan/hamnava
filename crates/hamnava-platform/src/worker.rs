@@ -1,4 +1,6 @@
-//! One thread that owns every live control, and runs one job at a time.
+//! One thread that owns what may not leave it, such as the live controls of other
+//! apps, and runs one job at a time. Here is also decided whether a job may still
+//! act when its caller has stopped waiting.
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -8,14 +10,15 @@ use std::{
     time::Duration,
 };
 
-use hamnava_platform::PlatformError;
 use tokio::sync::{oneshot, Semaphore};
+
+use crate::PlatformError;
 
 type Job<S> = Box<dyn FnOnce(&mut S) + Send>;
 
 /// Why a job has no result.
 #[derive(Debug)]
-pub(super) enum Failure {
+pub enum Failure {
     /// It did not run, or it ran and failed with this reason.
     Refused(PlatformError),
     /// The wait ended before the job acted, and now it will not.
@@ -26,18 +29,40 @@ pub(super) enum Failure {
 
 /// What a job knows of its caller. Whoever takes the one claim first decides:
 /// the job acts, or the caller leaves and the job must not act any more.
-#[derive(Default)]
-pub(super) struct Caller(Arc<AtomicBool>);
+///
+/// # Examples
+/// ```
+/// use hamnava_platform::worker::Caller;
+///
+/// let caller = Caller::default();
+/// assert!(!caller.gone());
+/// assert!(caller.begin_action());
+/// assert!(!caller.begin_action(), "one job acts once");
+/// ```
+#[derive(Debug, Default)]
+pub struct Caller(Arc<AtomicBool>);
 
 impl Caller {
     /// Whether the caller has left, for a job that has not begun to act.
-    pub(super) fn gone(&self) -> bool {
+    ///
+    /// # Examples
+    /// ```
+    /// assert!(!hamnava_platform::worker::Caller::default().gone());
+    /// ```
+    #[must_use]
+    pub fn gone(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
 
     /// Call this right before the one step that changes something. False means
     /// that the caller has left: change nothing.
-    pub(super) fn begin_action(&self) -> bool {
+    ///
+    /// # Examples
+    /// ```
+    /// assert!(hamnava_platform::worker::Caller::default().begin_action());
+    /// ```
+    #[must_use]
+    pub fn begin_action(&self) -> bool {
         !self.0.swap(true, Ordering::AcqRel)
     }
 }
@@ -60,16 +85,41 @@ impl Drop for Waiting {
 
 /// Runs jobs on one thread, which starts with the first job and ends when this
 /// is dropped. `S` is built, used and dropped on that thread only.
-pub(super) struct Worker<S> {
+///
+/// # Examples
+/// ```
+/// use hamnava_platform::worker::Worker;
+///
+/// let worker: Worker<Vec<u8>> = Worker::new("controls");
+/// # let _ = worker;
+/// ```
+pub struct Worker<S> {
+    name: &'static str,
     jobs: Mutex<Option<SyncSender<Job<S>>>>,
     /// Held from the moment a job is accepted until it has returned, so a stuck
     /// app makes later jobs fail at once instead of queueing behind it.
     free: Arc<Semaphore>,
 }
 
+impl<S> std::fmt::Debug for Worker<S> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Worker").finish_non_exhaustive()
+    }
+}
+
 impl<S: Default + 'static> Worker<S> {
-    pub(super) fn new() -> Self {
+    /// Starts nothing yet: the thread comes with the first job. `name` says in the
+    /// plural what the jobs are for, in the thread's name and in "... are busy".
+    ///
+    /// # Examples
+    /// ```
+    /// let worker = hamnava_platform::worker::Worker::<()>::new("controls");
+    /// # let _ = worker;
+    /// ```
+    #[must_use]
+    pub fn new(name: &'static str) -> Self {
         Self {
+            name,
             jobs: Mutex::new(None),
             free: Arc::new(Semaphore::new(1)),
         }
@@ -77,14 +127,34 @@ impl<S: Default + 'static> Worker<S> {
 
     /// Runs `job` and waits at most `wait` for its result. A job that changes
     /// something asks its [`Caller`] right before it does.
-    pub(super) async fn run<T: Send + 'static>(
+    ///
+    /// # Errors
+    /// Returns a [`Failure`] that tells a job that did nothing from one whose
+    /// result is not known.
+    ///
+    /// # Examples
+    /// ```
+    /// # #[tokio::main]
+    /// # async fn main() {
+    /// use std::time::Duration;
+    /// use hamnava_platform::worker::Worker;
+    ///
+    /// let worker: Worker<u32> = Worker::new("controls");
+    /// let count = worker.run(Duration::from_secs(5), |count, _| {
+    ///     *count += 1;
+    ///     Ok(*count)
+    /// });
+    /// assert_eq!(count.await.unwrap(), 1);
+    /// # }
+    /// ```
+    pub async fn run<T: Send + 'static>(
         &self,
         wait: Duration,
         job: impl FnOnce(&mut S, &Caller) -> Result<T, PlatformError> + Send + 'static,
     ) -> Result<T, Failure> {
         let permit = Arc::clone(&self.free)
             .try_acquire_owned()
-            .map_err(|_| Failure::Refused(busy()))?;
+            .map_err(|_| Failure::Refused(self.busy()))?;
         let (reply, answer) = oneshot::channel();
         let caller = Caller::default();
         let waiting = Waiting(Arc::clone(&caller.0));
@@ -106,11 +176,11 @@ impl<S: Default + 'static> Worker<S> {
     }
 
     fn submit(&self, job: Job<S>) -> Result<(), PlatformError> {
-        let mut jobs = self.jobs.lock().map_err(|_| stopped())?;
+        let mut jobs = self.jobs.lock().map_err(|_| self.stopped())?;
         let job = match jobs.as_ref() {
             Some(sender) => match sender.try_send(job) {
                 Ok(()) => return Ok(()),
-                Err(TrySendError::Full(_)) => return Err(busy()),
+                Err(TrySendError::Full(_)) => return Err(self.busy()),
                 // A crashed job ended the thread: start a new one.
                 Err(TrySendError::Disconnected(job)) => job,
             },
@@ -118,28 +188,28 @@ impl<S: Default + 'static> Worker<S> {
         };
         let (sender, receiver) = sync_channel::<Job<S>>(1);
         // Not joined on drop: a stuck app could hold that up. The closed channel
-        // ends the thread, and UI Automation's own deadlines bound its last call.
+        // ends the thread, and the system's own time limits bound its last call.
         std::thread::Builder::new()
-            .name("hamnava-controls".into())
+            .name(format!("hamnava-{}", self.name.replace(' ', "-")))
             .spawn(move || {
                 let mut state = S::default();
                 while let Ok(job) = receiver.recv() {
                     job(&mut state);
                 }
             })?;
-        sender.try_send(job).map_err(|_| stopped())?;
+        sender.try_send(job).map_err(|_| self.stopped())?;
         *jobs = Some(sender);
         drop(jobs);
         Ok(())
     }
-}
 
-fn busy() -> PlatformError {
-    PlatformError::Unavailable("controls are busy".into())
-}
+    fn busy(&self) -> PlatformError {
+        PlatformError::Unavailable(format!("{} are busy", self.name))
+    }
 
-fn stopped() -> PlatformError {
-    PlatformError::Unavailable("the controls reader stopped".into())
+    fn stopped(&self) -> PlatformError {
+        PlatformError::Unavailable(format!("the thread for the {} stopped", self.name))
+    }
 }
 
 #[cfg(test)]
@@ -150,12 +220,12 @@ mod tests {
     const LONG: Duration = Duration::from_secs(5);
 
     fn worker() -> Worker<()> {
-        Worker::new()
+        Worker::new("controls")
     }
 
     #[tokio::test]
     async fn jobs_run_one_after_another_on_one_thread() {
-        let worker: Worker<Vec<std::thread::ThreadId>> = Worker::new();
+        let worker: Worker<Vec<std::thread::ThreadId>> = Worker::new("controls");
         for expected in 1..=20 {
             let ids = worker
                 .run(LONG, |ids, _| {
@@ -181,6 +251,10 @@ mod tests {
             .await;
         // The caller stopped waiting, but the app still has not answered.
         assert!(matches!(slow, Err(Failure::TimedOut)));
+        let Err(Failure::Refused(busy)) = worker.run(LONG, |(), _| Ok(())).await else {
+            panic!("a stuck job has to keep others away");
+        };
+        assert!(busy.to_string().contains("controls are busy"));
         let ran = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&ran);
         let second = worker
@@ -293,7 +367,7 @@ mod tests {
                 ENDED.store(true, Ordering::SeqCst);
             }
         }
-        let worker: Worker<Flag> = Worker::new();
+        let worker: Worker<Flag> = Worker::new("controls");
         worker.run(LONG, |_, _| Ok(())).await.unwrap();
         assert!(!ENDED.load(Ordering::SeqCst));
         drop(worker);
