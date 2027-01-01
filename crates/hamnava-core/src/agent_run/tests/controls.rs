@@ -22,6 +22,8 @@ type Acted = Result<ActOutcome, String>;
 
 /// A scripted app. Every list is used from the front, and the last read of a
 /// window repeats.
+// Each switch is one thing that can go wrong in an app, in any combination.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Default)]
 pub(super) struct FakeControls {
     reads: Arc<Mutex<HashMap<String, VecDeque<Read>>>>,
@@ -64,6 +66,8 @@ pub(super) struct FakeControls {
     /// Whether nothing is known about the pointer until the user grabs it.
     hand_is_new: bool,
     grabbed: Arc<std::sync::atomic::AtomicBool>,
+    /// How long the read goes on after the grab.
+    rest: Option<Duration>,
     /// The user takes the mouse while the first action is tried.
     grab_at_act: bool,
     /// The user takes the mouse with that read.
@@ -163,7 +167,7 @@ impl FakeControls {
                 .unwrap()
                 .push(format!("grab at look {look}"));
             *hand.lock().unwrap() = (900.0, 900.0);
-            tokio::time::sleep(Duration::from_millis(60)).await;
+            tokio::time::sleep(self.rest.unwrap_or(Duration::from_millis(60))).await;
         }
     }
 
