@@ -15,7 +15,7 @@ type Job<S> = Box<dyn FnOnce(&mut S) + Send>;
 
 /// Why a job has no result.
 #[derive(Debug)]
-pub(super) enum Failure {
+pub enum Failure {
     /// It did not run, or it ran and failed with this reason.
     Refused(PlatformError),
     /// The wait ended before the job acted, and now it will not.
@@ -27,17 +27,17 @@ pub(super) enum Failure {
 /// What a job knows of its caller. Whoever takes the one claim first decides:
 /// the job acts, or the caller leaves and the job must not act any more.
 #[derive(Default)]
-pub(super) struct Caller(Arc<AtomicBool>);
+pub struct Caller(Arc<AtomicBool>);
 
 impl Caller {
     /// Whether the caller has left, for a job that has not begun to act.
-    pub(super) fn gone(&self) -> bool {
+    pub fn gone(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
 
     /// Call this right before the one step that changes something. False means
     /// that the caller has left: change nothing.
-    pub(super) fn begin_action(&self) -> bool {
+    pub fn begin_action(&self) -> bool {
         !self.0.swap(true, Ordering::AcqRel)
     }
 }
@@ -60,7 +60,7 @@ impl Drop for Waiting {
 
 /// Runs jobs on one thread, which starts with the first job and ends when this
 /// is dropped. `S` is built, used and dropped on that thread only.
-pub(super) struct Worker<S> {
+pub struct Worker<S> {
     jobs: Mutex<Option<SyncSender<Job<S>>>>,
     /// Held from the moment a job is accepted until it has returned, so a stuck
     /// app makes later jobs fail at once instead of queueing behind it.
@@ -68,7 +68,7 @@ pub(super) struct Worker<S> {
 }
 
 impl<S: Default + 'static> Worker<S> {
-    pub(super) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             jobs: Mutex::new(None),
             free: Arc::new(Semaphore::new(1)),
@@ -77,7 +77,7 @@ impl<S: Default + 'static> Worker<S> {
 
     /// Runs `job` and waits at most `wait` for its result. A job that changes
     /// something asks its [`Caller`] right before it does.
-    pub(super) async fn run<T: Send + 'static>(
+    pub async fn run<T: Send + 'static>(
         &self,
         wait: Duration,
         job: impl FnOnce(&mut S, &Caller) -> Result<T, PlatformError> + Send + 'static,

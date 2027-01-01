@@ -6,7 +6,7 @@ mod read;
 mod registry;
 mod roles;
 mod walk;
-mod worker;
+pub mod worker;
 
 #[cfg(any(test, target_os = "macos"))]
 pub use roles::bounds;

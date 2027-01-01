@@ -121,12 +121,22 @@ impl Output {
 const NO_VOLUME: &str = "this sound output has no volume control";
 const NO_MUTE: &str = "this sound output cannot be muted";
 
+fn allowed(begin: impl FnOnce() -> bool) -> Result<(), PlatformError> {
+    if begin() {
+        Ok(())
+    } else {
+        Err(unavailable("nobody waits any more; nothing was done"))
+    }
+}
+
 /// Sets the volume, 0 to 1. True when it reads back the same, within 1 of 100.
-pub fn set(level: f32) -> Result<bool, PlatformError> {
+/// `begin` is asked right before the change, and can still prevent it.
+pub fn set(level: f32, begin: impl FnOnce() -> bool) -> Result<bool, PlatformError> {
     if !is_level(level) {
         return Err(unavailable("that is not a volume"));
     }
     let mut output = output(MAIN_VOLUME, NO_VOLUME)?;
+    allowed(begin)?;
     output.set(level)?;
     Ok(soon(|| {
         output
@@ -135,9 +145,10 @@ pub fn set(level: f32) -> Result<bool, PlatformError> {
     }))
 }
 
-/// Mutes or unmutes. True when it reads back so.
-pub fn mute(on: bool) -> Result<bool, PlatformError> {
+/// Mutes or unmutes. True when it reads back so. `begin` as for [`set`].
+pub fn mute(on: bool, begin: impl FnOnce() -> bool) -> Result<bool, PlatformError> {
     let mut output = output(kAudioDevicePropertyMute, NO_MUTE)?;
+    allowed(begin)?;
     output.set(u32::from(on))?;
     Ok(soon(|| {
         output.get::<u32>().is_some_and(|now| (now != 0) == on)

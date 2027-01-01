@@ -1,6 +1,10 @@
 //! Runs the fixed system commands.
-use hamnava_platform::SettingsPage;
+use std::process::{Child, ExitStatus};
+use std::time::{Duration, Instant};
 
+use hamnava_platform::{ActOutcome, PlatformError, SettingsPage, SystemCommand};
+
+use crate::controls::worker::Failure;
 use crate::frame::Frame;
 
 /// The address of a settings page, for `open`. A Mac has no page for apps.
@@ -109,6 +113,63 @@ fn saved_for(saved: &Saved, window_id: &str) -> Option<Frame> {
         .map(|(_, frame)| *frame)
 }
 
+/// What to keep after a command for a window that was at `before`. A frame is
+/// given up only for a move that worked, or once the window is back in it.
+fn next_saved(
+    saved: Saved,
+    window_id: &str,
+    before: Frame,
+    command: SystemCommand,
+    worked: bool,
+) -> Saved {
+    if !worked {
+        saved
+    } else if command == SystemCommand::Restore {
+        None
+    } else {
+        Some((window_id.to_owned(), before))
+    }
+}
+
+/// Waits for a program to end. One that takes longer than `limit` is stopped,
+/// and `None` then says that it may have done its work or not.
+fn wait_for(child: &mut Child, limit: Duration) -> std::io::Result<Option<ExitStatus>> {
+    const TICK: Duration = Duration::from_millis(20);
+    let end = Instant::now() + limit;
+    while Instant::now() < end {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        std::thread::sleep(TICK);
+    }
+    child.kill()?;
+    // Takes its entry off the list of programs, but never waits for that.
+    std::thread::sleep(TICK);
+    let _ = child.try_wait();
+    Ok(None)
+}
+
+/// Confirmed when reading back proved it, otherwise only sent.
+const fn outcome(proved: bool) -> ActOutcome {
+    if proved {
+        ActOutcome::Confirmed
+    } else {
+        ActOutcome::Sent
+    }
+}
+
+/// A change that was under way when the wait ended may have been made.
+fn sound_result(result: Result<bool, Failure>) -> Result<ActOutcome, PlatformError> {
+    match result {
+        Ok(proved) => Ok(outcome(proved)),
+        Err(Failure::Refused(error)) => Err(error),
+        Err(Failure::TimedOut) => Err(PlatformError::Unavailable(
+            "the sound output did not answer in time; nothing was done".into(),
+        )),
+        Err(Failure::Unfinished) => Ok(ActOutcome::Sent),
+    }
+}
+
 /// The media keys of `ev_keymap.h`: play, next and previous.
 const PLAY: u8 = 16;
 const NEXT: u8 = 17;
@@ -138,7 +199,7 @@ pub use native::MacSystem;
 #[cfg(target_os = "macos")]
 mod native {
     use std::process::Command;
-    use std::sync::{Mutex, PoisonError};
+    use std::sync::{LazyLock, Mutex, PoisonError};
     use std::time::{Duration, Instant};
 
     use async_trait::async_trait;
@@ -150,11 +211,12 @@ mod native {
     use objc2_foundation::{NSPoint, NSRect};
 
     use super::{
-        flip, half, level, media_data, near, saved_for, settings_url, visible_area, Saved, Screen,
-        NEXT, PLAY, PREVIOUS,
+        flip, half, level, media_data, near, next_saved, saved_for, settings_url, sound_result,
+        visible_area, wait_for, Saved, Screen, NEXT, PLAY, PREVIOUS,
     };
     use crate::ax::{frame, require_permission, within, Attribute, Element};
     use crate::controls::open_window;
+    use crate::controls::worker::{Caller, Worker};
     use crate::frame::Frame;
     use crate::main_thread;
     use crate::undone::Undone;
@@ -167,6 +229,15 @@ mod native {
     const CALL_TIME: Duration = Duration::from_secs(1);
     /// How long to look for the result. Some apps animate.
     const SETTLE_TIME: Duration = Duration::from_millis(600);
+
+    /// The longest `open` may take.
+    const OPEN_TIME: Duration = Duration::from_secs(5);
+    /// The longest a change of the sound may take.
+    const SOUND_TIME: Duration = Duration::from_secs(3);
+
+    /// Core Audio has no time limit of its own, so it gets one thread, and while
+    /// that is stuck every further change is refused.
+    static SOUND: LazyLock<Worker<()>> = LazyLock::new(Worker::new);
 
     /// The frame to go back to, of the last window only. A minimized window is
     /// not brought back here: by then another window is in front.
@@ -187,6 +258,19 @@ mod native {
             command: SystemCommand,
             window_id: Option<&str>,
         ) -> Result<ActOutcome, PlatformError> {
+            match command {
+                SystemCommand::SetVolume(percent) => {
+                    return sound(move |caller| {
+                        volume::set(level(percent), || caller.begin_action())
+                    })
+                    .await;
+                }
+                SystemCommand::Mute | SystemCommand::Unmute => {
+                    let on = command == SystemCommand::Mute;
+                    return sound(move |caller| volume::mute(on, || caller.begin_action())).await;
+                }
+                _ => {}
+            }
             let window_id = window_id.map(str::to_owned);
             tokio::task::spawn_blocking(move || {
                 // This thread has no pool of its own to empty.
@@ -197,12 +281,22 @@ mod native {
         }
     }
 
+    async fn sound(
+        change: impl FnOnce(&Caller) -> Result<bool, PlatformError> + Send + 'static,
+    ) -> Result<ActOutcome, PlatformError> {
+        sound_result(
+            SOUND
+                .run(SOUND_TIME, move |(), caller| change(caller))
+                .await,
+        )
+    }
+
     fn run(command: SystemCommand, window_id: Option<&str>) -> Result<ActOutcome, PlatformError> {
         match command {
             SystemCommand::OpenSettings(page) => open_settings(page),
-            SystemCommand::SetVolume(percent) => volume::set(level(percent)).map(outcome),
-            SystemCommand::Mute => volume::mute(true).map(outcome),
-            SystemCommand::Unmute => volume::mute(false).map(outcome),
+            SystemCommand::SetVolume(_) | SystemCommand::Mute | SystemCommand::Unmute => {
+                Err(unavailable("the sound has a thread of its own"))
+            }
             SystemCommand::PlayPause => press(PLAY),
             SystemCommand::NextTrack => press(NEXT),
             SystemCommand::PreviousTrack => press(PREVIOUS),
@@ -217,23 +311,14 @@ mod native {
         }
     }
 
-    /// Confirmed when reading back proved it, otherwise only sent.
-    const fn outcome(proved: bool) -> ActOutcome {
-        if proved {
-            ActOutcome::Confirmed
-        } else {
-            ActOutcome::Sent
-        }
-    }
-
     fn open_settings(page: SettingsPage) -> Result<ActOutcome, PlatformError> {
-        let opened = Command::new("/usr/bin/open")
+        let mut open = Command::new("/usr/bin/open")
             .arg(settings_url(page).unwrap_or("/Applications"))
-            .status()?;
-        if opened.success() {
-            Ok(ActOutcome::Sent)
-        } else {
-            Err(unavailable("macOS could not open that page"))
+            .spawn()?;
+        match wait_for(&mut open, OPEN_TIME)? {
+            Some(status) if !status.success() => Err(unavailable("macOS could not open that page")),
+            // Without an answer the page may still have opened.
+            _ => Ok(ActOutcome::Sent),
         }
     }
 
@@ -275,8 +360,10 @@ mod native {
         let now = frame_of(&window).ok_or_else(|| unavailable("the window has no place"))?;
         if command == SystemCommand::Restore {
             let saved = SAVED.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            return saved_for(&saved, id)
-                .map_or(Ok(ActOutcome::Unsupported), |before| place(&window, before));
+            let Some(before) = saved_for(&saved, id) else {
+                return Ok(ActOutcome::Unsupported);
+            };
+            return place_and_keep(&window, id, command, now, before);
         }
         let work = visible_area(&screens()?, now)
             .ok_or_else(|| unavailable("the window is on no screen"))?;
@@ -289,8 +376,24 @@ mod native {
             // Keep the frame from before: this one is not worth going back to.
             return Ok(ActOutcome::Confirmed);
         }
-        *SAVED.lock().unwrap_or_else(PoisonError::into_inner) = Some((id.to_owned(), now));
-        place(&window, wanted)
+        place_and_keep(&window, id, command, now, wanted)
+    }
+
+    fn place_and_keep(
+        window: &Element,
+        id: &str,
+        command: SystemCommand,
+        now: Frame,
+        wanted: Frame,
+    ) -> Result<ActOutcome, PlatformError> {
+        let outcome = place(window, wanted)?;
+        // It may have moved without ending exactly there.
+        let worked = outcome == ActOutcome::Confirmed
+            || frame_of(window).is_some_and(|after| !near(after, now));
+        let mut saved = SAVED.lock().unwrap_or_else(PoisonError::into_inner);
+        *saved = next_saved(saved.take(), id, now, command, worked);
+        drop(saved);
+        Ok(outcome)
     }
 
     fn minimize(window: &Element) -> Result<ActOutcome, PlatformError> {
@@ -415,7 +518,7 @@ mod live {
         let before = volume::now().expect("this sound output has no volume control");
         let asked = if before > 0.5 { 30 } else { 60 };
         let set = MacSystem.run(SystemCommand::SetVolume(asked), None).await;
-        let back = volume::set(before);
+        let back = volume::set(before, || true);
         assert_eq!(set.unwrap(), ActOutcome::Confirmed);
         assert!(back.unwrap(), "the volume was not put back");
     }
@@ -460,6 +563,8 @@ mod live {
 
 #[cfg(test)]
 mod tests {
+    use std::process::{Command, Stdio};
+
     use super::*;
 
     const fn frame(x: f64, y: f64, w: f64, h: f64) -> Frame {
@@ -536,6 +641,60 @@ mod tests {
         assert_eq!(saved_for(&saved, "7:1"), Some(before));
         assert_eq!(saved_for(&saved, "7:2"), None);
         assert_eq!(saved_for(&saved, "8:1"), None);
+    }
+
+    #[test]
+    fn a_frame_is_kept_only_for_a_move_that_worked() {
+        let (first, second) = (frame(1.0, 2.0, 3.0, 4.0), frame(5.0, 6.0, 7.0, 8.0));
+        let saved = Some(("7:1".to_owned(), first));
+        let after = |command, moved| next_saved(saved.clone(), "7:1", second, command, moved);
+        let maximize = SystemCommand::Maximize;
+        assert_eq!(after(maximize, false), saved);
+        assert_eq!(after(maximize, true), Some(("7:1".to_owned(), second)));
+        assert_eq!(after(SystemCommand::Restore, false), saved);
+        assert_eq!(after(SystemCommand::Restore, true), None);
+    }
+
+    /// A program that runs for half a minute.
+    fn slow() -> Command {
+        if cfg!(windows) {
+            let mut ping = Command::new("ping");
+            ping.args(["-n", "30", "127.0.0.1"]);
+            ping
+        } else {
+            let mut sleep = Command::new("sleep");
+            sleep.arg("30");
+            sleep
+        }
+    }
+
+    #[test]
+    fn a_program_that_does_not_end_is_stopped() {
+        let started = Instant::now();
+        let mut child = slow().stdout(Stdio::null()).spawn().unwrap();
+        let ended = wait_for(&mut child, Duration::from_millis(100)).unwrap();
+        assert!(ended.is_none());
+        assert!(child.wait().is_ok() && started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_program_that_ends_in_time_says_how() {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let ended = wait_for(&mut child, Duration::from_secs(20)).unwrap();
+        assert!(ended.unwrap().success());
+    }
+
+    #[test]
+    fn a_sound_change_without_an_answer_is_told_apart_from_none() {
+        let sent = Some(ActOutcome::Sent);
+        assert_eq!(sound_result(Ok(true)).ok(), Some(ActOutcome::Confirmed));
+        assert_eq!(sound_result(Ok(false)).ok(), sent);
+        assert_eq!(sound_result(Err(Failure::Unfinished)).ok(), sent);
+        assert!(sound_result(Err(Failure::TimedOut)).is_err());
     }
 
     #[test]
