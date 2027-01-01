@@ -48,13 +48,25 @@ async fn live_ci_reads_the_same_keys_twice() {
     let second = controls.read(&window.id()).await.unwrap();
     report("first", &first);
     report("second", &second);
-    let keys = |read: &WindowControls| -> HashSet<_> {
-        read.nodes.iter().map(|node| node.key.clone()).collect()
+    let in_menus =
+        |node: &ControlNode| matches!(node.role, ControlRole::MenuBar | ControlRole::MenuItem);
+    let keys = |read: &WindowControls, menus: bool| -> HashSet<_> {
+        let nodes = read.nodes.iter().filter(|node| in_menus(node) == menus);
+        nodes.map(|node| node.key.clone()).collect()
     };
-    let (before, after) = (keys(&first), keys(&second));
-    println!("kept: {}", before.intersection(&after).count());
-    assert_eq!(before.len(), first.nodes.len(), "no key twice");
-    assert!(before == after, "the same controls have the same keys");
+    let (window, menus) = (keys(&first, false), keys(&first, true));
+    assert_eq!(
+        window.len() + menus.len(),
+        first.nodes.len(),
+        "no key twice"
+    );
+    assert!(!window.is_empty() && window == keys(&second, false));
+    // A slow moment can cost a read its menu entries, and it then says so.
+    if first.truncated || second.truncated {
+        println!("menus not compared: a read was not complete");
+    } else {
+        assert!(menus == keys(&second, true), "other keys in the menus");
+    }
 }
 
 #[tokio::test]

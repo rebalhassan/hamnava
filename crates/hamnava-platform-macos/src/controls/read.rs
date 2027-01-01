@@ -27,6 +27,10 @@ use crate::windows_list::{all_on_screen, ax_window, on_screen, parse_id, Window}
 const READ_TIME: Duration = Duration::from_millis(1500);
 /// The longest the menu bar may take. Later, only its titles are kept.
 const MENU_TIME: Duration = Duration::from_millis(150);
+/// The same while an app is read for the first time. `TextEdit`, just started on
+/// GitHub's Mac, had not listed its entries after 150 ms, twice in a row; a moment
+/// later the window and all menus together took 152 ms.
+const FIRST_MENU_TIME: Duration = Duration::from_millis(600);
 
 /// How often a waking app is read, and for how long.
 ///
@@ -428,7 +432,8 @@ impl Session {
         let process = (target.window.pid, started(target.window.pid));
         let wakes = !self.woken.contains(&process);
         let begun = Instant::now();
-        let (mut found, mut title) = self.snapshot(&target)?;
+        let menu_time = if wakes { FIRST_MENU_TIME } else { MENU_TIME };
+        let (mut found, mut title) = self.snapshot(&target, menu_time)?;
         if wakes {
             let mut watch = WakeWatch::new(target.app.chromium);
             let mut switched = false;
@@ -450,7 +455,7 @@ impl Session {
                     return Err(unavailable("nobody waits for this read any more"));
                 }
                 // Keep what we have when the app is too busy waking up to answer.
-                if let Ok(again) = self.snapshot(&target) {
+                if let Ok(again) = self.snapshot(&target, menu_time) {
                     (found, title) = again;
                 }
             }
@@ -485,7 +490,13 @@ impl Session {
     }
 
     /// The controls on the screen now, and the window's title.
-    fn snapshot(&mut self, target: &Target) -> Result<(Found, String), PlatformError> {
+    fn snapshot(
+        &mut self,
+        target: &Target,
+        menu_time: Duration,
+    ) -> Result<(Found, String), PlatformError> {
+        #[cfg(test)]
+        let begun = Instant::now();
         let pid = target.window.pid;
         let deadline = within(READ_TIME);
         let app = Element::application(pid, deadline)?;
@@ -507,8 +518,10 @@ impl Session {
             reading.tree(root, TREE, None);
         }
         // With time of its own, so that a slow window does not cost the menus.
+        #[cfg(test)]
+        let window_ms = millis(begun);
         let bar = app
-            .until(within(MENU_TIME), MESSAGING_TIMEOUT)?
+            .until(within(menu_time), MESSAGING_TIMEOUT)?
             .element(kAXMenuBarAttribute);
         match bar {
             Ok(Some(bar)) => reading.menus(&bar, Place::MenuBar),
@@ -516,6 +529,13 @@ impl Session {
             Err(_) => reading.missed(),
         }
         let found = reading.finish();
+        // For the live tests: what of a read costs the time.
+        #[cfg(test)]
+        println!(
+            "one pass: window {window_ms} ms, menus {} ms, {} controls",
+            millis(begun) - window_ms,
+            found.nodes.len()
+        );
         if found.nodes.is_empty() {
             return Err(unavailable("the window shows no controls"));
         }
