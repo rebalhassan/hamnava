@@ -78,6 +78,8 @@ pub struct FrontWindow {
 pub const NO_FRONT: &str =
     "No window of another program is in front; the screen may be locked. Nothing was done.";
 
+const OTHER_FRONT: &str = "Another window came to the front. Nothing was done.";
+
 /// What has the front now.
 pub enum Front {
     Window(FrontWindow),
@@ -206,7 +208,10 @@ impl LiveSafety {
 
     /// What has the front now.
     pub(super) async fn front(&self) -> Front {
-        let snapshot = self.snapshot().await;
+        self.front_of(self.snapshot().await)
+    }
+
+    fn front_of(&self, snapshot: InputSafetySnapshot) -> Front {
         if snapshot.own_window_focused {
             return Front::Own;
         }
@@ -253,32 +258,23 @@ impl LiveSafety {
         }
     }
 
-    /// The same for what is in front now, for a command that needs no window.
-    pub(super) async fn may_use_front(&self) -> Result<(), String> {
-        match self.front().await {
-            Front::Window(front) => self.may_use(&front.title, &front.app),
-            Front::Own => Ok(()),
-            Front::Unknown => Err(NO_FRONT.into()),
-        }
-    }
-
     /// The last check before a control of `window_id`, or the window itself,
-    /// is used directly. Nothing goes to the focused field, so that field
-    /// needs no check. Reserves the call's place in the rate limit.
+    /// is used directly; without a window, before a command that needs none.
+    /// Nothing goes to the focused field, so that field needs no check.
+    /// Reserves the call's place in the rate limit.
     pub(super) async fn guard_control(
         &self,
         call: &ToolCall,
-        window_id: &str,
+        window_id: Option<&str>,
     ) -> Result<(), String> {
         let snapshot = self.snapshot().await;
-        let front = match (&snapshot.window_id, &snapshot.foreground) {
-            (Some(id), Some(front)) if id == window_id && !snapshot.own_window_focused => front,
-            _ => return Err("Another window came to the front. Nothing was done.".into()),
-        };
-        self.may_use(
-            front.title.as_deref().unwrap_or_default(),
-            front.app_id.as_deref().unwrap_or_default(),
-        )?;
+        match (self.front_of(snapshot.clone()), window_id) {
+            (Front::Window(front), Some(id)) if front.id != id => return Err(OTHER_FRONT.into()),
+            (Front::Window(front), _) => self.may_use(&front.title, &front.app)?,
+            (Front::Own | Front::Unknown, Some(_)) => return Err(OTHER_FRONT.into()),
+            (Front::Own, None) => {}
+            (Front::Unknown, None) => return Err(NO_FRONT.into()),
+        }
         let context = self.context_for(call, &snapshot, false);
         if let PolicyDecision::Blocked { reason, .. } =
             hamnava_agent::evaluate(call, &context, &self.policy)

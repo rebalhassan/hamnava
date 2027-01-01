@@ -19,17 +19,16 @@ impl Actuator {
         let system = self.platform.system().ok_or(NOT_HERE)?;
         let window = if parsed.needs_window() {
             let controls = self.controls.as_ref().ok_or(NOT_HERE)?;
-            let window = controls.window_to_change().await?;
-            self.safety.guard_control(call, &window).await?;
-            Some(window)
+            Some(controls.window_to_change().await?)
         } else {
-            self.safety.may_use_front().await?;
-            self.safety.guard(call, None).await?;
             None
         };
         if let Some(controls) = &self.controls {
             controls.before(call).await;
         }
+        // The guard comes last, right before the command.
+        self.check_mouse().await?;
+        self.safety.guard_control(call, window.as_deref()).await?;
         let outcome = match system.run(parsed, window.as_deref()).await {
             Ok(ActOutcome::Confirmed) => "confirmed",
             Ok(ActOutcome::Sent) => "sent",

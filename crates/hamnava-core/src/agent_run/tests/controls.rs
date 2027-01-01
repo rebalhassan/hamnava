@@ -9,8 +9,13 @@ use hamnava_platform::{
     InputSensitivity, MonitorBounds, SystemCommand, SystemControl, WindowControls, WindowSummary,
 };
 
+mod safety;
+
 use super::*;
 use crate::control_map::fixtures::{node, window};
+
+/// The platform's own type says so, not these words.
+const UNKNOWN: &str = "the app did not answer";
 
 type Read = Result<WindowControls, String>;
 type Acted = Result<ActOutcome, String>;
@@ -38,6 +43,26 @@ pub(super) struct FakeControls {
     opens: Option<String>,
     /// The window in front after that many reads.
     front_after_read: Option<(usize, String)>,
+    /// The window in front after that many looks at the windows.
+    front_after_look: Option<(usize, String)>,
+    looks: Arc<AtomicUsize>,
+    /// The window in front once the system was asked what is at a point.
+    pub front_after_hit: Option<String>,
+    /// Whether the extra windows are in front of the usual ones.
+    pub windows_first: bool,
+    /// What the editor holds once a permission card is open.
+    after_card: Option<Vec<ControlNode>>,
+    /// Whether a click reaches the window; `None` for what fits the pet.
+    takes_click: Option<Result<bool, &'static str>>,
+    /// A window of Hamnava that takes the pointer a moment after it arrives.
+    pet: bool,
+    arrived: Arc<Mutex<Option<std::time::Instant>>>,
+    /// Where the pointer is. Without it the pointer never moves.
+    pub hand: Option<Arc<Mutex<(f64, f64)>>>,
+    /// The user takes the mouse with that read.
+    grab_at_read: Option<usize>,
+    /// The same with that look at the windows.
+    grab_at_look: Option<usize>,
     /// How often a source was started.
     pub starts: Arc<AtomicUsize>,
 }
@@ -86,6 +111,66 @@ impl FakeControls {
         self.windows.iter().cloned().chain(opened).collect()
     }
 
+    /// Counts a look at the windows, after which the user may switch.
+    pub(super) fn looked(&self, foreground: &Mutex<String>) {
+        let look = self.looks.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some((count, front)) = &self.front_after_look {
+            if look == *count {
+                foreground.lock().unwrap().clone_from(front);
+            }
+        }
+    }
+
+    /// Logs when something meant for one window is done with another, or
+    /// with a system permission screen, in front.
+    fn used(&self, meant: Option<&str>, foreground: &Mutex<String>) {
+        let front = foreground.lock().unwrap().clone();
+        if front == "privileged" || meant.is_some_and(|meant| meant != front) {
+            self.log.lock().unwrap().push("misuse".into());
+        }
+    }
+
+    pub(super) fn clicked(&self, foreground: &Mutex<String>) {
+        // A click says no window; the action tried before it does.
+        let tried = self.logged("act:").pop();
+        let meant = tried.as_deref().and_then(|line| line.split(':').nth(1));
+        self.used(meant, foreground);
+        self.log.lock().unwrap().push("click".into());
+    }
+
+    /// The user takes the mouse while the windows are listed.
+    pub(super) async fn grab_while_looking(&self) {
+        if self.grab_at_look == Some(self.looks.load(Ordering::SeqCst)) {
+            self.grab().await;
+        }
+    }
+
+    async fn grab(&self) {
+        if let Some(hand) = &self.hand {
+            // Long enough for the pointer to have been seen at rest.
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            self.log.lock().unwrap().push("grab".into());
+            *hand.lock().unwrap() = (900.0, 900.0);
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
+    }
+
+    pub(super) fn moved(&self, u: f64, v: f64) {
+        self.log.lock().unwrap().push("move".into());
+        *self.arrived.lock().unwrap() = Some(std::time::Instant::now());
+        if let Some(hand) = &self.hand {
+            *hand.lock().unwrap() = (u * 1000.0, v * 1000.0);
+        }
+    }
+
+    pub(super) fn card_opened(&self) {
+        if let Some(nodes) = &self.after_card {
+            let read = Ok(window("editor", nodes.clone()));
+            let mut reads = self.reads.lock().unwrap();
+            reads.insert("editor".into(), VecDeque::from([read]));
+        }
+    }
+
     fn logged(&self, start: &str) -> Vec<String> {
         let log = self.log.lock().unwrap();
         log.iter()
@@ -114,6 +199,9 @@ impl ControlSource for FakeSource {
             if self.fake.logged("read:").len() == *count {
                 self.foreground.lock().unwrap().clone_from(front);
             }
+        }
+        if self.fake.grab_at_read == Some(self.fake.logged("read:").len()) {
+            self.fake.grab().await;
         }
         let mut reads = self.fake.reads.lock().unwrap();
         let queue = reads.get_mut(window_id);
@@ -154,6 +242,16 @@ impl ControlSource for FakeSource {
         lines.ok_or_else(|| PlatformError::Unavailable("the window is not in front".into()))
     }
 
+    async fn takes_click(&self, window_id: &str, _x: i32, _y: i32) -> Result<bool, PlatformError> {
+        self.log(format!("takes_click:{window_id}"));
+        let arrived = *self.fake.arrived.lock().unwrap();
+        let is_solid = arrived.is_some_and(|at| at.elapsed() >= Duration::from_millis(100));
+        self.fake
+            .takes_click
+            .unwrap_or(Ok(!(self.fake.pet && is_solid)))
+            .map_err(|error| PlatformError::Unavailable(error.into()))
+    }
+
     async fn act(
         &self,
         target: &ControlTarget,
@@ -164,18 +262,23 @@ impl ControlSource for FakeSource {
             "act:{}:{verb:?}:{}:{text:?}",
             target.window_id, target.name
         ));
+        self.fake.used(Some(&target.window_id), &self.foreground);
         if let Some(front) = &self.fake.front_after_act {
             self.foreground.lock().unwrap().clone_from(front);
         }
         let outcome = self.fake.outcomes.lock().unwrap().pop_front();
-        outcome
-            .unwrap_or(Ok(ActOutcome::Sent))
-            .map_err(PlatformError::Unavailable)
+        outcome.unwrap_or(Ok(ActOutcome::Sent)).map_err(|error| {
+            if error == UNKNOWN {
+                PlatformError::ResultUnknown(error)
+            } else {
+                PlatformError::Unavailable(error)
+            }
+        })
     }
 }
 
 /// Logs `system:Maximize:Some("editor")` and answers like an action.
-pub(super) struct FakeSystem(pub FakeControls);
+pub(super) struct FakeSystem(pub FakeControls, pub Arc<Mutex<String>>);
 
 #[async_trait]
 impl SystemControl for FakeSystem {
@@ -186,10 +289,43 @@ impl SystemControl for FakeSystem {
     ) -> Result<ActOutcome, PlatformError> {
         let line = format!("system:{command:?}:{window_id:?}");
         self.0.log.lock().unwrap().push(line);
+        self.0.used(window_id, &self.1);
+        if let Some(front) = &self.0.front_after_act {
+            self.1.lock().unwrap().clone_from(front);
+        }
         let outcome = self.0.outcomes.lock().unwrap().pop_front();
         outcome
             .unwrap_or(Ok(ActOutcome::Sent))
             .map_err(PlatformError::Unavailable)
+    }
+}
+
+/// The user's hand on the mouse, sampled as the real one is.
+pub(super) struct HandPointer(pub Arc<Mutex<(f64, f64)>>);
+
+#[async_trait]
+impl hamnava_platform::PointerTracker for HandPointer {
+    async fn subscribe(
+        &self,
+    ) -> Result<mpsc::Receiver<hamnava_platform::PointerSample>, PlatformError> {
+        let (tx, rx) = mpsc::channel(64);
+        let hand = Arc::clone(&self.0);
+        tokio::spawn(async move {
+            while !tx.is_closed() {
+                let (x, y) = *hand.lock().unwrap();
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap();
+                let _ = tx.try_send(hamnava_platform::PointerSample {
+                    x,
+                    y,
+                    monitor: 0,
+                    timestamp_ms: u64::try_from(now.as_millis()).unwrap(),
+                });
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        Ok(rx)
     }
 }
 
@@ -311,7 +447,7 @@ async fn a_press_by_name_uses_the_control_and_not_the_mouse() {
     .await;
     assert_eq!(run.acts(), ["act:editor:Press:Save:None"]);
     assert_eq!(run.clicks(), 0);
-    assert_eq!(run.outcome(0), "executed: sent: pressed #2 button \"Save\"");
+    assert_eq!(run.outcome(0), "executed: sent: pressed #2");
     run.run.summary.verified.unwrap();
 }
 
@@ -320,10 +456,7 @@ async fn a_fill_that_was_read_back_is_confirmed() {
     let fake = FakeControls::of(app()).acting(Ok(ActOutcome::Confirmed));
     let run = steps(fake, vec![fill("File name edit", "a.txt")]).await;
     assert_eq!(run.acts(), ["act:editor:Fill:File name:Some(\"a.txt\")"]);
-    assert_eq!(
-        run.outcome(0),
-        "executed: confirmed: filled #6 edit \"File name\""
-    );
+    assert_eq!(run.outcome(0), "executed: confirmed: filled #6");
 }
 
 #[tokio::test]
@@ -431,10 +564,7 @@ async fn a_slow_press_is_sent_once() {
 async fn an_error_is_never_tried_another_way() {
     for (error, says) in [
         ("that control is now a different one", "Nothing was done."),
-        (
-            "the app did not answer; the result is unknown",
-            "It may have worked: look at the window",
-        ),
+        (UNKNOWN, "It may have worked: look at the window"),
     ] {
         let fake = FakeControls::of(app()).acting(Err(error.into()));
         let run = steps(fake, vec![use_control("Save", "press")]).await;
@@ -514,9 +644,7 @@ async fn wait_for_sees_a_state_change() {
         .then("editor", busy)
         .then("editor", ready);
     let run = steps(fake, vec![wait_for("Save button", "enabled", 2_000)]).await;
-    assert!(run
-        .outcome(0)
-        .contains("confirmed: #2 button \"Save\" can be used"));
+    assert!(run.outcome(0).contains("confirmed: #2 can be used"));
 }
 
 #[tokio::test]
@@ -527,7 +655,9 @@ async fn wait_for_times_out_with_what_is_there_now() {
     )
     .await;
     assert!(run.outcome(0).contains("Waited 300 ms: it is not there"));
-    assert!(run.prompt().contains("#2 button \"Save\"") || run.prompt().contains("#2 button"));
+    let prompt = run.prompt();
+    let (_, now) = prompt.split_once("What fits now:").unwrap();
+    assert!(now.contains("#2 button \"Save\""), "{now}");
 }
 
 #[tokio::test]
@@ -1071,9 +1201,7 @@ fn game() -> FakeControls {
 async fn a_blind_window_uses_text_before_vision() {
     let run = steps(game(), vec![use_control("Play now button", "press")]).await;
     assert_eq!((run.clicks(), run.acts().len()), (1, 0));
-    assert!(run
-        .outcome(0)
-        .contains("sent: clicked #2 text \"Play now\""));
+    assert!(run.outcome(0).contains("sent: clicked #2"));
     // A word in a longer line is no button.
     let run = steps(game(), vec![use_control("Edit", "press")]).await;
     assert_eq!(run.clicks(), 0);

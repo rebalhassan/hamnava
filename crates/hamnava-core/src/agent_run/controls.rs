@@ -10,12 +10,13 @@ mod act;
 mod front;
 mod names;
 mod place;
+mod shown;
 mod system;
 mod text;
 mod wait;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, PoisonError,
@@ -32,6 +33,7 @@ use tokio::sync::Mutex;
 use self::{
     names::{is_number, label, pick, Pick},
     place::Place,
+    shown::Shown,
     text::{is_line, pick_line},
 };
 use crate::{
@@ -70,6 +72,9 @@ struct State {
     place: Place,
     /// Kind and name of the controls that are gone.
     gone: HashMap<ControlId, String>,
+    shown: Shown,
+    /// Targets that were found at some time.
+    met: HashSet<String>,
 }
 
 impl State {
@@ -78,6 +83,8 @@ impl State {
             map: ControlMap::new(),
             place: Place::Start,
             gone: HashMap::new(),
+            shown: Shown::default(),
+            met: HashSet::new(),
         }
     }
 
@@ -148,11 +155,20 @@ impl Controls {
         std::mem::take(&mut *self.notes.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    fn note(&self, text: String) {
+    /// Tells the agent something about controls, and remembers which ones it
+    /// then knows.
+    fn tell(&self, state: &mut State, text: String) {
+        state.shown.add(&state.map, &text);
         self.notes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(text);
+    }
+
+    /// Tells the agent which control a result means.
+    async fn tell_label(&self, aim: &Aim) {
+        let label = aim.label.clone();
+        self.tell(&mut *self.state.lock().await, label);
     }
 
     /// The name and kind of a control number in the current window, such as
@@ -162,14 +178,21 @@ impl Controls {
             return None;
         }
         // Nothing else uses the map while a card is made.
-        let state = self.state.try_lock().ok()?;
+        let mut state = self.state.try_lock().ok()?;
         let Pick::One(id) = pick(&state.map, target) else {
             return None;
         };
-        let line = state.map.line(id);
+        // What the agent meant: if that changed since, the step is refused.
+        let State { map, shown, .. } = &mut *state;
+        let line = shown.on_card(map, id)?;
         drop(state);
         let label = label(&line);
         (!label.name.is_empty()).then(|| format!("{} {}", label.name, label.kind))
+    }
+
+    /// The agent makes its next plan now, so it knows all it was told.
+    pub(super) async fn planning(&self) {
+        self.state.lock().await.shown.seen();
     }
 
     /// Reads a window again, after a slow read first only the part around
@@ -238,12 +261,12 @@ impl Controls {
             unreadable_area = state.map.unreadable_area().is_some(),
             "looked at the window in front"
         );
-        view(&mut state.map, request)
+        view(&mut state, request)
     }
 
     /// The same from what was just read.
     pub(super) async fn view(&self, request: &str) -> Option<String> {
-        view(&mut self.state.lock().await.map, request)
+        view(&mut *self.state.lock().await, request)
     }
 
     /// Whether a target was not found since this was last asked.
@@ -266,7 +289,8 @@ impl Controls {
                 _ => Some(lines),
             };
         }
-        self.note(found.ok_or_else(|| read.err().unwrap_or_default())?);
+        let found = found.ok_or_else(|| read.err().unwrap_or_default())?;
+        self.tell(&mut state, found);
         Ok("searched the window in front".into())
     }
 
@@ -294,7 +318,8 @@ impl Controls {
             ));
         }
         let unread = || read.err().unwrap_or_else(|| "it could not be read".into());
-        self.note(part.ok_or_else(unread)?);
+        let part = part.ok_or_else(unread)?;
+        self.tell(&mut state, part);
         Ok("read the window in front".into())
     }
 
@@ -334,6 +359,9 @@ impl Controls {
         {
             found = Ok(pick_line(&state.map, target));
         }
+        if let Ok(Pick::One(id)) = found {
+            self.as_shown(&mut state, target, id)?;
+        }
         let found = match found {
             Ok(Pick::One(id)) => aim(&state.map, id, &seen.window, frame).map_or_else(
                 || Found::NotInMap(seen.window.clone(), frame),
@@ -341,17 +369,19 @@ impl Controls {
             ),
             Ok(Pick::Equal | Pick::Several) => {
                 self.miss();
-                self.note(state.map.find(target));
+                let all = state.map.find(target);
+                self.tell(&mut state, all);
                 return Err("Several controls fit that name, so nothing was done. They are listed next: use the number of one.".into());
             }
             Ok(Pick::Close(id)) => {
                 self.miss();
-                self.note(format!("{} {}", state.map.line(id), state.map.place(id)));
+                let closest = format!("{} {}", state.map.line(id), state.map.place(id));
+                self.tell(&mut state, closest);
                 return Err("No control has exactly that name, so nothing was done. The closest one is listed next: use its number if it is the right one.".into());
             }
             Ok(Pick::None) if is_number(target) => {
                 self.miss();
-                return Err(self.gone(&state, target));
+                return Err(self.gone(&mut state, target));
             }
             Err(reason) if is_number(target) => {
                 self.miss();
@@ -364,6 +394,9 @@ impl Controls {
                 Found::NotInMap(seen.window.clone(), frame)
             }
         };
+        if matches!(found, Found::Control(_)) {
+            state.met.insert(target.to_owned());
+        }
         state.place.settle(&seen.window, seen.open);
         drop(state);
         Ok(found)
@@ -396,21 +429,25 @@ impl Controls {
         {
             found = pick_line(&state.map, target);
         }
+        if let Pick::One(id) = found {
+            self.as_shown(&mut state, target, id)?;
+        }
         match found {
             Pick::One(id) => Ok(aim(&state.map, id, &seen.window, frame)),
             Pick::Equal => {
                 self.miss();
-                self.note(state.map.find(target));
+                let all = state.map.find(target);
+                self.tell(&mut state, all);
                 Err("Several controls have that name, so nothing was clicked. They are listed next: use use_control with the number of one.".into())
             }
-            Pick::None if is_number(target) => Err(self.gone(&state, target)),
+            Pick::None if is_number(target) => Err(self.gone(&mut state, target)),
             Pick::Close(_) | Pick::Several | Pick::None => Ok(None),
         }
     }
 
     /// Why a number means nothing in the current window, with the control
     /// that is most like the one it was.
-    fn gone(&self, state: &State, target: &str) -> String {
+    fn gone(&self, state: &mut State, target: &str) -> String {
         let id = target.parse::<ControlId>().ok();
         if id.is_some_and(|id| state.map.get(id).is_some()) {
             return format!("{target} is in another window. Nothing was done.");
@@ -421,9 +458,32 @@ impl Controls {
         let like = state.map.find(what);
         let closest = like.lines().next().unwrap_or_default();
         if closest.starts_with('#') {
-            self.note(format!("Most like {target}: {closest}"));
+            let closest = format!("Most like {target}: {closest}");
+            self.tell(state, closest);
         }
         format!("{target} is not there any more. Nothing was done.")
+    }
+
+    /// Refuses a number that now means something else than what the agent, or
+    /// the user on the card, was shown.
+    fn as_shown(&self, state: &mut State, target: &str, id: ControlId) -> Result<(), String> {
+        if !is_number(target) || state.shown.is_same(&state.map, id) {
+            return Ok(());
+        }
+        self.miss();
+        let line = state.map.line(id);
+        self.tell(state, line);
+        Err(format!(
+            "{target} is not the control it was when it was last shown. Nothing was done. It is listed next as it is now."
+        ))
+    }
+
+    /// Whether a click here would go to the program of this window.
+    async fn takes_click(&self, window_id: &str, (x, y): (i64, i64)) -> bool {
+        let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) else {
+            return false;
+        };
+        matches!(self.source.takes_click(window_id, x, y).await, Ok(true))
     }
 
     fn miss(&self) {
@@ -439,9 +499,7 @@ impl Controls {
     ) -> Result<ActOutcome, String> {
         let result = self.source.act(&aim.target(), verb, text).await;
         result.map_err(|error| match &error {
-            PlatformError::Unavailable(reason) => {
-                format!("{reason}. Nothing was done.")
-            }
+            PlatformError::Unavailable(reason) => format!("{reason}. Nothing was done."),
             error => format!(
                 "{}. It may have worked: look at the window before you do it again.",
                 reason(error)
@@ -496,9 +554,14 @@ impl Controls {
     }
 }
 
-fn view(map: &mut ControlMap, request: &str) -> Option<String> {
-    let changes = map.take_changes();
-    (!map.blind()).then(|| map.screen_now(&changes, request))
+fn view(state: &mut State, request: &str) -> Option<String> {
+    let changes = state.map.take_changes();
+    if state.map.blind() {
+        return None;
+    }
+    let view = state.map.screen_now(&changes, request);
+    state.shown.add(&state.map, &view);
+    Some(view)
 }
 
 /// Takes in a full read of `window_id`. Returns whether nothing had changed.
@@ -506,9 +569,12 @@ fn apply(state: &mut State, window_id: &str, read: WindowControls) -> Result<boo
     if read.window_id != window_id {
         return Err("another window was read".into());
     }
-    let (ms, count) = (read.read_ms, read.nodes.len());
+    let (ms, count, is_cut) = (read.read_ms, read.nodes.len(), read.truncated);
     let diff = state.map.apply(read);
-    state.remember_gone(&diff);
+    // What an incomplete read leaves out may still be there.
+    if !is_cut {
+        state.remember_gone(&diff);
+    }
     tracing::debug!(
         target: "hamnava_agent::controls",
         ms,

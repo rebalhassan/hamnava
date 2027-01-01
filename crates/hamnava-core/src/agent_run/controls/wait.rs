@@ -12,17 +12,22 @@ use super::{
     text::{is_picture, pick_line},
     Controls, Seen, State, POLL,
 };
-use crate::control_map::{Control, ControlId};
+use crate::control_map::{Control, ControlId, ControlMap};
 
 /// How long `wait_for` waits when the agent does not say.
 const DEFAULT_WAIT_MS: u32 = 3_000;
 /// What is known about a control that is waited for.
 enum Look {
-    Met(String),
+    /// The result, and the line of the control, which results leave out.
+    Met(String, Option<String>),
     NotYet(String),
 }
 
 impl Look {
+    fn met(result: &str) -> Self {
+        Self::Met(result.to_owned(), None)
+    }
+
     fn not_yet(why: &str) -> Self {
         Self::NotYet(why.to_owned())
     }
@@ -43,12 +48,18 @@ impl Controls {
         let mut state = self.state.lock().await;
         loop {
             let why = match self.look_for(&mut state, target, wanted, text).await {
-                Look::Met(result) => return Ok(result),
+                Look::Met(result, line) => {
+                    if let Some(line) = line {
+                        self.tell(&mut state, line);
+                    }
+                    return Ok(result);
+                }
                 Look::NotYet(why) => why,
             };
             let left = limit.saturating_sub(started.elapsed());
             if left.is_zero() {
-                self.note(format!("What fits now:\n{}", state.map.find(target)));
+                let fits = format!("What fits now:\n{}", state.map.find(target));
+                self.tell(&mut state, fits);
                 drop(state);
                 return Err(format!("Waited {timeout_ms} ms: {why}."));
             }
@@ -63,11 +74,20 @@ impl Controls {
         wanted: ControlState,
         text: Option<&str>,
     ) -> Look {
-        let seen = match self.planned_front(&state.place, false).await {
+        // A window the agent has not seen may be read, but waiting for
+        // something in it does not make it the one that the plan means.
+        let needs_look = state.place.needs_look();
+        let seen = if needs_look {
+            self.look_at_front(&state.place, false).await
+        } else {
+            self.planned_front(&state.place, false).await
+        };
+        let seen = match seen {
             Ok(seen) => seen,
             Err(reason) => return Look::NotYet(reason.trim_end_matches('.').to_owned()),
         };
         let read = self.refresh(state, &seen.window.id, None).await;
+        let is_cut = read.is_ok() && is_incomplete(&state.map);
         let mut found = read
             .as_ref()
             .map_or(Pick::None, |_| pick(&state.map, target));
@@ -83,37 +103,55 @@ impl Controls {
             return Look::not_yet("the window could not be read");
         }
         let hit = match found {
-            Pick::One(id) | Pick::Close(id) => Some(id),
+            Pick::One(id) => Some(id),
             Pick::None => None,
-            Pick::Equal | Pick::Several => match wanted {
-                ControlState::Appears => {
-                    state.place.settle(&seen.window, seen.open);
-                    return Look::Met(
-                        "confirmed: several controls with that name are there".into(),
-                    );
-                }
-                ControlState::Gone => return Look::not_yet("it is still there"),
-                _ => return Look::not_yet("several controls fit that name; use a number"),
-            },
+            Pick::Equal if wanted == ControlState::Appears => {
+                return self.met(
+                    state,
+                    target,
+                    seen,
+                    Look::met("confirmed: several controls with that name are there"),
+                );
+            }
+            _ if wanted == ControlState::Gone => {
+                return Look::not_yet("something with that name is still there")
+            }
+            Pick::Equal => return Look::not_yet("several controls have that name; use a number"),
+            Pick::Close(_) | Pick::Several => {
+                return Look::not_yet("only names with more words in them are there")
+            }
         };
         let look = match (hit, wanted) {
+            (None, ControlState::Gone) if is_cut => Look::not_yet(TOO_LARGE),
             (None, ControlState::Gone) => match self.is_gone(state, target, &seen).await {
                 // A picture can be read wrongly.
-                Look::Met(_) if by_sight => Look::Met("not seen in the window any more".into()),
+                Look::Met(..) if by_sight => Look::met("not seen in the window"),
                 look => look,
             },
             (None, _) => {
                 self.miss();
                 Look::not_yet("it is not there")
             }
-            (Some(_), ControlState::Gone) => Look::not_yet("it is still there"),
+            (Some(_), ControlState::Gone) => {
+                state.met.insert(target.to_owned());
+                Look::not_yet("it is still there")
+            }
             (Some(id), wanted) => {
                 self.state_of(state, id, &seen.window.id, wanted, text)
                     .await
             }
         };
-        if matches!(look, Look::Met(_)) {
-            self.missed.store(false, Ordering::Relaxed);
+        if matches!(look, Look::Met(..)) {
+            self.met(state, target, seen, look)
+        } else {
+            look
+        }
+    }
+
+    fn met(&self, state: &mut State, target: &str, seen: Seen, look: Look) -> Look {
+        self.missed.store(false, Ordering::Relaxed);
+        state.met.insert(target.to_owned());
+        if !state.place.needs_look() {
             state.place.settle(&seen.window, seen.open);
         }
         look
@@ -139,13 +177,18 @@ impl Controls {
                 Ok(_) if pick(&state.map, target) != Pick::None => {
                     return Look::not_yet("it is still there, behind the window in front")
                 }
+                Ok(_) if is_incomplete(&state.map) => return Look::not_yet(TOO_LARGE),
                 Err(_) if seen.open.contains(&other) => {
                     return Look::not_yet("the window it was in could not be read")
                 }
                 Ok(_) | Err(_) => {}
             }
         }
-        Look::Met("confirmed: it is not there any more".into())
+        Look::met(if known.is_some() || state.met.contains(target) {
+            "confirmed: it is not there any more"
+        } else {
+            "confirmed: it is not there"
+        })
     }
 
     /// Whether a control that is there has the wanted state.
@@ -195,16 +238,26 @@ impl Controls {
         if !met {
             return Look::not_yet(not_yet);
         }
+        let state_now = match wanted {
+            ControlState::Enabled => "can be used",
+            ControlState::Checked => "is ticked or chosen",
+            ControlState::Unchecked => "is not ticked or chosen",
+            ControlState::HasText => "has that text",
+            ControlState::Appears | ControlState::Gone => "is there",
+        };
         let line = state.map.line(id);
-        let what = label(&line);
-        Look::Met(match wanted {
-            ControlState::Enabled => format!("confirmed: {what} can be used"),
-            ControlState::Checked => format!("confirmed: {what} is ticked or chosen"),
-            ControlState::Unchecked => format!("confirmed: {what} is not ticked or chosen"),
-            ControlState::HasText => format!("confirmed: {what} has that text"),
-            ControlState::Appears | ControlState::Gone => format!("confirmed: {what} is there"),
-        })
+        Look::Met(
+            format!("confirmed: {id} {state_now}"),
+            Some(label(&line).to_string()),
+        )
     }
+}
+
+const TOO_LARGE: &str = "the window has too many controls to read them all, so that is not sure";
+
+/// Whether the last read left controls out.
+fn is_incomplete(map: &ControlMap) -> bool {
+    map.current().is_some_and(|window| window.truncated)
 }
 
 /// Whether the last read says what text the control has.

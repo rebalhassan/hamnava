@@ -60,7 +60,7 @@ impl Controls {
                     let under = self.under_hamnava().await?;
                     self.safety
                         .may_use(&under.window.title, &under.window.app)?;
-                    place.check(&under.window, &under.open)?;
+                    place.check(&under.window)?;
                     let windows = self.platform.windows().ok_or(NO_FRONT)?;
                     let id = restore_external_focus(windows.as_ref()).await?;
                     match self.safety.front().await {
@@ -97,7 +97,7 @@ impl Controls {
         take_focus: bool,
     ) -> Result<Seen, String> {
         let seen = self.look_at_front(place, take_focus).await?;
-        place.check(&seen.window, &seen.open)?;
+        place.check(&seen.window)?;
         Ok(seen)
     }
 

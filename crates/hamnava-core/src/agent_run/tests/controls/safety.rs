@@ -1,0 +1,769 @@
+//! One test for each check that keeps an action off the wrong control or
+//! window, and for each that keeps a result true.
+use super::*;
+
+fn find(query: &str) -> (&'static str, serde_json::Value) {
+    ("find_control", json!({"query": query}))
+}
+
+fn click_on(description: &str) -> (&'static str, serde_json::Value) {
+    (
+        "click_on",
+        json!({"description": description, "button": "left", "count": "1"}),
+    )
+}
+
+fn has_text(target: &str, text: &str) -> (&'static str, serde_json::Value) {
+    (
+        "wait_for",
+        json!({"target": target, "state": "has_text", "text": text, "timeout_ms": 200}),
+    )
+}
+
+fn renamed(name: &str) -> Vec<ControlNode> {
+    with(app(), |nodes| nodes[1].name = name.into())
+}
+
+/// The editor fills the screen.
+fn wide() -> Vec<ControlNode> {
+    with(app(), |nodes| {
+        nodes[0].bounds = MonitorBounds {
+            x: 0,
+            y: 0,
+            width: 1000,
+            height: 1000,
+        };
+    })
+}
+
+/// A press of something that only the vision model finds, at the middle.
+async fn by_sight(fake: FakeControls) -> Run {
+    let script = vec![
+        batch(vec![use_control("Round knob", "press")]),
+        MockResponse::Events(vec![
+            ChatEvent::TextDelta {
+                text: r#"{"found":true,"u":0.5,"v":0.5}"#.into(),
+            },
+            ChatEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            },
+        ]),
+        call("done", json!({"summary": "finished"})),
+    ];
+    let options = FocusOptions {
+        controls: Some(fake.clone()),
+        always_allow_input: true,
+        ..capturing()
+    };
+    let run = drive_desktop(true, true, "editor", options, script).await;
+    Run { fake, run }
+}
+
+/// The same run with the user switching to `to` after one look more each
+/// time. Only a switch after the very last look cannot be noticed.
+async fn switching(
+    make: impl Fn() -> FakeControls,
+    to: &str,
+    front: &'static str,
+    calls: &[(&'static str, serde_json::Value)],
+) -> Vec<Run> {
+    switching_on(FocusOptions::default(), make, to, front, calls).await
+}
+
+async fn switching_on(
+    options: FocusOptions,
+    make: impl Fn() -> FakeControls,
+    to: &str,
+    front: &'static str,
+    calls: &[(&'static str, serde_json::Value)],
+) -> Vec<Run> {
+    let mut runs = tokio::task::JoinSet::new();
+    for look in 1..=36 {
+        let mut fake = make();
+        fake.front_after_look = Some((look, to.into()));
+        let calls = calls.to_vec();
+        runs.spawn(run_batches(fake, options.clone(), front, vec![calls]));
+    }
+    runs.join_all().await
+}
+
+fn misuses(runs: &[Run]) -> usize {
+    let misused = |run: &&Run| !run.fake.logged("misuse").is_empty();
+    let log = |run: &Run| run.fake.log.lock().unwrap().join(" ");
+    for run in runs.iter().filter(misused) {
+        println!("misuse: {}", log(run));
+    }
+    runs.iter().filter(misused).count()
+}
+
+fn with_mail() -> FakeControls {
+    FakeControls::of(app())
+        .then("mail", app())
+        .with_window("mail", "mail")
+}
+
+// The control the agent or the card was shown.
+
+#[tokio::test]
+async fn a_number_whose_control_was_renamed_is_not_pressed() {
+    let fake = FakeControls::of(app()).then("editor", renamed("Delete account"));
+    let run = run_batches(
+        fake,
+        FocusOptions::default(),
+        "editor",
+        vec![vec![find("save")], vec![use_control("#2", "press")]],
+    )
+    .await;
+    assert_eq!(run.acts(), [] as [String; 0]);
+    assert!(run.outcome(1).contains("Nothing was done"));
+    assert!(!run.outcome(1).contains("Delete account"));
+    assert!(run.prompt().contains("#2 button \"Delete account\""));
+}
+
+#[tokio::test]
+async fn a_control_renamed_while_the_card_is_open_is_not_pressed() {
+    let mut fake = FakeControls::of(app());
+    fake.after_card = Some(renamed("Delete account"));
+    let options = FocusOptions {
+        controls: Some(fake.clone()),
+        ..FocusOptions::default()
+    };
+    let script = vec![
+        batch(vec![find("save")]),
+        batch(vec![use_control("#2", "press")]),
+        call("done", json!({"summary": "finished"})),
+    ];
+    let run = drive_desktop(true, true, "editor", options, script).await;
+    let asked = run.msgs.iter().any(|msg| {
+        matches!(msg, RunMsg::Event(CoreEvent::ConfirmRequested { steps, .. })
+            if steps.as_ref() == ["Press “Save button”"])
+    });
+    assert!(asked);
+    assert_eq!(fake.logged("act:"), [] as [String; 0]);
+}
+
+#[tokio::test]
+async fn a_rename_read_within_a_plan_was_not_seen_by_the_agent() {
+    // The second plan reads the new name, but was made with the old one.
+    let fake = FakeControls::of(app()).then("editor", renamed("Delete account"));
+    let run = run_batches(
+        fake,
+        FocusOptions::default(),
+        "editor",
+        vec![
+            vec![find("save")],
+            vec![wait_for("#2", "appears", 100), use_control("#2", "press")],
+            vec![use_control("#2", "press")],
+        ],
+    )
+    .await;
+    assert!(run.outcome(1).contains("#2 is there"));
+    assert!(
+        run.outcome(2).contains("Nothing was done"),
+        "{}",
+        run.outcome(2)
+    );
+    // The plan after it was made with the new one.
+    assert_eq!(run.acts(), ["act:editor:Press:Delete account:None"]);
+}
+
+#[tokio::test]
+async fn a_number_that_was_never_shown_is_not_pressed() {
+    let run = steps(FakeControls::of(app()), vec![use_control("#2", "press")]).await;
+    assert_eq!(run.acts(), [] as [String; 0]);
+    assert!(run.prompt().contains("#2 button \"Save\""));
+}
+
+// The window.
+
+#[tokio::test]
+async fn after_minimize_the_next_window_is_looked_at_first() {
+    let run = steps(
+        with_mail(),
+        vec![system("minimize", None), use_control("Save", "press")],
+    )
+    .await;
+    assert_eq!(run.fake.logged("system:").len(), 1);
+    assert_eq!(run.acts(), [] as [String; 0]);
+    let run = run_batches(
+        with_mail(),
+        FocusOptions::default(),
+        "editor",
+        vec![
+            vec![system("minimize", None)],
+            vec![use_control("Save", "press")],
+        ],
+    )
+    .await;
+    assert_eq!(run.acts().len(), 1, "it was shown in between");
+}
+
+#[tokio::test]
+async fn waiting_in_a_window_nobody_saw_does_not_make_it_the_planned_one() {
+    let run = steps(
+        with_mail(),
+        vec![
+            system("minimize", None),
+            wait_for("Save", "appears", 200),
+            use_control("Save", "press"),
+        ],
+    )
+    .await;
+    assert!(run.outcome(1).contains("is there"));
+    assert_eq!(run.acts(), [] as [String; 0]);
+}
+
+#[tokio::test]
+async fn after_focus_window_only_that_window_is_used() {
+    let make = || {
+        with_mail()
+            .then("notes", app())
+            .with_window("notes", "notes")
+    };
+    let focus = ("focus_window", json!({"window_id": "notes"}));
+    let runs = switching(
+        make,
+        "mail",
+        "editor",
+        &[focus, use_control("Save", "press")],
+    )
+    .await;
+    let acts: Vec<String> = runs.iter().flat_map(Run::acts).collect();
+    assert_ne!(acts.len(), 0);
+    assert!(
+        acts.iter().all(|act| act.starts_with("act:notes:")),
+        "{acts:?}"
+    );
+}
+
+#[tokio::test]
+async fn after_opening_a_program_only_that_program_is_used() {
+    for (id, app_name, uses) in [("mail", "mail", 0), ("settings", "SystemSettings", 1)] {
+        let mut fake = FakeControls::of(app())
+            .then(id, app())
+            .with_window(id, app_name);
+        fake.front_after_act = Some(id.into());
+        let run = steps(
+            fake,
+            vec![
+                system("open_settings", Some("display")),
+                use_control("Save", "press"),
+            ],
+        )
+        .await;
+        assert_eq!(run.acts().len(), uses, "{id}");
+    }
+}
+
+#[tokio::test]
+async fn a_change_in_the_window_behind_is_no_proof_of_gone() {
+    let mut dialog = app();
+    dialog[1].name = "Replace".into();
+    dialog[0].role = ControlRole::Dialog;
+    let mut fake = FakeControls::of(app()).then("dialog", dialog);
+    fake.front_after_act = Some("dialog".into());
+    fake.opens = Some("dialog".into());
+    let run = steps(
+        fake,
+        vec![use_control("Save", "press"), wait_for("Save", "gone", 200)],
+    )
+    .await;
+    assert!(run.outcome(1).contains("still there"), "{}", run.outcome(1));
+}
+
+#[tokio::test]
+async fn the_first_step_is_meant_for_the_window_in_front_before_the_card() {
+    let fake = with_mail();
+    let options = FocusOptions {
+        controls: Some(fake.clone()),
+        changed_foreground: Some("mail".into()),
+        ..FocusOptions::default()
+    };
+    let script = vec![
+        batch(vec![use_control("Save", "press")]),
+        call("done", json!({"summary": "finished"})),
+    ];
+    drive_desktop(true, true, "editor", options, script).await;
+    assert_eq!(fake.logged("act:"), [] as [String; 0]);
+}
+
+#[tokio::test]
+async fn the_focus_is_not_given_to_a_lock_screen_under_hamnava() {
+    let mut fake = FakeControls::of(app()).with_window("lock", "LockApp");
+    fake.windows_first = true;
+    let run = run_batches(
+        fake,
+        FocusOptions::default(),
+        "panel",
+        vec![vec![use_control("Save", "press")]],
+    )
+    .await;
+    assert_eq!(run.run.events, [] as [String; 0]);
+}
+
+#[tokio::test]
+async fn the_focus_is_not_given_to_another_window_than_the_planned_one() {
+    let mut fake = with_mail();
+    fake.windows_first = true;
+    fake.front_after_act = Some("panel".into());
+    let run = steps(
+        fake,
+        vec![use_control("Save", "press"), use_control("Cancel", "press")],
+    )
+    .await;
+    assert_eq!(run.acts().len(), 1);
+    assert_eq!(run.run.events, [] as [String; 0]);
+}
+
+#[tokio::test]
+async fn a_window_that_comes_up_instead_of_the_focused_one_is_left_alone() {
+    let press = [use_control("Save", "press")];
+    let runs = switching(with_mail, "mail", "panel", &press).await;
+    assert!(misuses(&runs) <= 1);
+    for run in &runs {
+        let was_focused = !run.run.events.is_empty();
+        assert!(!(was_focused && run.outcome(0).contains("than the one this was planned for")));
+    }
+    assert!(runs
+        .iter()
+        .any(|run| !run.run.events.is_empty() && run.outcome(0).contains("No window of another")));
+}
+
+#[tokio::test]
+async fn every_way_to_use_a_window_looks_at_the_front_last() {
+    let unsupported = || with_mail().acting(Ok(ActOutcome::Unsupported));
+    let press = [use_control("Save", "press")];
+    assert!(misuses(&switching(with_mail, "mail", "editor", &press).await) <= 1);
+    // Here there are two last looks: before the action and before the click.
+    assert!(misuses(&switching(unsupported, "mail", "editor", &press).await) <= 2);
+    let maximize = [system("maximize", None)];
+    assert!(misuses(&switching(with_mail, "mail", "editor", &maximize).await) <= 1);
+    let mute = [system("mute", None)];
+    let runs = switching_on(native(), with_mail, "privileged", "editor", &mute).await;
+    assert!(misuses(&runs) <= 1);
+}
+
+#[tokio::test]
+async fn a_click_by_sight_checks_the_front_before_the_pointer_moves() {
+    let mut fake = FakeControls::of(wide())
+        .then("mail", app())
+        .with_window("mail", "mail");
+    fake.front_after_hit = Some("mail".into());
+    let run = by_sight(fake).await;
+    assert_eq!(run.fake.logged("move"), [] as [String; 0]);
+    assert!(run.outcome(0).contains("Another window came to the front"));
+}
+
+#[tokio::test]
+async fn a_click_by_sight_is_not_made_on_something_larger_than_the_window() {
+    let mut fake = FakeControls::of(wide());
+    fake.hit = Some(MonitorBounds {
+        x: -50,
+        y: 0,
+        width: 900,
+        height: 900,
+    });
+    let run = by_sight(fake).await;
+    assert_eq!(run.clicks(), 0);
+}
+
+#[tokio::test]
+async fn click_on_reads_only_the_window_it_was_meant_for() {
+    let two = || {
+        let two = with(app(), |nodes| nodes[1].name = "Cancel".into());
+        FakeControls::of(app())
+            .then("mail", two)
+            .with_window("mail", "mail")
+    };
+    for run in switching(two, "mail", "editor", &[click_on("Cancel button")]).await {
+        let meant_the_editor = run.run.events.iter().any(|event| event == "focus:editor");
+        assert!(!(meant_the_editor && run.outcome(0).contains("Several controls")));
+    }
+}
+
+#[tokio::test]
+async fn click_on_with_equal_names_asks_which_one() {
+    // The system itself would find a "Save button".
+    let two = with(app(), |nodes| nodes[2].name = "Save".into());
+    let run = steps(FakeControls::of(two), vec![click_on("Save button")]).await;
+    assert_eq!(run.clicks(), 0);
+}
+
+#[tokio::test]
+async fn click_on_leaves_a_covered_control_to_the_other_ways() {
+    let elsewhere = MonitorBounds {
+        x: 0,
+        y: 0,
+        width: 900,
+        height: 900,
+    };
+    // Where the system must say what is there, no answer is no either.
+    for (hit, options) in [(Some(elsewhere), FocusOptions::default()), (None, native())] {
+        let mut fake = FakeControls::of(app());
+        fake.hit = hit;
+        let run = run_batches(fake, options, "editor", vec![vec![click_on("Save button")]]).await;
+        assert!(
+            run.outcome(0).contains("clicked at u=0.500"),
+            "{}",
+            run.outcome(0)
+        );
+    }
+}
+
+// The click itself.
+
+#[tokio::test]
+async fn no_click_is_made_that_another_app_would_get() {
+    for answer in [Ok(false), Err("the window is gone")] {
+        let covered = |mut fake: FakeControls| {
+            fake.takes_click = Some(answer);
+            fake
+        };
+        let press = || covered(FakeControls::of(app()).acting(Ok(ActOutcome::Unsupported)));
+        let runs = [
+            steps(press(), vec![use_control("Save", "press")]).await,
+            steps(press(), vec![fill("File name", "a")]).await,
+            steps(covered(game()), vec![use_control("Play now", "press")]).await,
+            steps(covered(FakeControls::of(app())), vec![click_on("Cancel")]).await,
+            by_sight(covered(FakeControls::of(wide()))).await,
+        ];
+        for (way, run) in runs.iter().enumerate() {
+            assert_eq!(run.clicks(), 0, "{answer:?} {way}");
+            assert!(!run.outcome(0).starts_with("executed"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_last_question_before_a_click_is_who_gets_it() {
+    for calls in [use_control("Save", "press"), click_on("Cancel")] {
+        let fake = FakeControls::of(app()).acting(Ok(ActOutcome::Unsupported));
+        let run = steps(fake, vec![calls]).await;
+        let log = run.fake.log.lock().unwrap().clone();
+        let at = log.iter().position(|line| line == "click").unwrap();
+        assert_eq!(log[at - 2..=at], ["move", "takes_click:editor", "click"]);
+    }
+}
+
+#[tokio::test]
+async fn a_pet_that_turns_solid_under_the_pointer_gets_no_click() {
+    for calls in [use_control("Save", "press"), click_on("Cancel")] {
+        let mut fake = FakeControls::of(app()).acting(Ok(ActOutcome::Unsupported));
+        fake.pet = true;
+        let run = steps(fake, vec![calls]).await;
+        assert_eq!(run.clicks(), 0);
+    }
+}
+
+#[tokio::test]
+async fn taking_the_mouse_stops_a_press_that_was_waiting() {
+    let mut fake = FakeControls::of(app());
+    fake.hand = Some(Arc::new(Mutex::new((10.0, 10.0))));
+    fake.grab_at_read = Some(1);
+    let run = steps(
+        fake,
+        vec![use_control("Save", "press"), use_control("Cancel", "press")],
+    )
+    .await;
+    assert_eq!(run.acts(), [] as [String; 0]);
+    assert!(
+        !matches!(run.run.summary.end, RunEnd::Completed(_)),
+        "the run stops"
+    );
+}
+
+#[tokio::test]
+async fn taking_the_mouse_stops_a_window_command() {
+    let mut runs = tokio::task::JoinSet::new();
+    for look in 1..=24 {
+        let mut fake = FakeControls::of(app());
+        fake.hand = Some(Arc::new(Mutex::new((10.0, 10.0))));
+        fake.grab_at_look = Some(look);
+        let calls = vec![vec![system("maximize", None)]];
+        runs.spawn(run_batches(fake, FocusOptions::default(), "editor", calls));
+    }
+    let runs = runs.join_all().await;
+    let ran_after = runs
+        .iter()
+        .filter(|run| {
+            let log = run.fake.log.lock().unwrap();
+            let at = |start: &str| log.iter().position(|line| line.starts_with(start));
+            at("grab").is_some_and(|grab| at("system:").is_some_and(|ran| ran > grab))
+        })
+        .count();
+    assert!(ran_after <= GRABS_BEFORE_OR_AT_THE_LAST_LOOK, "{ran_after}");
+}
+
+/// Four looks come before the run drives anything, where taking the mouse is
+/// no interference. During the last look of all it comes too late.
+const GRABS_BEFORE_OR_AT_THE_LAST_LOOK: usize = 5;
+
+// What a result says.
+
+#[tokio::test]
+async fn a_name_that_only_has_the_words_did_not_appear() {
+    let longer = with(app(), |nodes| {
+        nodes[1].name = "Save as".into();
+        nodes[2].name = "Save all".into();
+    });
+    for (target, state) in [
+        ("Save", "appears"),
+        ("Save", "enabled"),
+        ("Save as file", "appears"),
+        ("as", "appears"),
+        ("as", "enabled"),
+    ] {
+        let run = steps(
+            FakeControls::of(longer.clone()),
+            vec![wait_for(target, state, 200)],
+        )
+        .await;
+        assert!(
+            run.outcome(0).contains("Waited 200 ms"),
+            "{}",
+            run.outcome(0)
+        );
+    }
+    let run = steps(
+        FakeControls::of(longer),
+        vec![wait_for("Save", "appears", 200)],
+    )
+    .await;
+    assert!(run.prompt().contains("#2 button \"Save as\""));
+}
+
+fn truncated(nodes: Vec<ControlNode>) -> WindowControls {
+    let mut read = window("editor", nodes);
+    read.truncated = true;
+    read
+}
+
+#[tokio::test]
+async fn an_incomplete_read_proves_nothing_gone() {
+    let fake = FakeControls::default().then_read("editor", Ok(truncated(app())));
+    let run = steps(fake, vec![wait_for("Nowhere", "gone", 200)]).await;
+    assert!(!run.outcome(0).contains("confirmed"), "{}", run.outcome(0));
+    // The same for a number that only such a read left out.
+    let fewer = with(app(), |nodes| nodes.retain(|node| node.name != "Save"));
+    let fake = FakeControls::of(app()).then_read("editor", Ok(truncated(fewer)));
+    let run = run_batches(
+        fake,
+        FocusOptions::default(),
+        "editor",
+        vec![vec![find("save")], vec![wait_for("#2", "gone", 200)]],
+    )
+    .await;
+    assert!(!run.outcome(1).contains("confirmed"), "{}", run.outcome(1));
+}
+
+#[tokio::test]
+async fn an_incomplete_read_of_the_window_behind_proves_nothing_gone() {
+    let mut dialog = app();
+    dialog[1].name = "Replace".into();
+    dialog[0].role = ControlRole::Dialog;
+    let fewer = with(app(), |nodes| nodes.retain(|node| node.name != "Save"));
+    let mut fake = FakeControls::of(app())
+        .then_read("editor", Ok(truncated(fewer)))
+        .then("dialog", dialog);
+    fake.front_after_act = Some("dialog".into());
+    fake.opens = Some("dialog".into());
+    let run = steps(
+        fake,
+        vec![use_control("Save", "press"), wait_for("Save", "gone", 200)],
+    )
+    .await;
+    assert!(!run.outcome(1).contains("confirmed"), "{}", run.outcome(1));
+}
+
+#[tokio::test]
+async fn any_more_is_only_said_of_what_was_seen() {
+    let run = steps(
+        FakeControls::of(app()),
+        vec![wait_for("Nowhere", "gone", 200)],
+    )
+    .await;
+    assert_eq!(run.outcome(0), "executed: confirmed: it is not there");
+    let more = with(app(), |nodes| {
+        nodes.push(node(9, Some(0), ControlRole::Button, "More"));
+    });
+    let fewer = with(more.clone(), |nodes| {
+        nodes.retain(|node| node.name != "Save");
+    });
+    let fake = FakeControls::of(more).then("editor", fewer);
+    let run = steps(fake, vec![wait_for("Save", "gone", 900)]).await;
+    assert_eq!(
+        run.outcome(0),
+        "executed: confirmed: it is not there any more"
+    );
+}
+
+#[tokio::test]
+async fn gone_needs_controls_and_not_only_a_picture() {
+    let mut fake = game();
+    fake.reads = Arc::default();
+    let fake = fake.then_read("editor", Err("busy".into()));
+    let run = steps(fake, vec![wait_for("Nowhere", "gone", 200)]).await;
+    assert!(run.outcome(0).contains("could not be read"));
+}
+
+#[tokio::test]
+async fn successful_results_hold_no_names() {
+    let fake = FakeControls::of(app())
+        .acting(Ok(ActOutcome::Confirmed))
+        .acting(Ok(ActOutcome::Unsupported));
+    let run = steps(
+        fake,
+        vec![
+            fill("File name", "a.txt"),
+            use_control("Save", "press"),
+            wait_for("Cancel", "appears", 200),
+            wait_for("Cancel", "enabled", 200),
+            click_on("Help"),
+        ],
+    )
+    .await;
+    assert_eq!(run.outcome(0), "executed: confirmed: filled #6");
+    assert_eq!(run.outcome(1), "executed: sent: clicked #2");
+    assert_eq!(run.outcome(2), "executed: confirmed: #3 is there");
+    assert_eq!(run.outcome(3), "executed: confirmed: #3 can be used");
+    for row in &run.run.summary.rows {
+        let outcome = row.outcome.as_deref().unwrap();
+        for name in ["File name", "Save", "Cancel", "Help"] {
+            assert!(!outcome.contains(name), "{outcome}");
+        }
+    }
+    // The model still gets them.
+    assert!(run.prompt().contains("#6 edit \"File name\""));
+}
+
+#[tokio::test]
+async fn a_word_in_an_error_does_not_decide_what_happened() {
+    let error = "that control is unknown to the app";
+    let fake = FakeControls::of(app()).acting(Err(error.into()));
+    let run = steps(fake, vec![use_control("Save", "press")]).await;
+    assert!(
+        run.outcome(0).contains("Nothing was done"),
+        "{}",
+        run.outcome(0)
+    );
+}
+
+#[tokio::test]
+async fn nothing_is_typed_into_a_field_that_turned_into_a_password() {
+    let secret = with(app(), |nodes| {
+        nodes[5].focused = true;
+        nodes[5].password = true;
+    });
+    let fake = FakeControls::of(app())
+        .then("editor", secret)
+        .acting(Ok(ActOutcome::Unsupported));
+    let run = steps(fake, vec![fill("File name", "a.txt")]).await;
+    assert_eq!(run.run.events, ["native-click"]);
+}
+
+#[tokio::test]
+async fn the_text_of_a_password_field_is_never_confirmed() {
+    let secret = with(app(), |nodes| {
+        nodes[5].password = true;
+        nodes[5].value = Some("draft".into());
+    });
+    let run = steps(
+        FakeControls::of(secret),
+        vec![has_text("File name", "draft")],
+    )
+    .await;
+    assert!(run.outcome(0).contains("never read"));
+}
+
+#[tokio::test]
+async fn a_value_from_before_the_typing_confirms_nothing() {
+    let field = |value: Option<&str>| {
+        with(app(), |nodes| {
+            nodes[5].focused = true;
+            nodes[5].value = value.map(Into::into);
+        })
+    };
+    let fake = FakeControls::of(field(Some("a.txt")))
+        .then("editor", field(None))
+        .acting(Ok(ActOutcome::Unsupported));
+    let run = steps(fake, vec![fill("File name", "a.txt")]).await;
+    assert!(run.outcome(0).starts_with("executed: sent: filled"));
+}
+
+#[tokio::test]
+async fn a_control_without_a_height_is_not_clicked() {
+    let flat = with(app(), |nodes| nodes[1].bounds.height = 0);
+    let fake = FakeControls::of(flat).acting(Ok(ActOutcome::Unsupported));
+    let run = steps(fake, vec![use_control("Save", "press")]).await;
+    assert_eq!(run.clicks(), 0);
+}
+
+#[tokio::test]
+async fn an_answer_about_another_window_is_not_used() {
+    let fake = FakeControls::default().then_read("editor", Ok(window("mail", app())));
+    let run = steps(fake, vec![find("save")]).await;
+    assert!(run.outcome(0).contains("another window was read"));
+}
+
+#[tokio::test]
+async fn a_turn_no_user_started_starts_no_controls() {
+    let fake = FakeControls::of(app());
+    let options = FocusOptions {
+        unattended: true,
+        ..FocusOptions::default()
+    };
+    let run = run_batches(fake, options, "editor", vec![vec![find("save")]]).await;
+    // Only asked whether the tools can be offered.
+    assert_eq!(run.fake.starts.load(Ordering::SeqCst), 1);
+    assert_eq!(run.fake.log.lock().unwrap().len(), 0);
+}
+
+// The last check before a direct use.
+
+fn guarded() -> crate::agent_safety::LiveSafety {
+    let options = FocusOptions {
+        controls: Some(FakeControls::of(app())),
+        always_allow_input: true,
+        ..FocusOptions::default()
+    };
+    let desktop = FocusDesktop::new(true, "editor", options);
+    crate::agent_safety::LiveSafety::new(Arc::new(desktop)).unwrap()
+}
+
+fn filling(text: &str) -> ToolCall {
+    ToolCall::UseControl {
+        target: "#6".into(),
+        action: hamnava_agent::ControlAction::Fill,
+        text: Some(text.into()),
+    }
+}
+
+#[tokio::test]
+async fn a_secret_is_not_filled_in() {
+    let safety = guarded();
+    let secret = filling("sk-ant-api03-abcdefghijklmnop");
+    let refused = safety
+        .guard_control(&secret, Some("editor"))
+        .await
+        .unwrap_err();
+    assert!(refused.starts_with("Blocked"), "{refused}");
+    safety
+        .guard_control(&filling("a"), Some("editor"))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn direct_uses_count_against_the_rate_limit() {
+    let safety = guarded();
+    let mut made = 0;
+    while made < 20
+        && safety
+            .guard_control(&filling("a"), Some("editor"))
+            .await
+            .is_ok()
+    {
+        made += 1;
+    }
+    assert!((1..20).contains(&made), "{made}");
+}

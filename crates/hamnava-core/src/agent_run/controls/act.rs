@@ -1,9 +1,16 @@
 //! Uses one control for the agent: by its own action, or else by a guarded
 //! click or typing on it.
+use std::time::Duration;
+
 use hamnava_agent::{ClickButton, ClickCount, ControlAction, ToolCall};
 use hamnava_platform::{ActOutcome, ControlVerb, MonitorBounds};
 
-use super::{super::Actuator, front::FRONT_PAUSE, wait::value_is_known, Aim, Found};
+use super::{
+    super::{act, monitor_index, press, Actuator},
+    front::FRONT_PAUSE,
+    wait::value_is_known,
+    Aim, Found,
+};
 use crate::agent_safety::KeyboardTarget;
 
 /// The most that is typed when a field cannot be filled directly; the typing
@@ -12,6 +19,15 @@ const MAX_TYPED: usize = 200;
 /// How far a control may stick out of its own bounds, in pixels.
 const EDGE: i64 = 2;
 
+/// Hamnava's pet and agent tabs let clicks through until they notice the
+/// pointer over them. They look every 50 ms, plus the time to change; see
+/// `usePetClickThrough.ts` and `useTabsClickThrough.ts`.
+const NOTICED: Duration = Duration::from_millis(150);
+
+/// How often the mouse is looked at during a wait.
+const MOUSE_LOOK: Duration = Duration::from_millis(50);
+
+const NO_INPUT: &str = "this platform cannot inject input";
 const NO_CONTROLS: &str = "app controls are not available on this system";
 
 /// What is at the point a click would land on.
@@ -85,7 +101,7 @@ impl Actuator {
         text: Option<&str>,
     ) -> Result<String, String> {
         let controls = self.controls.as_ref().ok_or(NO_CONTROLS)?;
-        let aim = match controls.target(target).await? {
+        let aim = match self.unless_taken(controls.target(target)).await? {
             Found::Control(aim) => aim,
             Found::NotInMap(window, frame) if action == ControlAction::Press => {
                 return self.press_by_sight(call, target, &window.id, frame).await;
@@ -101,7 +117,10 @@ impl Actuator {
             return Err("That may be a password field. Hamnava never fills those.".into());
         }
         // The window can have changed while the control was looked for.
-        self.safety.guard_control(call, &aim.window.id).await?;
+        self.check_mouse().await?;
+        self.safety
+            .guard_control(call, Some(&aim.window.id))
+            .await?;
         if aim.is_line() && !matches!(action, ControlAction::Press | ControlAction::Select) {
             return Err(
                 "That is text in the window's picture; it can only be pressed. Nothing was done."
@@ -131,7 +150,9 @@ impl Actuator {
             ActOutcome::Confirmed => "confirmed",
             ActOutcome::Sent | ActOutcome::Unsupported => "sent",
         };
-        Ok(format!("{outcome}: {} {}", done.what, aim.label))
+        // The name goes to the agent only: results are stored.
+        controls.tell_label(&aim).await;
+        Ok(format!("{outcome}: {} {}", done.what, aim.id))
     }
 
     /// For a control without an action of its own. Nothing was done to it yet.
@@ -217,23 +238,86 @@ impl Actuator {
         self.click_in(&click, &aim.window.id).await
     }
 
-    async fn click_in(&self, click: &ToolCall, window_id: &str) -> Result<(), String> {
+    /// Moves the pointer to where `click` goes, and clicks once it is certain
+    /// that the program of `window_id` gets it. The pointer animation is left
+    /// out: the control could move meanwhile.
+    pub(in crate::agent_run) async fn click_in(
+        &self,
+        click: &ToolCall,
+        window_id: &str,
+    ) -> Result<(), String> {
+        let controls = self.controls.as_ref().ok_or(NO_CONTROLS)?;
+        let injector = self.injector.as_ref().ok_or(NO_INPUT)?;
+        let ToolCall::Click {
+            u,
+            v,
+            monitor,
+            button,
+            count,
+        } = click
+        else {
+            return Err("only a click can be made here".into());
+        };
+        let point = self.point_of(click).await?;
         let window = KeyboardTarget {
             window_id: window_id.to_owned(),
             focus_id: Vec::new(),
         };
-        self.input(click, &window).await
+        let there = ToolCall::MovePointer {
+            u: *u,
+            v: *v,
+            monitor: monitor.clone(),
+        };
+        self.check_mouse().await?;
+        self.safety.guard(&there, None).await?;
+        act(injector, &there).await?;
+        // That was Hamnava and not the user.
+        super::super::rebaseline(self.pointer.as_deref());
+        self.unless_taken(async {
+            tokio::time::sleep(NOTICED).await;
+            Ok(())
+        })
+        .await?;
+        self.safety.guard(click, Some(&window)).await?;
+        if !controls.takes_click(window_id, point).await {
+            return Err("Something else would get that click. Nothing was clicked.".into());
+        }
+        press(injector, *button, *count).await
     }
 
-    /// One input action through the guard, with nothing in between. The
-    /// pointer animation is left out: the control could move meanwhile.
+    /// Typing through the guard, with nothing in between.
     async fn input(&self, call: &ToolCall, target: &KeyboardTarget) -> Result<(), String> {
-        let injector = self
-            .injector
-            .as_ref()
-            .ok_or("this platform cannot inject input")?;
+        let injector = self.injector.as_ref().ok_or(NO_INPUT)?;
+        self.check_mouse().await?;
         self.safety.guard(call, Some(target)).await?;
-        super::super::act(injector, call).await
+        act(injector, call).await
+    }
+
+    /// Refuses to go on once the user took the mouse, and stops the run.
+    pub(super) async fn check_mouse(&self) -> Result<(), String> {
+        let Some(reason) = super::super::interference(self.pointer.as_deref()).await else {
+            return Ok(());
+        };
+        let refused = format!("not run: {reason}");
+        if let Ok(mut taken) = self.taken.lock() {
+            *taken = Some(reason);
+        }
+        Err(refused)
+    }
+
+    /// Does `work`, which changes nothing, until the user takes the mouse.
+    /// Looking all the time also keeps the samples from piling up.
+    async fn unless_taken<T>(
+        &self,
+        work: impl std::future::Future<Output = Result<T, String>>,
+    ) -> Result<T, String> {
+        tokio::pin!(work);
+        loop {
+            tokio::select! {
+                done = &mut work => return done,
+                () = tokio::time::sleep(MOUSE_LOOK) => self.check_mouse().await?,
+            }
+        }
     }
 
     /// A left click on the middle of `bounds`, which must be on a screen.
@@ -247,7 +331,11 @@ impl Actuator {
                 // Only a capture tells which screen is in use.
                 let _ = self.observe().await;
             }
-            let (monitor, screen) = self.screen().await?;
+            let monitor = *self
+                .monitor
+                .lock()
+                .map_err(|_| "capture monitor unavailable")?;
+            let screen = self.screen(monitor).await;
             if let Some((u, v)) = screen.and_then(|screen| part_of(screen, (x, y))) {
                 return Ok(ToolCall::Click {
                     u,
@@ -261,27 +349,26 @@ impl Actuator {
         Err("That control is not on the screen Hamnava sees. Nothing was done.".into())
     }
 
-    /// The screen of the last capture, and where it is.
-    async fn screen(&self) -> Result<(u32, Option<MonitorBounds>), String> {
-        let monitor = *self
-            .monitor
-            .lock()
-            .map_err(|_| "capture monitor unavailable")?;
+    /// Where a screen is.
+    async fn screen(&self, monitor: u32) -> Option<MonitorBounds> {
         let platform = std::sync::Arc::clone(&self.platform);
         // xcap enumeration blocks; keep it off the runtime workers.
-        let screen = tokio::task::spawn_blocking(move || platform.monitor_bounds(monitor))
+        tokio::task::spawn_blocking(move || platform.monitor_bounds(monitor))
             .await
             .ok()
-            .flatten();
-        Ok((monitor, screen))
+            .flatten()
     }
 
-    /// Where a click that was found by sight lands.
+    /// Where a click lands.
     async fn point_of(&self, click: &ToolCall) -> Result<(i64, i64), String> {
-        let (_, screen) = self.screen().await?;
-        let (ToolCall::Click { u, v, .. }, Some(screen)) = (click, screen) else {
-            return Err("The screen is not known. Nothing was done.".into());
+        const NO_SCREEN: &str = "The screen is not known. Nothing was done.";
+        let ToolCall::Click { u, v, monitor, .. } = click else {
+            return Err(NO_SCREEN.into());
         };
+        let screen = self
+            .screen(monitor_index(monitor)?)
+            .await
+            .ok_or(NO_SCREEN)?;
         // In range: the fractions are between 0 and 1.
         #[allow(clippy::cast_possible_truncation)]
         let along = |start: i32, size: u32, part: f64| {
@@ -344,7 +431,7 @@ impl Actuator {
         frame: Option<MonitorBounds>,
     ) -> Result<String, String> {
         let click = self
-            .locate_by_sight(target, ClickButton::Left, ClickCount::One)
+            .unless_taken(self.locate_by_sight(target, ClickButton::Left, ClickCount::One))
             .await
             .map_err(|_| "No control has that name here, and it was not seen on the screen either. Nothing was done.")?;
         let point = self.point_of(&click).await?;
@@ -352,7 +439,8 @@ impl Actuator {
         if is_outside || !self.may_click(self.hit_at(point, frame).await) {
             return Err("No control has that name here, and what was seen may be outside the window. Nothing was done.".into());
         }
-        self.safety.guard_control(call, window_id).await?;
+        self.check_mouse().await?;
+        self.safety.guard_control(call, Some(window_id)).await?;
         self.click_in(&click, window_id).await?;
         Ok("sent: clicked where it was seen on the screen".into())
     }
@@ -376,7 +464,7 @@ impl Actuator {
         let Ok(mut click) = self.click_at(aim.node.bounds).await else {
             return Ok(None);
         };
-        if self.hit(&aim).await == Hit::Elsewhere {
+        if !self.may_click(self.hit(&aim).await) {
             return Ok(None);
         }
         if let ToolCall::Click {

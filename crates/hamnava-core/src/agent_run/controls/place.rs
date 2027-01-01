@@ -19,13 +19,21 @@ const MOVED: &str =
 const NOT_OPEN: &str =
     "The program that was opened is not in front yet. Nothing was done; use wait_for first.";
 
+/// A step for a window the agent has not been shown.
+const LOOK: &str =
+    "The window in front now has not been looked at yet. Nothing was done; look at it first.";
+
 /// The window that the next step is meant for.
 #[derive(Debug)]
 pub(super) enum Place {
     /// Nothing was looked at or used yet.
     Start,
-    /// The agent itself moved to another window.
+    /// Any window will do, as it is only read.
     Any,
+    /// The agent put a window away, and what is under it must be looked at.
+    Look,
+    /// The agent moved to this window.
+    Window(String),
     /// The agent opened a program or a page.
     Opening {
         /// The window that was in front then.
@@ -63,8 +71,8 @@ impl Place {
             ToolCall::SystemCommand { command, .. } if command == "open_settings" => {
                 opens(Some("ApplicationFrameHost SystemSettings".into()))
             }
-            ToolCall::SystemCommand { command, .. } if command == "minimize" => Self::Any,
-            ToolCall::FocusWindow { .. } => Self::Any,
+            ToolCall::SystemCommand { command, .. } if command == "minimize" => Self::Look,
+            ToolCall::FocusWindow { window_id } => Self::Window(window_id.clone()),
             _ => return,
         };
     }
@@ -72,42 +80,39 @@ impl Place {
     /// Whether the window that was opened may still be on its way, so the
     /// one in front is not the one meant.
     pub(super) fn is_opening(&self, front: &FrontWindow) -> bool {
-        self.old_window(front).is_some_and(|(since, app)| {
-            let limit = if app { OPENING_APP } else { OPENING };
-            since.elapsed() < limit
-        })
+        let Self::Opening { before, app, since } = self else {
+            return false;
+        };
+        let (is_other, limit) = app.as_ref().map_or_else(
+            || (before.as_ref() == Some(&front.id), OPENING),
+            |app| (!same_app(app, &front.app), OPENING_APP),
+        );
+        is_other && since.elapsed() < limit
     }
 
-    /// When the front window is still the one from before something was
-    /// opened: since when, and whether another program must appear.
-    fn old_window(&self, front: &FrontWindow) -> Option<(Instant, bool)> {
-        let Self::Opening { before, app, since } = self else {
-            return None;
-        };
-        let other_app = app.as_ref().is_some_and(|app| !same_app(app, &front.app));
-        (before.as_ref() == Some(&front.id)).then_some((*since, other_app))
+    /// Whether the window in front must first be looked at, whichever it is.
+    /// It may be read, but only what the agent saw is used.
+    pub(super) const fn needs_look(&self) -> bool {
+        matches!(self, Self::Look | Self::Opening { app: None, .. })
     }
 
     /// Whether a step planned for this place may use `front`: the same
-    /// window, or one of the same program that opened since, was used before
-    /// it, or was under it until it closed.
-    pub(super) fn check(&self, front: &FrontWindow, open: &[String]) -> Result<(), String> {
+    /// window, or one of the same program that opened since or was used
+    /// before it. Which window owns a dialog is not known, so the one under
+    /// a dialog counts only if it was used.
+    pub(super) fn check(&self, front: &FrontWindow) -> Result<(), String> {
         let at = match self {
             Self::Start | Self::Any => return Ok(()),
-            Self::Opening { .. } => {
-                return match self.old_window(front) {
-                    Some((_, true)) => Err(NOT_OPEN.into()),
-                    _ => Ok(()),
-                }
-            }
+            Self::Look | Self::Opening { app: None, .. } => return Err(LOOK.into()),
+            Self::Window(id) if *id == front.id => return Ok(()),
+            Self::Window(_) => return Err(MOVED.into()),
+            Self::Opening { app: Some(app), .. } if same_app(app, &front.app) => return Ok(()),
+            Self::Opening { .. } => return Err(NOT_OPEN.into()),
             Self::At(at) => at,
         };
         let same_program = at.window.app.eq_ignore_ascii_case(&front.app);
         let expected = at.window.id == front.id
-            || (same_program
-                && (at.trail.contains(&front.id)
-                    || !at.open.contains(&front.id)
-                    || !open.contains(&at.window.id)));
+            || (same_program && (at.trail.contains(&front.id) || !at.open.contains(&front.id)));
         if expected {
             Ok(())
         } else {
@@ -183,21 +188,41 @@ mod tests {
         let mut place = at("main", "notepad", &["main", "other"]);
         let dialog = window("dialog", "Notepad");
         let with_dialog = open(&["dialog", "main", "other"]);
-        assert!(place.check(&dialog, &with_dialog).is_ok());
-        place.settle(&dialog, with_dialog.clone());
+        assert!(place.check(&dialog).is_ok());
+        place.settle(&dialog, with_dialog);
         let main = window("main", "notepad");
-        assert!(place.check(&main, &with_dialog).is_ok(), "used before");
+        assert!(place.check(&main).is_ok(), "used before");
         let place = at("dialog", "notepad", &["dialog", "main"]);
-        assert!(place.check(&main, &open(&["main"])).is_ok(), "it closed");
+        assert!(
+            place.check(&main).is_err(),
+            "never used, so it must be looked at"
+        );
+    }
+
+    #[test]
+    fn another_document_of_the_same_program_is_looked_at_first() {
+        let place = at("first", "winword", &["first", "second"]);
+        let second = window("second", "winword");
+        assert!(place.check(&second).is_err());
+    }
+
+    #[test]
+    fn a_page_that_was_opened_is_looked_at_first() {
+        let mut place = at("main", "chrome", &["main"]);
+        let url = ToolCall::OpenUrl {
+            url: "https://example.com".into(),
+        };
+        place.leave(&url, Some("main".into()));
+        assert!(place.check(&window("new", "chrome")).is_err());
+        assert!(place.check(&window("mail", "mail")).is_err());
     }
 
     #[test]
     fn a_window_the_user_switched_to_is_not() {
         let place = at("main", "chrome", &["main", "second"]);
-        let all = open(&["second", "main"]);
-        assert!(place.check(&window("second", "chrome"), &all).is_err());
-        assert!(place.check(&window("new", "mail"), &all).is_err());
-        assert!(place.check(&window("main", "chrome"), &all).is_ok());
+        assert!(place.check(&window("second", "chrome")).is_err());
+        assert!(place.check(&window("new", "mail")).is_err());
+        assert!(place.check(&window("main", "chrome")).is_ok());
     }
 
     #[test]
@@ -209,12 +234,14 @@ mod tests {
         place.leave(&launch, Some("main".into()));
         let old = window("main", "chrome");
         assert!(place.is_opening(&old));
-        assert!(place.check(&old, &[]).is_err());
+        assert!(place.check(&old).is_err());
+        let other = window("mail", "outlook");
+        assert!(place.check(&other).is_err());
         let new = window("note", "Notepad");
         assert!(!place.is_opening(&new));
-        assert!(place.check(&new, &[]).is_ok());
+        assert!(place.check(&new).is_ok());
         // It was in front all along, so there is nothing to wait for.
         place.leave(&launch, Some("note".into()));
-        assert!(place.check(&new, &[]).is_ok());
+        assert!(place.check(&new).is_ok());
     }
 }
