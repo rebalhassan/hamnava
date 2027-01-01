@@ -1,0 +1,380 @@
+//! Uses one control directly, without the mouse or the keyboard.
+use std::time::Duration;
+
+use hamnava_platform::{ActOutcome, ControlTarget, ControlVerb, PlatformError};
+use windows::{
+    core::{Interface, BSTR, HRESULT},
+    Win32::{
+        Foundation::{BOOL, RPC_E_TIMEOUT, WIN32_ERROR},
+        UI::Accessibility::{
+            ExpandCollapseState_Collapsed, ExpandCollapseState_Expanded, IUIAutomationElement,
+            IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
+            IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
+            IUIAutomationValuePattern, UIA_ExpandCollapsePatternId, UIA_InvokePatternId,
+            UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId, UIA_E_TIMEOUT,
+            UIA_PATTERN_ID,
+        },
+    },
+};
+
+use super::read::{describe, failed, unavailable, Seen, Session};
+
+/// `UIA_E_TIMEOUT` as the signed code that errors carry.
+const NO_ANSWER: HRESULT = HRESULT(i32::from_ne_bytes(UIA_E_TIMEOUT.to_ne_bytes()));
+
+/// The app ended during the call, as when a press closes it.
+const CALL_CUT_OFF: HRESULT = WIN32_ERROR(1726).to_hresult();
+
+/// Web pages change a moment after the call returns, so look a few times.
+const LOOKS: u32 = 6;
+const BETWEEN_LOOKS: Duration = Duration::from_millis(50);
+
+pub(super) fn act(
+    session: &Session,
+    target: &ControlTarget,
+    verb: ControlVerb,
+    text: Option<&str>,
+    given_up: &dyn Fn() -> bool,
+) -> Result<ActOutcome, PlatformError> {
+    let (client, element) = session.control(&target.window_id, &target.key)?;
+    // SAFETY: live interfaces; the result is the same control with fresh properties.
+    let (element, process) = unsafe {
+        element
+            .BuildUpdatedCache(&client.single)
+            .and_then(|fresh| fresh.CachedProcessId().map(|process| (fresh, process)))
+    }
+    .map_err(|error| failed("that control is gone", &error))?;
+    if u32::try_from(process).map_or(true, |process| process == std::process::id()) {
+        return Err(unavailable("Hamnava does not use its own controls"));
+    }
+    let seen = describe(&element).map_err(|error| failed("that control is gone", &error))?;
+    if !check(&seen, target, verb)? {
+        return Ok(ActOutcome::Unsupported);
+    }
+    // The caller was told that the result is unknown, or the user stopped the
+    // run: acting this late would surprise them.
+    if given_up() {
+        return Err(unavailable("nobody waits for this action any more"));
+    }
+    match verb {
+        ControlVerb::Press => press(&element),
+        ControlVerb::Fill => fill(
+            &element,
+            text.ok_or_else(|| unavailable("no text to fill"))?,
+        ),
+        ControlVerb::Toggle => toggle(&element),
+        ControlVerb::Select => select(&element),
+        ControlVerb::Expand => open(&element, true),
+        ControlVerb::Collapse => open(&element, false),
+        ControlVerb::Focus => {
+            // SAFETY: live element; no pointers.
+            sent(unsafe { element.SetFocus() })?;
+            Ok(confirm(|| {
+                // SAFETY: read-only property of the same live element.
+                unsafe { element.CurrentHasKeyboardFocus() }.map(BOOL::as_bool)
+            }))
+        }
+    }
+}
+
+/// Whether this is still the control that was meant, and can take `verb`.
+/// False means that it has no such action.
+fn check(seen: &Seen, target: &ControlTarget, verb: ControlVerb) -> Result<bool, PlatformError> {
+    let node = &seen.node;
+    // An empty key is one the system gives no identity: kind and name must do.
+    let moved = !node.key.0.is_empty() && node.key != target.key;
+    if moved || node.role != target.role || node.name != target.name {
+        return Err(unavailable("that control is now a different one"));
+    }
+    if !node.enabled {
+        return Err(unavailable("that control is disabled"));
+    }
+    if verb == ControlVerb::Fill && !seen.no_password {
+        return Err(unavailable("that may be a password field"));
+    }
+    Ok(node.verbs.contains(&verb))
+}
+
+/// The control's own action, or None when it has none after all.
+fn pattern<T: Interface>(
+    element: &IUIAutomationElement,
+    id: UIA_PATTERN_ID,
+) -> Result<Option<T>, PlatformError> {
+    // SAFETY: live element; every caller names the interface that belongs to id.
+    match unsafe { element.GetCurrentPatternAs::<T>(id) } {
+        Ok(pattern) => Ok(Some(pattern)),
+        // No pattern comes back as an error that carries a success code.
+        Err(error) if error.code().is_ok() => Ok(None),
+        Err(error) => Err(failed("that control cannot be used", &error)),
+    }
+}
+
+fn timed_out(error: &windows::core::Error) -> bool {
+    error.code() == RPC_E_TIMEOUT || error.code() == NO_ANSWER
+}
+
+/// A press the app did not answer was still sent: it may have opened a dialog.
+fn press_outcome(result: windows::core::Result<()>) -> Result<ActOutcome, PlatformError> {
+    match result {
+        Ok(()) => Ok(ActOutcome::Sent),
+        Err(error) if timed_out(&error) || error.code() == CALL_CUT_OFF => Ok(ActOutcome::Sent),
+        Err(error) => Err(failed("the app refused the press", &error)),
+    }
+}
+
+/// Every action but a press: no answer means that the result is not known.
+fn sent(result: windows::core::Result<()>) -> Result<(), PlatformError> {
+    result.map_err(|error| {
+        if timed_out(&error) {
+            unknown()
+        } else {
+            failed("the app refused the action", &error)
+        }
+    })
+}
+
+pub(super) fn unknown() -> PlatformError {
+    unavailable("the app did not answer in time; the result is unknown")
+}
+
+/// Looks until `done`; what cannot be read back was only sent.
+fn confirm(done: impl Fn() -> windows::core::Result<bool>) -> ActOutcome {
+    for look in 0..LOOKS {
+        if look > 0 {
+            std::thread::sleep(BETWEEN_LOOKS);
+        }
+        match done() {
+            Ok(true) => return ActOutcome::Confirmed,
+            Ok(false) => {}
+            Err(_) => break,
+        }
+    }
+    ActOutcome::Sent
+}
+
+fn press(element: &IUIAutomationElement) -> Result<ActOutcome, PlatformError> {
+    let Some(pattern) = pattern::<IUIAutomationInvokePattern>(element, UIA_InvokePatternId)? else {
+        return Ok(ActOutcome::Unsupported);
+    };
+    // SAFETY: live pattern; called exactly once, whatever it returns.
+    press_outcome(unsafe { pattern.Invoke() })
+}
+
+/// Text fields give line breaks back as `\r\n`, `\n` or `\r`.
+fn same_text(one: &str, other: &str) -> bool {
+    let plain = |text: &str| text.replace("\r\n", "\n").replace('\r', "\n");
+    plain(one) == plain(other)
+}
+
+fn fill(element: &IUIAutomationElement, text: &str) -> Result<ActOutcome, PlatformError> {
+    let Some(pattern) = pattern::<IUIAutomationValuePattern>(element, UIA_ValuePatternId)? else {
+        return Ok(ActOutcome::Unsupported);
+    };
+    // SAFETY: live pattern; the string outlives the call.
+    sent(unsafe { pattern.SetValue(&BSTR::from(text)) })?;
+    Ok(confirm(|| {
+        // SAFETY: live pattern of a field just checked to be no password.
+        unsafe { pattern.CurrentValue() }.map(|value| same_text(&value.to_string(), text))
+    }))
+}
+
+fn toggle(element: &IUIAutomationElement) -> Result<ActOutcome, PlatformError> {
+    let Some(pattern) = pattern::<IUIAutomationTogglePattern>(element, UIA_TogglePatternId)? else {
+        return Ok(ActOutcome::Unsupported);
+    };
+    // SAFETY: live pattern; read-only.
+    let before = unsafe { pattern.CurrentToggleState() }
+        .map_err(|error| failed("that control cannot be used", &error))?;
+    // SAFETY: live pattern; called exactly once.
+    sent(unsafe { pattern.Toggle() })?;
+    Ok(confirm(|| {
+        // SAFETY: live pattern; read-only.
+        unsafe { pattern.CurrentToggleState() }.map(|state| state != before)
+    }))
+}
+
+fn select(element: &IUIAutomationElement) -> Result<ActOutcome, PlatformError> {
+    let Some(pattern) =
+        pattern::<IUIAutomationSelectionItemPattern>(element, UIA_SelectionItemPatternId)?
+    else {
+        return Ok(ActOutcome::Unsupported);
+    };
+    // SAFETY: live pattern; no pointers.
+    sent(unsafe { pattern.Select() })?;
+    Ok(confirm(|| {
+        // SAFETY: live pattern; read-only.
+        unsafe { pattern.CurrentIsSelected() }.map(BOOL::as_bool)
+    }))
+}
+
+fn open(element: &IUIAutomationElement, open: bool) -> Result<ActOutcome, PlatformError> {
+    let Some(pattern) =
+        pattern::<IUIAutomationExpandCollapsePattern>(element, UIA_ExpandCollapsePatternId)?
+    else {
+        return Ok(ActOutcome::Unsupported);
+    };
+    let wanted = if open {
+        ExpandCollapseState_Expanded
+    } else {
+        ExpandCollapseState_Collapsed
+    };
+    let done = || {
+        // SAFETY: live pattern; read-only.
+        unsafe { pattern.CurrentExpandCollapseState() }.map(|state| state == wanted)
+    };
+    // Many apps refuse to open what is open already.
+    if done().map_err(|error| failed("that control cannot be used", &error))? {
+        return Ok(ActOutcome::Confirmed);
+    }
+    // SAFETY: live pattern; exactly one call is made.
+    sent(unsafe {
+        if open {
+            pattern.Expand()
+        } else {
+            pattern.Collapse()
+        }
+    })?;
+    Ok(confirm(done))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hamnava_platform::{ControlKey, ControlNode, ControlOrigin, ControlRole, MonitorBounds};
+    use windows::{
+        core::Error,
+        Win32::{
+            Foundation::{E_ACCESSDENIED, E_FAIL},
+            UI::Accessibility::UIA_E_ELEMENTNOTAVAILABLE,
+        },
+    };
+
+    fn code(code: u32) -> Error {
+        Error::from_hresult(HRESULT(i32::from_ne_bytes(code.to_ne_bytes())))
+    }
+
+    #[test]
+    fn line_endings_do_not_break_confirmation() {
+        assert!(same_text("a\r\nb\r\n", "a\nb\n"));
+        assert!(same_text("a\rb", "a\r\nb"));
+        assert!(!same_text("a\n\nb", "a\nb"));
+        assert!(!same_text("a", "a\n"));
+        assert!(!same_text("a", "A"));
+    }
+
+    #[test]
+    fn a_timed_out_press_counts_as_sent() {
+        for result in [
+            Ok(()),
+            Err(code(UIA_E_TIMEOUT)),
+            Err(Error::from_hresult(RPC_E_TIMEOUT)),
+            Err(Error::from_hresult(CALL_CUT_OFF)),
+        ] {
+            assert_eq!(press_outcome(result).unwrap(), ActOutcome::Sent);
+        }
+    }
+
+    #[test]
+    fn other_press_errors_stay_errors() {
+        for error in [
+            code(UIA_E_ELEMENTNOTAVAILABLE),
+            Error::from_hresult(E_FAIL),
+            Error::from_hresult(E_ACCESSDENIED),
+        ] {
+            assert!(press_outcome(Err(error)).is_err());
+        }
+    }
+
+    #[test]
+    fn other_actions_say_when_the_result_is_unknown() {
+        let reason = |result| sent(result).unwrap_err().to_string();
+        assert!(reason(Err(code(UIA_E_TIMEOUT))).contains("unknown"));
+        assert!(!reason(Err(Error::from_hresult(E_FAIL))).contains("unknown"));
+        assert!(sent(Ok(())).is_ok());
+    }
+
+    #[test]
+    fn reading_back_waits_for_a_late_change_and_gives_up() {
+        let looks = std::cell::Cell::new(0);
+        let on_look = |wanted| {
+            looks.set(0);
+            confirm(|| {
+                looks.set(looks.get() + 1);
+                Ok(looks.get() == wanted)
+            })
+        };
+        assert_eq!(on_look(3), ActOutcome::Confirmed);
+        assert_eq!(on_look(LOOKS + 1), ActOutcome::Sent);
+        assert_eq!(looks.get(), LOOKS);
+        assert_eq!(confirm(|| Err(code(UIA_E_TIMEOUT))), ActOutcome::Sent);
+    }
+
+    fn seen() -> Seen {
+        Seen {
+            may_read_value: true,
+            no_password: true,
+            node: ControlNode {
+                key: ControlKey(vec![1, 2]),
+                parent: None,
+                role: ControlRole::Edit,
+                name: "Note".into(),
+                value: None,
+                automation_id: String::new(),
+                bounds: MonitorBounds {
+                    x: 0,
+                    y: 0,
+                    width: 1,
+                    height: 1,
+                },
+                enabled: true,
+                focused: false,
+                password: false,
+                checked: None,
+                expanded: None,
+                verbs: vec![ControlVerb::Fill],
+                origin: ControlOrigin::Tree,
+            },
+        }
+    }
+
+    fn target() -> ControlTarget {
+        ControlTarget {
+            window_id: "1".into(),
+            key: ControlKey(vec![1, 2]),
+            role: ControlRole::Edit,
+            name: "Note".into(),
+        }
+    }
+
+    #[test]
+    fn a_changed_disabled_or_secret_control_is_refused() {
+        let fill = |seen: &Seen| check(seen, &target(), ControlVerb::Fill);
+        assert!(fill(&seen()).unwrap());
+        let changes: [fn(&mut Seen); 5] = [
+            |seen| seen.node.name = "Other".into(),
+            |seen| seen.node.role = ControlRole::Button,
+            |seen| seen.node.key = ControlKey(vec![3]),
+            |seen| seen.node.enabled = false,
+            |seen| seen.no_password = false,
+        ];
+        for change in changes {
+            let mut seen = seen();
+            change(&mut seen);
+            assert!(fill(&seen).is_err());
+        }
+    }
+
+    #[test]
+    fn a_control_without_an_identity_is_checked_by_kind_and_name() {
+        let mut seen = seen();
+        seen.node.key = ControlKey(Vec::new());
+        assert!(check(&seen, &target(), ControlVerb::Fill).unwrap());
+        seen.node.name = "Other".into();
+        assert!(check(&seen, &target(), ControlVerb::Fill).is_err());
+    }
+
+    #[test]
+    fn a_missing_action_is_unsupported_and_no_error() {
+        assert!(!check(&seen(), &target(), ControlVerb::Press).unwrap());
+    }
+}

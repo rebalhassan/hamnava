@@ -1,4 +1,5 @@
 //! Reads and uses app controls through UI Automation.
+mod act;
 mod read;
 mod worker;
 
@@ -18,6 +19,9 @@ use self::{
 /// How long a caller waits for a read, a wake-up included.
 const READ_WAIT: Duration = Duration::from_secs(8);
 
+/// How long a caller waits for one action.
+const ACT_WAIT: Duration = Duration::from_secs(3);
+
 /// The controls of other apps' windows.
 pub struct WindowsControls {
     worker: Worker<Session>,
@@ -36,6 +40,20 @@ fn read_failure(failure: Failure) -> PlatformError {
     match failure {
         Failure::Refused(error) => error,
         Failure::Unfinished => unavailable("the app did not show its controls in time"),
+    }
+}
+
+/// An action that had started when the wait ended may still have happened. A
+/// press is then sent, so that nobody presses again.
+fn act_result(
+    verb: ControlVerb,
+    result: Result<ActOutcome, Failure>,
+) -> Result<ActOutcome, PlatformError> {
+    match result {
+        Ok(outcome) => Ok(outcome),
+        Err(Failure::Refused(error)) => Err(error),
+        Err(Failure::Unfinished) if verb == ControlVerb::Press => Ok(ActOutcome::Sent),
+        Err(Failure::Unfinished) => Err(act::unknown()),
     }
 }
 
@@ -65,11 +83,18 @@ impl ControlSource for WindowsControls {
     }
     async fn act(
         &self,
-        _target: &ControlTarget,
-        _verb: ControlVerb,
-        _text: Option<&str>,
+        target: &ControlTarget,
+        verb: ControlVerb,
+        text: Option<&str>,
     ) -> Result<ActOutcome, PlatformError> {
-        Err(unavailable("using controls is not available yet"))
+        let (target, text) = (target.clone(), text.map(str::to_owned));
+        let result = self
+            .worker
+            .run(ACT_WAIT, move |session, given_up| {
+                act::act(session, &target, verb, text.as_deref(), given_up)
+            })
+            .await;
+        act_result(verb, result)
     }
     async fn recognise_text(&self, window_id: &str) -> Result<Vec<ControlNode>, PlatformError> {
         crate::text::recognise(window_id).await
@@ -116,6 +141,239 @@ mod tests {
         assert!(source.read_part("0", &ControlKey(vec![1])).await.is_err());
     }
 
+    /// A window of our own. Notepad would be simpler, but it opens new windows
+    /// as tabs beside the user's documents.
+    const FORM: &str = r"
+Add-Type -AssemblyName System.Windows.Forms
+$form = New-Object Windows.Forms.Form
+$form.Text = $env:HAMNAVA_TEST_TITLE
+$top = 10
+function Add-Control($kind, $name) {
+    $control = New-Object ('Windows.Forms.' + $kind)
+    $control.AccessibleName = $name
+    $control.Top = $script:top
+    $script:top += 30
+    $form.Controls.Add($control)
+    $control
+}
+$note = Add-Control 'TextBox' 'Note'
+$note.Multiline = $true
+$note.Height = 25
+$fixed = Add-Control 'TextBox' 'Fixed'
+$fixed.ReadOnly = $true
+$secret = Add-Control 'TextBox' 'Secret'
+$secret.UseSystemPasswordChar = $true
+$secret.Text = 'not for reading'
+$box = Add-Control 'CheckBox' 'Box'
+$rows = Add-Control 'ListBox' 'Rows'
+$rows.Height = 60
+$script:top += 30
+[void]$rows.Items.Add('Row')
+$off = Add-Control 'Button' 'Off'
+$off.Enabled = $false
+$tree = Add-Control 'TreeView' 'Tree'
+$tree.Height = 55
+$script:top += 30
+[void]$tree.Nodes.Add('Branch').Nodes.Add('Leaf')
+$tabs = Add-Control 'TabControl' 'Tabs'
+$tabs.Height = 55
+$script:top += 30
+$tabs.TabPages.Add('First')
+$tabs.TabPages.Add('Second')
+$count = Add-Control 'TextBox' 'Count'
+$count.Text = '0'
+$ask = Add-Control 'Button' 'Ask'
+$ask.Add_Click({
+    $count.Text = [string](1 + [int]$count.Text)
+    [void][Windows.Forms.MessageBox]::Show($form, 'Sure?', ($env:HAMNAVA_TEST_TITLE + ' question'))
+})
+$form.Height = 560
+$tools = New-Object Windows.Forms.Form
+$tools.Text = 'Tools'
+$inside = New-Object Windows.Forms.Button
+$inside.AccessibleName = 'Inside'
+$tools.Controls.Add($inside)
+$form.Add_Shown({ $tools.Show($form) })
+[void]$form.ShowDialog()
+";
+
+    /// Ends only the process this test started.
+    struct OwnWindow(std::process::Child);
+    impl Drop for OwnWindow {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn own_title() -> String {
+        format!("Hamnava controls test {}", std::process::id())
+    }
+
+    async fn own_window() -> (OwnWindow, String) {
+        let title = own_title();
+        let child = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-STA", "-Command", FORM])
+            .env("HAMNAVA_TEST_TITLE", &title)
+            .spawn()
+            .unwrap();
+        let child = OwnWindow(child);
+        for _ in 0..300 {
+            let windows = WindowsWindowManager.list().await.unwrap();
+            if let Some(window) = windows.into_iter().find(|window| window.title == title) {
+                return (child, window.id);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the test window did not open");
+    }
+
+    fn named<'read>(
+        read: &'read WindowControls,
+        name: &str,
+        role: ControlRole,
+    ) -> &'read ControlNode {
+        read.nodes
+            .iter()
+            .find(|node| node.name == name && node.role == role)
+            .unwrap_or_else(|| panic!("no {role:?} {name}"))
+    }
+
+    fn aim(read: &WindowControls, node: &ControlNode) -> ControlTarget {
+        ControlTarget {
+            window_id: read.window_id.clone(),
+            key: node.key.clone(),
+            role: node.role,
+            name: node.name.clone(),
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "Opens a small window of its own"]
+    async fn live_fills_and_uses_its_own_window() {
+        let (own, id) = own_window().await;
+        let question = format!("{} question", own_title());
+        let source = WindowsControls::new();
+        let read = source.read(&id).await.unwrap();
+        report("own window", &read);
+        let edit = |name| named(&read, name, ControlRole::Edit);
+
+        // Reading: no password value, and no Fill where it cannot work.
+        let secret = edit("Secret");
+        assert!(secret.password && secret.value.is_none());
+        assert!(!secret.verbs.contains(&ControlVerb::Fill));
+        assert!(!edit("Fixed").verbs.contains(&ControlVerb::Fill));
+        assert!(!named(&read, "Off", ControlRole::Button).enabled);
+        assert_eq!(edit("Count").value.as_deref(), Some("0"));
+
+        // A window it opened is read with it, once.
+        let inside = read.nodes.iter().filter(|node| node.name == "Inside");
+        assert_eq!(inside.count(), 1);
+
+        // Acting, each once.
+        let note = aim(&read, edit("Note"));
+        for text in ["hello", "two\nlines", ""] {
+            let filled = source.act(&note, ControlVerb::Fill, Some(text)).await;
+            assert_eq!(filled.unwrap(), ActOutcome::Confirmed);
+        }
+        let fixed = source
+            .act(&aim(&read, edit("Fixed")), ControlVerb::Fill, Some("x"))
+            .await;
+        assert_eq!(fixed.unwrap(), ActOutcome::Unsupported);
+        let secret = aim(&read, secret);
+        assert!(source
+            .act(&secret, ControlVerb::Fill, Some("x"))
+            .await
+            .is_err());
+        let off = aim(&read, named(&read, "Off", ControlRole::Button));
+        assert!(source.act(&off, ControlVerb::Press, None).await.is_err());
+        let renamed = ControlTarget {
+            name: "Other".into(),
+            ..note.clone()
+        };
+        assert!(source
+            .act(&renamed, ControlVerb::Fill, Some("x"))
+            .await
+            .is_err());
+        // The system gives a row of this old kind of list no identity.
+        for (name, verb) in [
+            ("Box", ControlVerb::Toggle),
+            ("Row", ControlVerb::Select),
+            ("Second", ControlVerb::Select),
+            ("Tree", ControlVerb::Expand),
+            ("Tree", ControlVerb::Collapse),
+        ] {
+            let control = read
+                .nodes
+                .iter()
+                .find(|node| node.name == name && node.verbs.contains(&verb))
+                .unwrap_or_else(|| panic!("no {name} to {verb:?}"));
+            let outcome = source.act(&aim(&read, control), verb, None).await;
+            assert_eq!(outcome.unwrap(), ActOutcome::Confirmed, "{name}: {verb:?}");
+        }
+        // Windows may keep the focus where the user is, which reads back as sent.
+        assert_ne!(
+            source.act(&note, ControlVerb::Focus, None).await.unwrap(),
+            ActOutcome::Unsupported
+        );
+        let rows = named(&read, "Rows", ControlRole::List);
+        let part = source.read_part(&id, &rows.key).await.unwrap();
+        assert_eq!(part.nodes[0].key, rows.key);
+        let row = named(&part, "Row", ControlRole::ListItem);
+        assert_eq!(row.key, named(&read, "Row", ControlRole::ListItem).key);
+
+        // A press that opens a dialog and does not return until it is closed.
+        let started = std::time::Instant::now();
+        let ask = aim(&read, named(&read, "Ask", ControlRole::Button));
+        let pressed = source.act(&ask, ControlVerb::Press, None).await;
+        println!(
+            "press that opens a dialog: {} ms",
+            started.elapsed().as_millis()
+        );
+        assert_eq!(pressed.unwrap(), ActOutcome::Sent);
+        // This old kind of app answers no reads until the press has returned.
+        close_dialog(own.0.id(), &question).await;
+        let mut after = source.read(&id).await;
+        for _ in 0..40 {
+            if after.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            after = source.read(&id).await;
+        }
+        let after = after.unwrap();
+        report("after the dialog", &after);
+        let count = named(&after, "Count", ControlRole::Edit);
+        assert_eq!(count.value.as_deref(), Some("1"), "pressed once");
+        let ticked = named(&after, "Box", ControlRole::CheckBox).checked;
+        assert_eq!(ticked, Some(true));
+    }
+
+    /// Closes the dialog of the process this test started, and nothing else.
+    async fn close_dialog(process: u32, title: &str) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
+        };
+        for _ in 0..50 {
+            let windows = WindowsWindowManager.list().await.unwrap();
+            if let Some(window) = windows.into_iter().find(|window| window.title == title) {
+                let window = window.id.parse::<usize>().unwrap() as *mut core::ffi::c_void;
+                let mut owner = 0;
+                // SAFETY: both APIs validate the handle; owner is writable, and
+                // the message carries no pointers.
+                let closed = unsafe {
+                    GetWindowThreadProcessId(window, &raw mut owner);
+                    assert_eq!(owner, process, "a window of another program");
+                    PostMessageW(window, WM_CLOSE, 0, 0)
+                };
+                assert_ne!(closed, 0);
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the press opened no dialog");
+    }
+
     #[tokio::test]
     #[ignore = "Open Notepad and Chrome before running"]
     async fn live_reads_notepad() {
@@ -134,5 +392,27 @@ mod tests {
         let second = source.read(&first.window_id).await.unwrap();
         report("chrome again", &second);
         assert!(second.read_ms < 400, "{} ms", second.read_ms);
+    }
+
+    #[test]
+    fn a_wait_that_ends_during_a_press_is_sent_and_unknown_for_the_rest() {
+        assert_eq!(
+            act_result(ControlVerb::Press, Err(Failure::Unfinished)).unwrap(),
+            ActOutcome::Sent
+        );
+        for verb in [
+            ControlVerb::Fill,
+            ControlVerb::Toggle,
+            ControlVerb::Select,
+            ControlVerb::Expand,
+            ControlVerb::Collapse,
+            ControlVerb::Focus,
+        ] {
+            let error = act_result(verb, Err(Failure::Unfinished)).unwrap_err();
+            assert!(error.to_string().contains("unknown"));
+        }
+        // A job that never ran sent nothing, a press included.
+        let refused = Err(Failure::Refused(unavailable("controls are busy")));
+        assert!(act_result(ControlVerb::Press, refused).is_err());
     }
 }

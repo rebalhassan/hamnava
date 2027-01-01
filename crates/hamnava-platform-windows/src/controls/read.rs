@@ -225,7 +225,9 @@ impl Facts {
 /// One element, read from what one request cached.
 pub(super) struct Seen {
     pub(super) node: ControlNode,
-    may_read_value: bool,
+    /// The app says that this is no password field.
+    pub(super) no_password: bool,
+    pub(super) may_read_value: bool,
 }
 
 fn capped(text: String) -> String {
@@ -283,9 +285,19 @@ const CACHED: [UIA_PROPERTY_ID; 20] = [
     UIA_ExpandCollapseExpandCollapseStatePropertyId,
 ];
 
-/// Reads an element that was fetched with one of the client's requests.
+/// An identity for what the system gives none, such as the rows of an old
+/// Win32 list: the place in its parent. What is there now is checked by kind and
+/// name before it is used.
+fn placed_key(parent: Option<&ControlKey>, place: usize) -> ControlKey {
+    let mut key = parent.map_or_else(Vec::new, |parent| parent.0.clone());
+    key.extend([i32::MIN, i32::try_from(place).unwrap_or(i32::MAX)]);
+    ControlKey(key)
+}
+
+/// Reads an element that was fetched with one of the client's requests. Its key
+/// is empty when the system gives it none.
 pub(super) fn describe(element: &IUIAutomationElement) -> windows::core::Result<Seen> {
-    let key = ControlKey(runtime_id(element)?);
+    let key = ControlKey(runtime_id(element).unwrap_or_default());
     let has = |property| flag(element, property).unwrap_or(false);
     // SAFETY: live element; every property below was cached with it.
     let (kind, class, name, automation_id, rect, enabled, focused) = unsafe {
@@ -304,7 +316,8 @@ pub(super) fn describe(element: &IUIAutomationElement) -> windows::core::Result<
         dialog: has(UIA_IsDialogPropertyId) || class == "#32770",
         password: flag(element, UIA_IsPasswordPropertyId),
         invoke: has(UIA_IsInvokePatternAvailablePropertyId),
-        value: has(UIA_IsValuePatternAvailablePropertyId),
+        // A title bar offers its title as text to change, which does nothing.
+        value: has(UIA_IsValuePatternAvailablePropertyId) && kind != UIA_TitleBarControlTypeId,
         // Not reported means we cannot promise that a fill works.
         read_only: flag(element, UIA_ValueIsReadOnlyPropertyId).unwrap_or(true),
         toggle: has(UIA_IsTogglePatternAvailablePropertyId).then(|| {
@@ -320,6 +333,7 @@ pub(super) fn describe(element: &IUIAutomationElement) -> windows::core::Result<
         focusable: has(UIA_IsKeyboardFocusablePropertyId),
     };
     Ok(Seen {
+        no_password: facts.password == Some(false),
         may_read_value: facts.may_read_value(),
         node: ControlNode {
             key,
@@ -386,6 +400,10 @@ fn text(units: &[u16], length: i32) -> String {
             .get(..usize::try_from(length).unwrap_or(0))
             .unwrap_or_default(),
     )
+}
+
+fn window_key(window: RawWindow) -> ControlKey {
+    placed_key(None, window as usize)
 }
 
 fn process_of(window: RawWindow) -> u32 {
@@ -484,6 +502,8 @@ pub(super) struct Client {
     automation: IUIAutomation2,
     /// A control and everything inside it.
     subtree: IUIAutomationCacheRequest,
+    /// One control, on or off the screen.
+    pub(super) single: IUIAutomationCacheRequest,
     /// One control's value.
     value: IUIAutomationCacheRequest,
     /// Matches only what is no password field.
@@ -504,10 +524,15 @@ impl Client {
                 CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
             automation.SetConnectionTimeout(500)?;
             automation.SetTransactionTimeout(1500)?;
-            let subtree = automation.CreateCacheRequest()?;
+            // Otherwise every action first moves the keyboard to its control, and
+            // waits two seconds when Windows does not allow that.
+            automation.SetAutoSetFocus(false)?;
+            // A new request covers one element.
+            let single = automation.CreateCacheRequest()?;
             for property in CACHED {
-                subtree.AddProperty(property)?;
+                single.AddProperty(property)?;
             }
+            let subtree = single.Clone()?;
             // What is off the screen stays in the app: on a long page that is
             // nearly everything, and sending it is what takes the time.
             let shown = automation.CreateAndCondition(
@@ -524,6 +549,7 @@ impl Client {
             Ok(Self {
                 automation,
                 subtree,
+                single,
                 value,
                 no_password,
                 _apartment: apartment,
@@ -545,11 +571,11 @@ impl Client {
         let root = self
             .window(target.window)
             .map_err(|error| failed("the window could not be read", &error))?;
-        snapshot.add(root);
+        snapshot.add(root, window_key(target.window));
         for popup in popups(target) {
             // One that closed meanwhile is no reason to lose the window.
             if let Ok(root) = self.window(popup) {
-                snapshot.add(root);
+                snapshot.add(root, window_key(popup));
             }
         }
         if snapshot.nodes.is_empty() {
@@ -583,10 +609,12 @@ struct Snapshot {
 
 impl Snapshot {
     /// Adds a cached subtree, parent before children and in the app's order. The
-    /// request left out what is off the screen.
-    fn add(&mut self, root: IUIAutomationElement) {
-        let mut waiting = vec![(root, None)];
-        while let Some((element, mut parent)) = waiting.pop() {
+    /// request left out what is off the screen. `place` names the root when the
+    /// system does not.
+    fn add(&mut self, root: IUIAutomationElement, place: ControlKey) {
+        let mut waiting = vec![(root, None, 0)];
+        let mut root_key = Some(place);
+        while let Some((element, mut parent, place)) = waiting.pop() {
             if self.visited >= MAX_NODES {
                 self.truncated = true;
                 return;
@@ -594,7 +622,13 @@ impl Snapshot {
             self.visited += 1;
             // An element that cannot be read is left out; its children stay.
             let mut hidden = false;
-            if let Ok(seen) = describe(&element) {
+            let root_key = root_key.take();
+            if let Ok(mut seen) = describe(&element) {
+                if seen.node.key.0.is_empty() {
+                    let above = parent.and_then(|index: usize| self.nodes.get(index));
+                    seen.node.key =
+                        root_key.unwrap_or_else(|| placed_key(above.map(|node| &node.key), place));
+                }
                 // Seen before: a pop-up the app also lists inside its window.
                 if self.elements.contains_key(&seen.node.key) {
                     continue;
@@ -616,8 +650,9 @@ impl Snapshot {
                 waiting.extend(
                     children(&element)
                         .into_iter()
+                        .enumerate()
                         .rev()
-                        .map(|child| (child, parent)),
+                        .map(|(place, child)| (child, parent, place)),
                 );
             }
         }
@@ -769,7 +804,7 @@ impl Session {
         let root = unsafe { element.BuildUpdatedCache(&client.subtree) }
             .map_err(|error| failed("that control is gone", &error))?;
         let mut part = Snapshot::default();
-        part.add(root);
+        part.add(root, key.clone());
         if part.nodes.is_empty() {
             return Err(unavailable("that control is gone"));
         }
@@ -1025,6 +1060,21 @@ mod tests {
         };
         assert_eq!(button.role(), ControlRole::Button);
         assert_eq!(facts(UIA_CONTROLTYPE_ID(1)).role(), ControlRole::Other);
+    }
+
+    #[test]
+    fn a_control_without_an_identity_is_known_by_its_place() {
+        let list = ControlKey(vec![42, 7]);
+        let first = placed_key(Some(&list), 0);
+        assert_eq!(first, placed_key(Some(&list), 0));
+        let others = [
+            placed_key(Some(&list), 1),
+            placed_key(Some(&ControlKey(vec![42, 8])), 0),
+            placed_key(Some(&first), 0),
+            placed_key(None, 0),
+            list,
+        ];
+        assert!(!others.contains(&first));
     }
 
     #[test]
