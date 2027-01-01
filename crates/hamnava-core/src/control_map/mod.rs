@@ -91,6 +91,8 @@ pub struct WindowMap {
     inside: Vec<Inside>,
     /// The nearest part each of `controls` is, or is in.
     parts: Vec<Option<ControlId>>,
+    /// Where in `controls` the first text inside each of them is.
+    first_text: Vec<Option<usize>>,
 }
 
 impl WindowMap {
@@ -106,6 +108,7 @@ impl WindowMap {
             children: HashMap::new(),
             inside: Vec::new(),
             parts: Vec::new(),
+            first_text: Vec::new(),
         };
         map.set_controls(controls);
         map
@@ -139,6 +142,8 @@ impl WindowMap {
             });
         }
         self.parts = parts;
+        let outer: Vec<Option<usize>> = self.controls.iter().map(|c| c.node.parent).collect();
+        self.first_text = diff::first_texts(self.controls.iter().map(|c| &c.node), &outer);
     }
 
     fn get(&self, id: ControlId) -> Option<&Control> {
@@ -157,6 +162,13 @@ impl WindowMap {
     fn part_of(&self, control: &Control) -> Option<ControlId> {
         let at = self.index.get(&control.id)?;
         self.parts.get(*at).copied().flatten()
+    }
+
+    /// The first text with something in it inside a control.
+    fn first_text(&self, control: &Control) -> Option<&Control> {
+        let at = self.index.get(&control.id)?;
+        let text = self.first_text.get(*at).copied().flatten()?;
+        self.controls.get(text)
     }
 
     /// Everything a control is in, the nearest first.

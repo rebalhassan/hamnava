@@ -7,7 +7,7 @@ use std::{
 use hamnava_platform::{ControlOrigin, ControlRole, ControlVerb, MonitorBounds};
 
 use super::{
-    clean, describe, is_usable,
+    clean, describe, is_usable, role_name,
     search::{name_words, words},
     Control, ControlId, ControlMap, Diff, Removed, WindowMap,
 };
@@ -83,8 +83,10 @@ impl ControlMap {
 
     /// One control as the agent sees it, such as `#63 button "Save" [press]`.
     pub fn line(&self, id: ControlId) -> String {
-        self.get(id)
-            .map_or_else(|| format!("{id} (gone)"), |control| line(control, true))
+        self.get(id).map_or_else(
+            || format!("{id} (gone)"),
+            |control| line(control, None, true),
+        )
     }
 
     /// Whether the current window shows too few usable controls to work with.
@@ -235,7 +237,7 @@ impl WindowMap {
             other
                 .iter()
                 .take(MAX_ITEMS)
-                .map(|c| format!("~ {}", line(c, false))),
+                .map(|c| format!("~ {}", line(c, None, false))),
         );
         entries.extend(
             gone.iter()
@@ -276,10 +278,7 @@ impl WindowMap {
             }
             head.push(format!("Open now: {title}"));
         }
-        let others: Vec<(ControlId, String)> = self
-            .other_parts(opened)
-            .map(|c| (c.id, self.counted(c)))
-            .collect();
+        let others = self.other_parts(opened);
         let least = room(&others).min(PARTS_CHARS);
         let next = opened
             .filter(|_| open.whole)
@@ -359,20 +358,28 @@ impl WindowMap {
             .and_then(|outer| self.part_of(outer))
     }
 
-    /// The outermost parts, without the open one and what is in it.
-    fn other_parts<'map>(
-        &'map self,
-        open: Option<&'map Control>,
-    ) -> impl Iterator<Item = &'map Control> {
+    /// The outermost parts, without the open one and what is in it. The window
+    /// comes first if something in it can be used and is in no part.
+    fn other_parts(&self, open: Option<&Control>) -> Vec<(ControlId, String)> {
         let mut within: HashSet<ControlId> = open.iter().map(|c| c.id).collect();
         for control in &self.controls {
             if control.parent.is_some_and(|id| within.contains(&id)) {
                 within.insert(control.id);
             }
         }
-        self.controls.iter().filter(move |c| {
-            self.is_part(c) && self.outer_part(c).is_none() && !within.contains(&c.id)
-        })
+        let outside = || self.controls.iter().filter(|c| !within.contains(&c.id));
+        let loose = open.is_some()
+            && outside()
+                .any(|c| !self.is_root(c) && is_usable(&c.node) && self.part_of(c).is_none());
+        let window = self
+            .controls
+            .first()
+            .filter(|c| loose && self.is_root(c))
+            .map(|c| (c.id, format!("{} {}", c.id, describe(&c.node))));
+        let parts = outside()
+            .filter(|c| self.is_part(c) && self.outer_part(c).is_none())
+            .map(|c| (c.id, self.counted(c)));
+        window.into_iter().chain(parts).collect()
     }
 
     /// The first control after an opened one that a view of it does not show.
@@ -403,17 +410,13 @@ impl WindowMap {
             .filter(|c| in_dialog && has_verb(c))
             .map(|c| words(&c.node.name))
             .collect();
-        // What a dialog says matters, recognised text can be clicked, and an
-        // entry without a name is known by its text. Text that repeats the
-        // name of a usable control is no news.
+        // What a dialog says matters, and recognised text can be clicked. Text
+        // that repeats the name of a usable control is no news.
         let tells = |c: &Control| {
             c.node.role == ControlRole::Text
                 && !is_nameless(c)
                 && (c.node.origin == ControlOrigin::RecognisedText
-                    || (in_dialog && !labels.contains(&words(&c.node.name)))
-                    || c.parent
-                        .and_then(|id| self.get(id))
-                        .is_some_and(|row| is_entry(row) && is_nameless(row)))
+                    || (in_dialog && !labels.contains(&words(&c.node.name))))
         };
 
         let mut entries = Entries::default();
@@ -449,10 +452,15 @@ impl WindowMap {
                 }
                 continue;
             }
+            // An entry without a name goes by its first text.
+            let label = self
+                .first_text(control)
+                .filter(|_| (named || is_entry(control)) && is_nameless(control));
+            let named = named || (label.is_some() && self.inside(control.id).shown > 0);
             if !self.is_root(control) && (named || has_verb(control) || tells(control)) {
                 entries.lines.push(Entry {
                     id: control.id,
-                    text: format!("  {}", line(control, true)),
+                    text: format!("  {}", line(control, label, true)),
                     count: 1,
                     is_part: false,
                 });
@@ -464,6 +472,10 @@ impl WindowMap {
             entries.lines.retain(|entry| !entry.is_part);
         }
         entries
+    }
+
+    fn has_label(&self, control: &Control) -> bool {
+        !is_nameless(control) || self.first_text(control).is_some()
     }
 
     /// What to show next of what is directly inside a control, the first one
@@ -482,7 +494,7 @@ impl WindowMap {
         let entries = |id| -> Vec<&Control> {
             self.children(id)
                 .filter(|c| {
-                    has_verb(c) || self.inside(c.id).shown > 0 || (whole && !is_nameless(c))
+                    has_verb(c) || self.inside(c.id).shown > 0 || (whole && self.has_label(c))
                 })
                 .collect()
         };
@@ -512,7 +524,7 @@ impl WindowMap {
             all.into_iter()
                 .take(limit)
                 .rev()
-                .map(|c| Todo::Show(c, !is_nameless(c), whole)),
+                .map(|c| Todo::Show(c, self.has_label(c), whole)),
         );
         todo
     }
@@ -687,10 +699,17 @@ const fn verb_name(verb: ControlVerb) -> &'static str {
     }
 }
 
-/// A control with its value, what can be done to it, and its state.
-fn line(control: &Control, with_verbs: bool) -> String {
+/// A control with its value, what can be done to it, and its state. `label` is
+/// the text to call it by instead of its name.
+fn line(control: &Control, label: Option<&Control>, with_verbs: bool) -> String {
     let node = &control.node;
-    let mut line = format!("{} {}", control.id, describe(node));
+    let mut line = label.map_or_else(
+        || format!("{} {}", control.id, describe(node)),
+        |label| {
+            let (role, text) = (role_name(node.role), clean(&label.node.name));
+            format!("{} {role} \"{text}\"", control.id)
+        },
+    );
     let fills = node.verbs.contains(&ControlVerb::Fill);
     if let Some(value) = node.value.as_deref().filter(|_| !node.password) {
         let value = clean(value);
@@ -793,7 +812,13 @@ mod tests {
 
     #[test]
     fn the_view_matches_the_spec_example() {
-        let read = |nodes| {
+        // In the example every usable control is in one of the parts.
+        let read = |mut nodes: Vec<ControlNode>| {
+            for node in &mut nodes {
+                if matches!(node.parent, Some(0 | 1 | 7)) {
+                    node.verbs.clear();
+                }
+            }
             let mut read = window("1", nodes);
             read.title = "Untitled - Notepad".to_owned();
             read.app = "notepad".to_owned();
@@ -905,7 +930,7 @@ Other parts: #3 menu bar (5), #4 toolbar "Tabs" (4), #9 status bar (6)"#
         let map = map(two_parts());
         let text = map.screen_now(&Diff::default(), "please zoom out a bit");
         assert_eq!(opened(&text), "#5 toolbar \"View\"");
-        assert!(text.ends_with("\nOther parts: #2 toolbar \"Edit\" (2)"));
+        assert!(text.ends_with("\nOther parts: #1 window \"App\", #2 toolbar \"Edit\" (2)"));
         assert_eq!(
             now(&map),
             "Window \"App\" (app), 8 controls\nOpen now: the window\n  #8 button \"Help\" [press]\n\
@@ -1265,6 +1290,35 @@ Other parts: #3 menu bar (5), #4 toolbar "Tabs" (4), #9 status bar (6)"#
             }
             assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
         }
+    }
+
+    #[test]
+    fn rows_without_a_name_are_shown_by_their_first_text() {
+        let mut nodes = vec![
+            node(1, None, ControlRole::Window, "App"),
+            node(2, Some(0), ControlRole::Table, "Results"),
+        ];
+        for (key, name) in [(10, "a.txt"), (20, "b.txt")] {
+            let at = nodes.len();
+            nodes.push(node(key, Some(1), ControlRole::Other, ""));
+            nodes.push(node(key + 1, Some(at), ControlRole::Text, name));
+            nodes.push(node(key + 2, Some(at), ControlRole::Text, "1 min"));
+        }
+        let text = map(nodes).part(Some(ControlId(2)), "").unwrap();
+        assert!(
+            text.contains("\n  #3 control \"a.txt\"\n  #6 control \"b.txt\""),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_window_is_named_when_it_has_controls_in_no_part() {
+        let mut nodes = two_parts();
+        let text = |nodes| map(nodes).part(Some(ControlId(2)), "").unwrap();
+        let ending = "\nOther parts: #1 window \"App\", #5 toolbar \"View\" (2)";
+        assert!(text(nodes.clone()).ends_with(ending));
+        nodes[7].verbs = vec![ControlVerb::Focus];
+        assert!(text(nodes).ends_with("\nOther parts: #5 toolbar \"View\" (2)"));
     }
 
     fn any_window() -> impl Strategy<Value = Vec<ControlNode>> {

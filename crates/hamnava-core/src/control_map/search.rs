@@ -170,20 +170,6 @@ impl ControlMap {
     }
 }
 
-impl WindowMap {
-    /// The first text with something in it inside a control.
-    fn first_text(&self, control: &Control) -> Option<&Control> {
-        let mut todo: Vec<&Control> = self.children(Some(control.id)).rev().collect();
-        while let Some(next) = todo.pop() {
-            if next.node.role == ControlRole::Text && !is_nameless(next) {
-                return Some(next);
-            }
-            todo.extend(self.children(Some(next.id)).rev());
-        }
-        None
-    }
-}
-
 /// The lower-case words of a text.
 pub fn words(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric())
