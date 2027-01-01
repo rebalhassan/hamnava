@@ -824,10 +824,11 @@ fn held(
     window: (i32, i32),
     around: Option<&Row>,
     others: &HashSet<Rc<str>>,
+    cut_off: bool,
 ) -> HashMap<ControlKey, Held> {
     nodes
         .iter()
-        .zip(rows(nodes, window, around, others))
+        .zip(rows(nodes, window, around, others, cut_off))
         .filter_map(|(node, row)| {
             let element = elements.remove(&node.key)?;
             Some((node.key.clone(), Held { element, row }))
@@ -883,6 +884,26 @@ impl Session {
         window_id: &str,
         caller: &Caller,
     ) -> Result<WindowControls, PlatformError> {
+        let read = self.read_all(window_id, caller);
+        if read.is_err() && !caller.gone() {
+            self.forget(window_id);
+        }
+        read
+    }
+
+    /// Drops what is known of a window that is gone or cannot be read.
+    fn forget(&mut self, window_id: &str) {
+        self.known = self
+            .known
+            .take()
+            .filter(|known| known.window_id != window_id);
+    }
+
+    fn read_all(
+        &mut self,
+        window_id: &str,
+        caller: &Caller,
+    ) -> Result<WindowControls, PlatformError> {
         let target = Target::open(window_id)?;
         let process = (target.pid, target.started);
         let woken = self.woken.contains(&process);
@@ -903,6 +924,12 @@ impl Session {
             truncated,
             ..
         } = snapshot;
+        let corner = corner_of(target.window)?;
+        let controls_read = held(&nodes, elements, corner, None, &HashSet::new(), truncated);
+        self.known = Some(Known {
+            window_id: target.id.clone(),
+            controls: controls_read,
+        });
         let read_ms = millis(started);
         tracing::info!(
             controls = nodes.len(),
@@ -911,16 +938,6 @@ impl Session {
             truncated,
             "window controls read"
         );
-        self.known = Some(Known {
-            window_id: target.id.clone(),
-            controls: held(
-                &nodes,
-                elements,
-                corner_of(target.window)?,
-                None,
-                &HashSet::new(),
-            ),
-        });
         Ok(controls(target, nodes, read_ms, truncated))
     }
 
@@ -930,8 +947,9 @@ impl Session {
         let known = self.known.iter().flat_map(|known| known.controls.values());
         known
             .filter_map(|held| held.row.as_ref())
-            .filter(|row| !part.contains(&row.key))
-            .filter_map(|row| row.label.clone())
+            .flat_map(Row::labels)
+            .filter(|(key, _)| !part.contains(key))
+            .map(|(_, label)| label)
             .collect()
     }
 
@@ -941,7 +959,7 @@ impl Session {
         window_id: &str,
         key: &ControlKey,
     ) -> Result<WindowControls, PlatformError> {
-        let target = Target::open(window_id)?;
+        let target = Target::open(window_id).inspect_err(|_| self.forget(window_id))?;
         let started = Instant::now();
         let (client, control) = self.control(window_id, key)?;
         // SAFETY: live interfaces; the result is a new element with its cache.
@@ -957,6 +975,23 @@ impl Session {
             return Err(unavailable("that control is gone"));
         }
         part.read_values(client);
+        let corner = corner_of(target.window)?;
+        // What was read may belong to another item by now.
+        if let Some(around) = control.row.as_ref().and_then(|row| row.around(key)) {
+            client.same_row(&control.element, key, &around, corner)?;
+        }
+        let others = self.labels_besides(&part.nodes);
+        let controls_read = held(
+            &part.nodes,
+            part.elements,
+            corner,
+            control.row.as_ref(),
+            &others,
+            part.truncated,
+        );
+        if let Some(known) = self.known.as_mut() {
+            known.controls.extend(controls_read);
+        }
         let read_ms = millis(started);
         tracing::info!(
             controls = part.nodes.len(),
@@ -965,19 +1000,6 @@ impl Session {
             truncated = part.truncated,
             "part of a window read"
         );
-        let corner = corner_of(target.window)?;
-        let around = control.row.as_ref();
-        if let Some(row) = around.filter(|row| row.key != *key) {
-            // What was read may belong to another item by now.
-            client
-                .same_row(&control.element, key, row, corner)
-                .map_err(|_| unavailable("its row may have changed; read the window again"))?;
-        }
-        let others = self.labels_besides(&part.nodes);
-        let controls_read = held(&part.nodes, part.elements, corner, around, &others);
-        if let Some(known) = self.known.as_mut() {
-            known.controls.extend(controls_read);
-        }
         Ok(controls(target, part.nodes, read_ms, part.truncated))
     }
 }
@@ -1333,5 +1355,27 @@ mod tests {
         for id in ["", "abc", "0", "-1", "4294967294"] {
             assert!(Target::open(id).is_err(), "{id}");
         }
+    }
+
+    #[test]
+    fn a_window_that_is_gone_is_forgotten() {
+        let session = || Session {
+            known: Some(Known {
+                window_id: "0".into(),
+                controls: HashMap::new(),
+            }),
+            ..Session::default()
+        };
+        let key = ControlKey(vec![1]);
+        let mut read = session();
+        assert!(read.read("0", &Caller::default()).is_err());
+        assert!(read.known.is_none());
+        let mut part = session();
+        assert!(part.read_part("0", &key).is_err());
+        assert!(part.known.is_none());
+        // Another window that is gone says nothing about this one.
+        let mut other = session();
+        assert!(other.read("1", &Caller::default()).is_err());
+        assert!(other.known.is_some());
     }
 }

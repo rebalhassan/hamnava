@@ -23,7 +23,6 @@ use windows_sys::Win32::{
 };
 
 use super::read::{corner_of, describe, failed, fits, unavailable, Client, Seen, Session};
-use super::row::different;
 use super::worker::Caller;
 
 /// `UIA_E_TIMEOUT` as the signed code that errors carry.
@@ -34,6 +33,9 @@ const GONE: HRESULT = HRESULT(i32::from_ne_bytes(UIA_E_ELEMENTNOTAVAILABLE.to_ne
 
 /// The app ended during the call, as when a press closes it.
 const CALL_CUT_OFF: HRESULT = WIN32_ERROR(1726).to_hresult();
+
+/// The most levels looked at above a control.
+const MAX_LEVELS: usize = 64;
 
 /// Web pages change a moment after the call returns, so look a few times.
 const LOOKS: u32 = 6;
@@ -114,7 +116,7 @@ fn check(
         node.key != target.key
     };
     if moved || node.role != target.role || node.name != target.name {
-        return Err(different());
+        return Err(unavailable("that control is now a different one"));
     }
     if !node.enabled {
         return Err(unavailable("that control is disabled"));
@@ -252,25 +254,27 @@ fn tells_nobody(verb: ControlVerb, class: &str, style: i32) -> bool {
     }
 }
 
+/// The nearest window from a control up, as a row or a tab has none of its own.
+/// Nothing when that cannot be told.
+fn first_window(up: impl Iterator<Item = windows::core::Result<isize>>) -> Option<RawWindow> {
+    up.take(MAX_LEVELS)
+        .find(|handle| !matches!(handle, Ok(0)))?
+        .ok()
+        .map(|handle| handle as RawWindow)
+}
+
 /// Whether mouse and keyboard have to do it for the app to hear of it. So they
 /// do when that cannot be told.
 fn is_silent(client: &Client, element: &IUIAutomationElement, verb: ControlVerb) -> bool {
     if !matches!(verb, ControlVerb::Fill | ControlVerb::Select) {
         return false;
     }
-    // A row or a tab has no window of its own.
-    let mut window = std::ptr::null_mut();
-    for element in std::iter::once(Ok(element.clone())).chain(client.above(element)) {
-        // SAFETY: live element; the client's request cached this with it.
-        match element.and_then(|element| unsafe { element.CachedNativeWindowHandle() }) {
-            Ok(handle) if handle.0 == 0 => {}
-            Ok(handle) => {
-                window = handle.0 as RawWindow;
-                break;
-            }
-            Err(_) => return true,
-        }
-    }
+    let up = std::iter::once(Ok(element.clone())).chain(client.above(element));
+    // SAFETY: live elements; the client's request cached this with them.
+    let handles = up.map(|element| unsafe { element?.CachedNativeWindowHandle() });
+    let Some(window) = first_window(handles.map(|handle| handle.map(|handle| handle.0))) else {
+        return true;
+    };
     let mut class = [0_u16; 256];
     // SAFETY: both APIs validate the handle; class holds 256 writable units. This
     // one names the system's own kind below the name an app gave it.
@@ -371,7 +375,7 @@ fn open(
 
 #[cfg(test)]
 mod tests {
-    use super::super::read::Places;
+    use super::super::{read::Places, row::changed};
     use super::*;
     use hamnava_platform::{ControlKey, ControlNode, ControlOrigin, ControlRole, MonitorBounds};
     use windows::{
@@ -408,10 +412,10 @@ mod tests {
         let caller = Caller::default();
         let gate = Gate {
             caller: &caller,
-            same_row: &|| Err(different()),
+            same_row: &|| Err(changed()),
         };
         let error = once(&gate, || panic!("called")).unwrap_err();
-        assert!(error.to_string().contains("now a different one"));
+        assert!(error.to_string().contains("the list has changed"));
         // It is looked at before the claim, so that nothing counts as sent.
         assert!(caller.begin_action());
     }
@@ -423,8 +427,8 @@ mod tests {
         seen.node.verbs = vec![ControlVerb::Press];
         let target = target();
         for verb in [ControlVerb::Expand, ControlVerb::Press] {
-            let error = check(&seen, &target, verb, || Err(different())).unwrap_err();
-            assert!(error.to_string().contains("now a different one"));
+            let error = check(&seen, &target, verb, || Err(changed())).unwrap_err();
+            assert!(error.to_string().contains("the list has changed"));
         }
         // What is known without it costs no look.
         seen.node.enabled = false;
@@ -463,6 +467,19 @@ mod tests {
         for (verb, class, style) in heard {
             assert!(!tells_nobody(verb, class, style), "{verb:?} {class}");
         }
+    }
+
+    #[test]
+    fn a_window_that_is_too_far_up_or_not_told_is_none() {
+        let none = || std::iter::repeat_with(|| Ok(0));
+        let window = |before| first_window(none().take(before).chain([Ok(7)]));
+        assert_eq!(window(0), Some(7 as RawWindow));
+        assert_eq!(window(63), Some(7 as RawWindow));
+        assert_eq!(window(64), None);
+        assert_eq!(first_window(none()), None);
+        let broken = [Ok(0), Err(code(UIA_E_TIMEOUT)), Ok(7)];
+        assert_eq!(first_window(broken.into_iter()), None);
+        assert_eq!(first_window(std::iter::empty()), None);
     }
 
     #[test]

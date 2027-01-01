@@ -3,6 +3,7 @@
 //! the same identity, kind and name, while the row shows another item.
 use std::{
     collections::{HashMap, HashSet},
+    fmt,
     rc::Rc,
 };
 
@@ -14,54 +15,128 @@ use super::read::{describe, failed, fits, unavailable, Client};
 /// The most levels looked at above a control.
 const MAX_LEVELS: usize = 64;
 
-/// The row a control is in, and what must be the same for it to show the same
-/// item.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The rows a control is in, and what must be the same for them to show the same
+/// items.
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Row {
-    pub(super) key: ControlKey,
+    /// The nearest row first, then the ones around the lists in it.
+    levels: Vec<Rc<Level>>,
+    /// Where the control is in the window.
+    place: MonitorBounds,
+}
+
+/// One row around a control.
+#[allow(clippy::struct_excessive_bools)] // Separate facts.
+#[derive(Clone, PartialEq, Eq)]
+struct Level {
+    key: ControlKey,
     /// What the row is called.
-    pub(super) label: Option<Rc<str>>,
-    /// The names of the cells or inner entries between the control and the row,
-    /// nearest first.
+    label: Option<Label>,
+    /// The names of the cells or inner entries on the way up to the row, nearest
+    /// first.
     within: Vec<String>,
     /// The names of all cells and texts in the row. A label can belong to the
     /// place, such as a row number, and stay when the row shows another item.
     contents: Rc<str>,
+    /// How many controls of the row were read, when that was not all of it.
+    read: Option<usize>,
+    /// Whether this is an item of a tree, which has its branches inside it.
+    in_tree: bool,
     /// Other rows have the same label, or there is none.
     shared: bool,
-    /// Where the control is in the window, when the label does not tell its row
-    /// from the others or is only the control's own text.
-    place: Option<MonitorBounds>,
+    /// The control is in one of several equal entries in the row.
+    twin: bool,
+    /// The label is a text in the control itself, such as the "Delete" on a
+    /// button, which is the same in every row.
+    own: bool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Label {
+    text: Rc<str>,
+    /// It is made of the names of all cells.
+    from_cells: bool,
+}
+
+/// What the app shows stays out of every message and log.
+impl fmt::Debug for Row {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Row")
+            .field("levels", &self.levels.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A row as it is now: itself with what is in it, and the names of the items on
+/// the way up to it.
+struct Now {
+    nodes: Vec<ControlNode>,
+    within: Vec<String>,
 }
 
 impl Row {
-    /// Whether the row at `row` still shows the same item. `within` and `place`
-    /// are those of the control now.
-    fn check(
-        &self,
-        nodes: &[ControlNode],
-        row: usize,
-        within: &[String],
-        place: MonitorBounds,
-    ) -> Result<(), PlatformError> {
-        let mut now = within.iter();
-        if label(nodes, row).as_deref() != self.label.as_deref()
-            || !self.within.iter().all(|name| now.any(|now| now == name))
-            || self.place.is_some_and(|before| before != place)
-        {
-            return Err(different());
-        }
-        let now = contents(nodes, row);
-        let is_same = if self.shared {
-            *now == *self.contents
-        } else {
-            masked(&now) == masked(&self.contents)
-        };
-        if is_same {
+    /// The key of the nearest row.
+    pub(super) fn key(&self) -> Option<&ControlKey> {
+        self.levels.first().map(|level| &level.key)
+    }
+
+    /// Only the rows around the control `key`, when it is a row itself.
+    pub(super) fn around(&self, key: &ControlKey) -> Option<Self> {
+        let others = self.levels.iter().filter(|level| level.key != *key);
+        let levels: Vec<_> = others.cloned().collect();
+        (!levels.is_empty()).then_some(Self {
+            levels,
+            place: self.place,
+        })
+    }
+
+    /// The keys and labels of all the rows.
+    pub(super) fn labels(&self) -> impl Iterator<Item = (&ControlKey, Rc<str>)> {
+        self.levels.iter().filter_map(|level| {
+            let label = level.label.as_ref()?;
+            Some((&level.key, Rc::clone(&label.text)))
+        })
+    }
+
+    /// Whether the rows still show the same items. `place` is where the control
+    /// is now.
+    fn check(&self, now: &[Now], place: MonitorBounds) -> Result<(), PlatformError> {
+        let stays = place == self.place;
+        let mut pairs = self.levels.iter().zip(now);
+        if now.len() == self.levels.len() && pairs.all(|(level, now)| level.fits(now, stays)) {
             Ok(())
         } else {
-            Err(unavailable("the list has changed"))
+            Err(changed())
         }
+    }
+}
+
+impl Level {
+    /// Whether the row shows the same item. `stays` says that the control is
+    /// where it was.
+    ///
+    /// A control that stays may have other numbers in its row, such as a running
+    /// time. So one case is not noticed: the next item moves up into the same
+    /// place and differs from this one only in numbers.
+    fn fits(&self, now: &Now, stays: bool) -> bool {
+        // Only as much as was read before can be compared.
+        let read = self.read.unwrap_or(usize::MAX).min(now.nodes.len());
+        let nodes = now.nodes.get(..read).unwrap_or_default();
+        let mut names = now.within.iter();
+        if !self.within.iter().all(|name| names.any(|now| now == name)) {
+            return false;
+        }
+        let contents = contents(nodes, 0);
+        let same_numbers = *contents == *self.contents;
+        let same_label = match (&label(nodes, 0), &self.label) {
+            // The contents say the same again, and better.
+            (Some(now), Some(before)) if now.from_cells && before.from_cells => true,
+            (now, before) => now == before,
+        };
+        same_label
+            && (stays || !(self.shared || self.twin || self.own))
+            && (same_numbers
+                || (stays && !self.shared && masked(&contents) == masked(&self.contents)))
     }
 }
 
@@ -108,11 +183,17 @@ fn inside(nodes: &[ControlNode], at: usize) -> impl Iterator<Item = &ControlNode
 /// `hamnava-core`'s control map. Without both, the names of its cells: Chromium
 /// keeps the texts in them to itself. What has no letter, such as a row number,
 /// comes last.
-fn label(nodes: &[ControlNode], row: usize) -> Option<String> {
+fn label(nodes: &[ControlNode], row: usize) -> Option<Label> {
     let has_letter = |name: &str| name.chars().any(char::is_alphabetic);
+    let label = |text: &str, from_cells| {
+        Some(Label {
+            text: Rc::from(text),
+            from_cells,
+        })
+    };
     let own = nodes.get(row).filter(|node| !is_blank(&node.name));
     if let Some(own) = own {
-        return Some(own.name.clone());
+        return label(&own.name, false);
     }
     let mut texts = inside(nodes, row)
         .skip(1)
@@ -120,15 +201,14 @@ fn label(nodes: &[ControlNode], row: usize) -> Option<String> {
         .map(|node| &node.name);
     let first = texts.clone().next();
     if let Some(text) = texts.find(|text| has_letter(text)) {
-        return Some(text.clone());
+        return label(text, false);
     }
     let cells = names(nodes, row, |node| node.role == ControlRole::ListItem);
-    if has_letter(&cells) {
-        return Some(cells);
+    match first {
+        Some(first) if !has_letter(&cells) => label(first, false),
+        _ if cells.is_empty() => None,
+        _ => label(&cells, true),
     }
-    first
-        .cloned()
-        .or_else(|| (!cells.is_empty()).then_some(cells))
 }
 
 /// All that a row says.
@@ -160,24 +240,32 @@ fn names(nodes: &[ControlNode], row: usize, counts: impl Fn(&ControlNode) -> boo
 /// Which controls are rows or cells: entries of a list, tree or table, as in
 /// the map.
 fn entries(nodes: &[ControlNode]) -> Vec<bool> {
-    // Some lists keep all their entries in one plain box.
-    let mut is_box: Vec<Option<bool>> = vec![None; nodes.len()];
+    // Some lists keep their entries in plain boxes, which can have a heading. In
+    // a table such a box can be a row with its cells, unless it holds only rows.
+    let mut all_items: Vec<Option<bool>> = vec![None; nodes.len()];
+    let mut any_item = vec![false; nodes.len()];
     for node in nodes {
-        if let Some(around) = node.parent.and_then(|at| is_box.get_mut(at)) {
-            *around = Some(around.unwrap_or(true) && is_item(node.role));
+        let is_item = is_item(node.role);
+        if let Some(all) = node.parent.and_then(|at| all_items.get_mut(at)) {
+            *all = Some(all.unwrap_or(true) && is_item);
+        }
+        if let Some(any) = node.parent.and_then(|at| any_item.get_mut(at)) {
+            *any |= is_item;
         }
     }
     nodes
         .iter()
-        .zip(is_box)
-        .map(|(node, is_box)| {
-            let in_list = node
+        .zip(all_items.into_iter().zip(any_item))
+        .map(|(node, (all, any))| {
+            let list = node
                 .parent
                 .and_then(|at| nodes.get(at))
-                .is_some_and(|around| is_list(around.role));
+                .map(|around| around.role)
+                .filter(|role| is_list(*role));
+            let holds_entries = all == Some(true) || (any && list != Some(ControlRole::Table));
             let is_box =
-                matches!(node.role, ControlRole::Group | ControlRole::Pane) && is_box == Some(true);
-            is_item(node.role) || (in_list && !is_box)
+                matches!(node.role, ControlRole::Group | ControlRole::Pane) && holds_entries;
+            is_item(node.role) || (list.is_some() && !is_box)
         })
         .collect()
 }
@@ -190,28 +278,30 @@ enum At {
     Outside,
 }
 
-/// The row of each control. An entry inside another one is a cell of it, unless
-/// it is a branch of a tree or belongs to a list of its own.
-fn rows_at(nodes: &[ControlNode], around: Option<&Row>) -> Vec<Option<At>> {
-    let mut rows: Vec<Option<At>> = Vec::with_capacity(nodes.len());
-    // The same, but nothing where a list between the two begins anew.
+/// The row of each control, and whether the control is in the same list as the
+/// row around it. An entry inside another one is a cell of it, unless it is a
+/// branch of a tree or belongs to a list of its own.
+fn rows_at(nodes: &[ControlNode], around: Option<&Row>) -> Vec<(Option<At>, bool)> {
+    let mut rows: Vec<(Option<At>, bool)> = Vec::with_capacity(nodes.len());
+    // The same rows, but nothing where a list between the two begins anew.
     let mut open: Vec<Option<At>> = Vec::with_capacity(nodes.len());
     for (at, (node, is_entry)) in nodes.iter().zip(entries(nodes)).enumerate() {
-        let of = |all: &[Option<At>]| node.parent.and_then(|at| all.get(at).copied().flatten());
+        let above = node.parent.and_then(|at| rows.get(at)?.0);
+        let joined = node.parent.and_then(|at| open.get(at).copied().flatten());
         let row = match around.filter(|_| at == 0) {
-            Some(around) if around.key == node.key => Some(At::Node(at)),
+            Some(around) if around.key() == Some(&node.key) => Some(At::Node(at)),
             Some(_) => Some(At::Outside),
-            None if !is_entry => of(&rows),
+            None if !is_entry => above,
             None if node.role == ControlRole::TreeItem => Some(At::Node(at)),
-            None => of(&open).or(Some(At::Node(at))),
+            None => joined.or(Some(At::Node(at))),
         };
-        rows.push(row);
+        rows.push((row, joined.is_some()));
         open.push(if is_list(node.role) {
             None
         } else if is_entry || at == 0 {
             row
         } else {
-            of(&open)
+            joined
         });
     }
     rows
@@ -226,29 +316,28 @@ pub(super) const fn relative(bounds: MonitorBounds, window: (i32, i32)) -> Monit
     }
 }
 
-/// The row each control is in. `window` is the corner of the window. When only a
-/// part of it was read, `around` is the row of the first control, and `others`
-/// are the labels of the rows elsewhere.
+/// The rows each control is in. `window` is the corner of the window. When only a
+/// part of it was read, `around` are the rows of the first control, and `others`
+/// are the labels of the rows elsewhere. The last row of a read that was
+/// `cut_off` may be incomplete.
 pub(super) fn rows(
     nodes: &[ControlNode],
     window: (i32, i32),
     around: Option<&Row>,
     others: &HashSet<Rc<str>>,
+    cut_off: bool,
 ) -> Vec<Option<Row>> {
     let rows_at = rows_at(nodes, around);
-    let mut labels: HashMap<At, Option<Rc<str>>> = HashMap::new();
+    let mut labels: HashMap<usize, Option<Label>> = HashMap::new();
     let mut named: HashMap<Rc<str>, usize> = HashMap::new();
-    for row in rows_at.iter().flatten() {
-        labels.entry(*row).or_insert_with(|| {
-            let At::Node(at) = *row else {
-                return around.and_then(|around| around.label.clone());
-            };
-            let label: Option<Rc<str>> = label(nodes, at).map(Rc::from);
+    for (at, (row, _)) in rows_at.iter().enumerate() {
+        if *row == Some(At::Node(at)) {
+            let label = label(nodes, at);
             if let Some(label) = &label {
-                *named.entry(Rc::clone(label)).or_default() += 1;
+                *named.entry(Rc::clone(&label.text)).or_default() += 1;
             }
-            label
-        });
+            labels.insert(at, label);
+        }
     }
     // The items from each control up to its row, the nearest one first.
     let chain = |at: usize, row: At| {
@@ -260,75 +349,91 @@ pub(super) fn rows(
     };
     let path = |at: usize, row: At| chain(at, row).map(|(_, name)| name).collect::<Vec<_>>();
     let mut equal: HashMap<(At, Vec<&str>), usize> = HashMap::new();
-    for (at, (node, row)) in nodes.iter().zip(&rows_at).enumerate() {
+    for (at, (node, (row, _))) in nodes.iter().zip(&rows_at).enumerate() {
         if let Some(row) = row.filter(|row| is_item(node.role) && *row != At::Node(at)) {
             *equal.entry((row, path(at, row))).or_default() += 1;
         }
     }
-    let mut all: HashMap<At, Rc<str>> = HashMap::new();
-    let mut rows = Vec::with_capacity(nodes.len());
-    for (at, (node, row)) in nodes.iter().zip(rows_at).enumerate() {
-        let Some(row) = row else {
-            rows.push(None);
-            continue;
-        };
-        let label = labels.get(&row).cloned().flatten();
-        let (key, shared) = match (row, around) {
-            (At::Node(row), _) => (
-                nodes.get(row).map(|row| row.key.clone()),
-                label.as_ref().map_or(true, |label| {
-                    others.contains(label) || named.get(label).is_some_and(|rows| *rows > 1)
-                }),
-            ),
-            (At::Outside, around) => (
-                around.map(|around| around.key.clone()),
-                around.map_or(true, |around| around.shared),
-            ),
-        };
-        // One of several equal entries in the row, or in one of them.
-        let is_twin = chain(at, row).next().is_some_and(|(item, _)| {
-            equal
-                .get(&(row, path(item, row)))
-                .is_some_and(|items| *items > 1)
+    // The row that a control begins, without what depends on the control.
+    let begun = |at: usize, node: &ControlNode, label: Option<Label>| {
+        let size = inside(nodes, at).count();
+        let shared = label.as_ref().map_or(true, |label| {
+            others.contains(&label.text) || named.get(&label.text).is_some_and(|rows| *rows > 1)
         });
-        // The "Delete" on a button is the same in every row.
-        let is_own = row != At::Node(at)
-            && label.as_ref().is_some_and(|label| {
-                node.name == **label
-                    || inside(nodes, at).any(|node| is_text(node) && node.name == **label)
-            });
-        let contents = all.entry(row).or_insert_with(|| match (row, around) {
-            (At::Node(row), _) => Rc::from(contents(nodes, row)),
-            (At::Outside, around) => around
-                .map(|around| Rc::clone(&around.contents))
-                .unwrap_or_default(),
-        });
-        let contents = Rc::clone(contents);
-        let mut within: Vec<String> = chain(at, row)
-            .filter(|(item, _)| *item != at)
-            .map(|(_, name)| name.to_owned())
-            .collect();
-        if let (At::Outside, Some(around)) = (row, around) {
-            within.extend(around.within.iter().cloned());
-        }
-        rows.push(key.map(|key| Row {
-            key,
+        Level {
+            key: node.key.clone(),
             label,
-            within,
-            contents,
+            within: Vec::new(),
+            contents: Rc::from(contents(nodes, at)),
+            read: (cut_off && at.saturating_add(size) >= nodes.len()).then_some(size),
+            in_tree: node.role == ControlRole::TreeItem,
             shared,
-            place: (shared || is_twin || is_own).then(|| relative(node.bounds, window)),
-        }));
+            twin: false,
+            own: false,
+        }
+    };
+    let mut rows: Vec<Option<Row>> = Vec::with_capacity(nodes.len());
+    for (at, (node, (row, joined))) in nodes.iter().zip(rows_at).enumerate() {
+        let of = |at: usize| rows.get(at).and_then(Option::as_ref);
+        let place = relative(node.bounds, window);
+        let levels = match row {
+            None => None,
+            Some(At::Node(row)) if row == at => {
+                let begun = begun(at, node, labels.remove(&at).flatten());
+                let outer = match (at, around) {
+                    (0, Some(around)) => around.levels.get(1..),
+                    _ => node.parent.and_then(of).map(|above| {
+                        let branch = |level: &Rc<Level>| level.in_tree && begun.in_tree && joined;
+                        let skipped = usize::from(above.levels.first().is_some_and(branch));
+                        above.levels.get(skipped..).unwrap_or_default()
+                    }),
+                };
+                let outer = outer.unwrap_or_default().iter().cloned();
+                Some(std::iter::once(Rc::new(begun)).chain(outer).collect())
+            }
+            Some(row) => {
+                let above = match row {
+                    At::Node(row) => of(row),
+                    At::Outside => around,
+                };
+                above
+                    .and_then(|above| above.levels.split_first())
+                    .map(|(nearest, outer)| {
+                        // One of several equal entries in the row, or in one of them.
+                        let twin = chain(at, row).next().is_some_and(|(item, _)| {
+                            let items = equal.get(&(row, path(item, row)));
+                            items.is_some_and(|items| *items > 1)
+                        });
+                        let own = nearest.label.as_ref().is_some_and(|label| {
+                            let is_it = |node: &ControlNode| node.name == *label.text;
+                            is_it(node)
+                                || inside(nodes, at).any(|node| is_text(node) && is_it(node))
+                        });
+                        let way = chain(at, row).filter(|(item, _)| *item != at);
+                        let way = way.map(|(_, name)| name.to_owned());
+                        let nearest = Level {
+                            within: way.chain(nearest.within.iter().cloned()).collect(),
+                            twin: twin || nearest.twin,
+                            own,
+                            ..Level::clone(nearest)
+                        };
+                        std::iter::once(Rc::new(nearest))
+                            .chain(outer.iter().cloned())
+                            .collect()
+                    })
+            }
+        };
+        rows.push(levels.map(|levels| Row { levels, place }));
     }
     rows
 }
 
-pub(super) fn different() -> PlatformError {
-    unavailable("that control is now a different one")
+pub(super) fn changed() -> PlatformError {
+    unavailable("the list has changed there; read the window again")
 }
 
 impl Client {
-    /// Checks that the row around `element` still shows the same item. `key` is
+    /// Checks that the rows around `element` still show the same items. `key` is
     /// the element's own, and `window` the corner of its window now.
     pub(super) fn same_row(
         &self,
@@ -341,29 +446,38 @@ impl Client {
         // SAFETY: live interfaces; the result is a new element with its cache.
         let fresh = unsafe { element.BuildUpdatedCache(&self.single) }
             .map_err(|error| failed("that control is gone", &error))?;
-        let own = describe(&fresh).map_err(unread)?.node;
-        let place = relative(own.bounds, window);
+        let place = relative(describe(&fresh).map_err(unread)?.node.bounds, window);
+        let mut now = Vec::with_capacity(row.levels.len());
         let mut within = Vec::new();
-        let mut found = (row.key == *key).then_some(fresh);
-        if found.is_none() {
-            for (level, above) in self.above(element).enumerate() {
-                if level >= MAX_LEVELS {
-                    return Err(unavailable("the row of that control could not be read"));
-                }
-                let above = above.map_err(unread)?;
-                let node = describe(&above).map_err(unread)?.node;
-                if node.key == row.key || (node.key.0.is_empty() && fits(&row.key, &node)) {
-                    found = Some(above);
-                    break;
-                }
-                if is_item(node.role) {
-                    within.push(node.name);
-                }
+        let mut wanted = row.levels.iter().map(|level| &level.key).peekable();
+        if let Some(key) = wanted.next_if(|row| *row == key) {
+            let nodes = self.inside(&fresh, key).map_err(unread)?;
+            now.push(Now {
+                nodes,
+                within: Vec::new(),
+            });
+        }
+        // One walk up finds them all, as they are around each other.
+        let mut above = self.above(element).enumerate();
+        while let Some(wanted_key) = wanted.peek().copied() {
+            let Some((level, above)) = above.next() else {
+                return Err(changed());
+            };
+            if level >= MAX_LEVELS {
+                return Err(unavailable("the row of that control could not be read"));
+            }
+            let above = above.map_err(unread)?;
+            let node = describe(&above).map_err(unread)?.node;
+            if node.key == *wanted_key || (node.key.0.is_empty() && fits(wanted_key, &node)) {
+                let nodes = self.inside(&above, wanted_key).map_err(unread)?;
+                let within = std::mem::take(&mut within);
+                now.push(Now { nodes, within });
+                wanted.next();
+            } else if is_item(node.role) {
+                within.push(node.name);
             }
         }
-        let around = found.ok_or_else(different)?;
-        let now = self.inside(&around, &row.key).map_err(unread)?;
-        row.check(&now, 0, &within, place)
+        row.check(&now, place)
     }
 }
 
@@ -403,25 +517,60 @@ mod tests {
     }
 
     fn read(nodes: &[ControlNode]) -> Vec<Option<Row>> {
-        rows(nodes, WINDOW, None, &HashSet::new())
+        rows(nodes, WINDOW, None, &HashSet::new(), false)
     }
 
     fn label(row: Option<&Row>) -> Option<&str> {
-        row?.label.as_deref()
+        let level = row?.levels.first()?;
+        level.label.as_ref().map(|label| &*label.text)
+    }
+
+    /// The nearest row.
+    fn nearest(row: Option<&Row>) -> &Level {
+        row.unwrap().levels.first().unwrap()
+    }
+
+    fn needs_place(row: Option<&Row>) -> bool {
+        let level = nearest(row);
+        level.shared || level.twin || level.own
+    }
+
+    /// The part of `nodes` from `at` on, as a read of it gives it.
+    fn cut(nodes: &[ControlNode], at: usize) -> Vec<ControlNode> {
+        let mut part: Vec<ControlNode> = inside(nodes, at).cloned().collect();
+        for node in &mut part {
+            node.parent = node.parent.and_then(|parent| parent.checked_sub(at));
+        }
+        part
+    }
+
+    /// What is said when the control at `at` is used in `now`, as `row` was read.
+    fn checked(row: &Row, now: &[ControlNode], at: usize) -> Result<(), PlatformError> {
+        let mut from = at;
+        let rows = row.levels.iter().map(|level| {
+            let row = now.iter().position(|node| node.key == level.key).unwrap();
+            let way = std::iter::successors(now[from].parent, |at| now[*at].parent);
+            let within = way
+                .take_while(|outer| from != row && *outer != row)
+                .filter(|outer| is_item(now[*outer].role))
+                .map(|outer| now[outer].name.clone())
+                .collect();
+            from = row;
+            Now {
+                nodes: cut(now, row),
+                within,
+            }
+        });
+        let rows: Vec<Now> = rows.collect();
+        row.check(&rows, relative(now[at].bounds, WINDOW))
     }
 
     /// Whether the control at `at` may be used in `now`, when it was read in
     /// `before`. `row` is where its row is.
     fn same(before: &[ControlNode], now: &[ControlNode], at: usize, row: usize) -> bool {
         let read = read(before).swap_remove(at).unwrap();
-        assert_eq!(read.key, before[row].key, "another row");
-        let within: Vec<String> = std::iter::successors(now[at].parent, |at| now[*at].parent)
-            .take_while(|outer| at != row && *outer != row)
-            .filter(|outer| is_item(now[*outer].role))
-            .map(|outer| now[outer].name.clone())
-            .collect();
-        let place = relative(now[at].bounds, WINDOW);
-        read.check(now, row, &within, place).is_ok()
+        assert_eq!(read.key(), Some(&before[row].key), "another row");
+        checked(&read, now, at).is_ok()
     }
 
     fn renamed(nodes: &[ControlNode], names: &[(usize, &str)]) -> Vec<ControlNode> {
@@ -447,8 +596,8 @@ mod tests {
         let rows = read(&nodes);
         assert!(rows[..3].iter().all(Option::is_none));
         assert_eq!(label(rows[5].as_ref()), Some("Anna"));
-        assert_eq!(rows[5].as_ref().unwrap().key, nodes[3].key);
-        assert_eq!(rows[5].as_ref().unwrap().place, None);
+        assert_eq!(nearest(rows[5].as_ref()).key, nodes[3].key);
+        assert!(!needs_place(rows[5].as_ref()));
         assert_eq!(label(rows[7].as_ref()), Some("Ben"));
         assert_eq!(label(rows[3].as_ref()), Some("Anna"), "a row is in itself");
         assert!(same(&nodes, &nodes, 5, 3));
@@ -493,9 +642,9 @@ mod tests {
         let rows = read(&nodes);
         assert_eq!(label(rows[4].as_ref()), Some("Anna\nDelete"));
         for row in &rows[1..5] {
-            assert_eq!(row.as_ref().unwrap().key, nodes[1].key);
+            assert_eq!(nearest(row.as_ref()).key, nodes[1].key);
         }
-        assert_eq!(rows[8].as_ref().unwrap().key, nodes[5].key);
+        assert_eq!(nearest(rows[8].as_ref()).key, nodes[5].key);
         assert!(same(&nodes, &nodes, 4, 1));
         // The same elements with another person in the first row.
         let recycled = renamed(&nodes, &[(2, "Ben"), (6, "Anna")]);
@@ -527,12 +676,9 @@ mod tests {
             assert!(same(&nodes, &nodes, 4, 1));
             assert!(!same(&nodes, &renamed(&nodes, &[(3, "Ben, 7 min")]), 4, 1));
             let reused = renamed(&nodes, &[(3, "Ben, 7 min")]);
-            let place = relative(nodes[4].bounds, WINDOW);
             let row = read(&nodes).swap_remove(4).unwrap();
-            let error = row.check(&reused, 1, &[], place).unwrap_err().to_string();
-            if first == "Admin" {
-                assert!(error.contains("the list has changed"), "{error}");
-            }
+            let error = checked(&row, &reused, 4).unwrap_err().to_string();
+            assert!(error.contains("the list has changed there"), "{error}");
             // A running time is no other item, unless it is the label.
             let later = renamed(&nodes, &[(3, "Anna, 16 min")]);
             assert_eq!(same(&nodes, &later, 4, 1), first == "Admin");
@@ -548,13 +694,92 @@ mod tests {
                 (Some(0), Role::Text, texts[1]),
                 (Some(0), Role::ListItem, cell),
             ]);
-            super::label(&nodes, 0)
+            super::label(&nodes, 0).map(|label| label.text)
         };
         assert_eq!(row(["1", "Anna"], "").as_deref(), Some("Anna"));
         assert_eq!(row(["1", "2"], "Anna").as_deref(), Some("Anna"));
         assert_eq!(row(["1", "2"], "3").as_deref(), Some("1"));
         assert_eq!(row(["", ""], "3").as_deref(), Some("3"));
         assert_eq!(row(["", ""], ""), None);
+    }
+
+    /// `<li>Anna <ul><li><button>Delete</button></li></ul></li>`, twice.
+    fn nested() -> Vec<ControlNode> {
+        tree(&[
+            (None, Role::List, ""),
+            (Some(0), Role::ListItem, ""),
+            (Some(1), Role::Text, "Anna"),
+            (Some(1), Role::List, ""),
+            (Some(3), Role::ListItem, ""),
+            (Some(4), Role::Button, "Delete"),
+            (Some(0), Role::ListItem, ""),
+            (Some(6), Role::Text, "Ben"),
+            (Some(6), Role::List, ""),
+            (Some(8), Role::ListItem, ""),
+            (Some(9), Role::Button, "Delete"),
+        ])
+    }
+
+    #[test]
+    fn the_row_around_an_inner_list_counts_too() {
+        let nodes = nested();
+        assert!(same(&nodes, &nodes, 5, 4));
+        let reused = renamed(&nodes, &[(2, "Ben"), (7, "Anna")]);
+        assert!(!same(&nodes, &reused, 5, 4));
+        // The inner entry itself too.
+        assert!(!same(&nodes, &reused, 4, 4));
+    }
+
+    #[test]
+    fn the_branch_around_a_tree_item_does_not_count() {
+        let nodes = tree(&[
+            (None, Role::List, ""),
+            (Some(0), Role::ListItem, "Account"),
+            (Some(1), Role::Tree, ""),
+            (Some(2), Role::TreeItem, "Mail"),
+            (Some(3), Role::TreeItem, "Inbox"),
+            (Some(4), Role::Button, "Empty"),
+        ]);
+        assert!(same(&nodes, &renamed(&nodes, &[(3, "Mail (3)")]), 5, 4));
+        // What the whole tree is in does.
+        assert!(!same(&nodes, &renamed(&nodes, &[(1, "Other")]), 5, 4));
+    }
+
+    #[test]
+    fn other_numbers_count_as_the_same_row_only_in_the_same_place() {
+        for role in [Role::Text, Role::ListItem] {
+            let nodes = tree(&[
+                (None, Role::Table, ""),
+                (Some(0), Role::ListItem, ""),
+                (Some(1), role, "1001"),
+                (Some(1), role, "Anna"),
+                (Some(1), role, "5 min"),
+                (Some(1), Role::Button, "Delete"),
+            ]);
+            let mut moved = nodes.clone();
+            for node in &mut moved {
+                node.bounds.y -= 30;
+            }
+            assert!(same(&nodes, &moved, 5, 1));
+            // A running time in a row that stands still.
+            assert!(same(&nodes, &renamed(&nodes, &[(4, "6 min")]), 5, 1));
+            // Another Anna after scrolling.
+            assert!(!same(&nodes, &renamed(&moved, &[(2, "1002")]), 5, 1));
+        }
+    }
+
+    #[test]
+    fn a_box_with_a_heading_and_entries_is_no_row() {
+        let nodes = tree(&[
+            (None, Role::List, ""),
+            (Some(0), Role::Group, ""),
+            (Some(1), Role::Text, "Today"),
+            (Some(1), Role::ListItem, "Anna"),
+            (Some(3), Role::Button, "Delete"),
+        ]);
+        let rows = read(&nodes);
+        assert!(rows[1].is_none() && rows[2].is_none());
+        assert_eq!(label(rows[4].as_ref()), Some("Anna"));
     }
 
     #[test]
@@ -631,9 +856,8 @@ mod tests {
         ]);
         let rows = read(&nodes);
         // Its place in the window counts as well.
-        let place = Some(relative(nodes[2].bounds, WINDOW));
-        assert_eq!(rows[2].as_ref().unwrap().place, place);
-        assert_eq!(rows[4].as_ref().unwrap().place, None);
+        assert!(needs_place(rows[2].as_ref()));
+        assert!(!needs_place(rows[4].as_ref()));
         assert_eq!(label(rows[2].as_ref()), Some("Delete"), "the row keeps it");
     }
 
@@ -679,7 +903,7 @@ mod tests {
             node.parent = node.parent.and_then(|parent| parent.checked_sub(start));
         }
         let others = others.iter().map(|other| Rc::from(*other)).collect();
-        rows(&part, WINDOW, around.as_ref(), &others)
+        rows(&part, WINDOW, around.as_ref(), &others, false)
     }
 
     #[test]
@@ -703,7 +927,7 @@ mod tests {
         let now = part(&nodes, 2, &[]);
         assert_eq!(now[2], read(&nodes)[4]);
         assert_eq!(label(now[2].as_ref()), Some("Anna"));
-        assert_eq!(now[2].as_ref().unwrap().place, None);
+        assert!(!needs_place(now[2].as_ref()));
     }
 
     #[test]
@@ -712,6 +936,58 @@ mod tests {
         let now = part(nodes, 3, &[]);
         assert_eq!(now[0], read(nodes)[3]);
         assert_eq!(now[1], read(nodes)[4]);
+    }
+
+    #[test]
+    fn a_cell_read_as_a_part_notices_another_row() {
+        let nodes = table();
+        let row = part(&nodes[..5], 3, &[]).swap_remove(1).unwrap();
+        assert!(checked(&row, &nodes, 4).is_ok());
+        let reused = renamed(&nodes, &[(2, "Ben"), (6, "Anna")]);
+        assert!(checked(&row, &reused, 4).is_err());
+    }
+
+    #[test]
+    fn an_inner_entry_read_as_a_part_keeps_the_rows_around_it() {
+        let nodes = &nested()[..6];
+        let now = part(nodes, 4, &[]);
+        assert_eq!(now[1], read(nodes)[5]);
+        let reused = renamed(nodes, &[(2, "Ben")]);
+        assert!(checked(now[1].as_ref().unwrap(), &reused, 5).is_err());
+        // It is a row itself, and only what is around it must be the same.
+        let around = read(nodes)[4].as_ref().unwrap().around(&nodes[4].key);
+        assert_eq!(around.as_ref().unwrap().key(), Some(&nodes[1].key));
+        assert!(around.unwrap().around(&nodes[1].key).is_none());
+        // And so does a part inside it.
+        assert_eq!(part(nodes, 5, &[])[0], read(nodes)[5]);
+    }
+
+    #[test]
+    fn a_row_that_was_cut_off_is_compared_by_what_was_read() {
+        let whole = tree(&[
+            (None, Role::List, ""),
+            (Some(0), Role::ListItem, ""),
+            (Some(1), Role::Button, "Delete"),
+            (Some(1), Role::Text, "12"),
+            (Some(1), Role::Text, "Anna"),
+        ]);
+        let cut_short = &whole[..4];
+        let read = |cut_off| {
+            rows(cut_short, WINDOW, None, &HashSet::new(), cut_off)
+                .swap_remove(2)
+                .unwrap()
+        };
+        assert!(checked(&read(true), &whole, 2).is_ok());
+        assert!(checked(&read(false), &whole, 2).is_err());
+        let reused = renamed(&whole, &[(3, "Ben")]);
+        assert!(checked(&read(true), &reused, 2).is_err());
+    }
+
+    #[test]
+    fn a_row_shows_no_texts_in_a_log() {
+        let row = read(&table()).swap_remove(4).unwrap();
+        let shown = format!("{row:?}");
+        assert!(!shown.contains("Anna") && !shown.contains("Delete"));
     }
 
     #[test]
@@ -725,11 +1001,11 @@ mod tests {
         let mut now = renamed(&nodes[1..], &[(0, "Ben")]);
         now[0].parent = None;
         now[1].parent = Some(0);
-        let now = rows(&now, WINDOW, around.as_ref(), &HashSet::new());
+        let now = rows(&now, WINDOW, around.as_ref(), &HashSet::new(), false);
         assert_eq!(label(now[1].as_ref()), Some("Ben"));
         // The rows outside the part still count.
         let now = part(&nodes, 1, &["Anna"]);
-        assert!(now[1].as_ref().unwrap().place.is_some());
+        assert!(needs_place(now[1].as_ref()));
     }
 
     #[test]

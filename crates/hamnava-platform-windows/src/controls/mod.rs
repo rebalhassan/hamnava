@@ -591,14 +591,14 @@ $form.Width = 700
         let filled = source.act(&item, ControlVerb::Fill, Some("Ben")).await;
         assert_eq!(filled.unwrap(), ActOutcome::Confirmed);
         let refused = press().await.unwrap_err().to_string();
-        assert!(refused.contains("now a different one"), "{refused}");
+        assert!(refused.contains("read the window again"), "{refused}");
         // Nothing else says more than that, not even that it has no such action.
         let part = source.read_part(&id, &delete.key).await;
         let part = part.unwrap_err().to_string();
         assert!(part.contains("read the window again"), "{part}");
         let refused = source.act(&delete, ControlVerb::Toggle, None).await;
         let refused = refused.unwrap_err().to_string();
-        assert!(refused.contains("now a different one"), "{refused}");
+        assert!(refused.contains("read the window again"), "{refused}");
         // The same identities, and the count shows one press.
         let after = source.read(&id).await.unwrap();
         let again = named(&after, "Delete", ControlRole::Button);
@@ -763,7 +763,7 @@ document.title='TITLE'+Object.entries(n).map(([k,v])=>' '+k+'='+v).join('')+' .'
         ] {
             let refused = source.act(button, verb, None).await;
             let refused = refused.unwrap_err().to_string();
-            assert!(refused.contains("now a different one"), "{refused}");
+            assert!(refused.contains("read the window again"), "{refused}");
         }
     }
 
