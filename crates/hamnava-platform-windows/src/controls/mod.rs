@@ -167,9 +167,7 @@ function Add-Control($kind, $name) {
     $form.Controls.Add($control)
     $control
 }
-$note = Add-Control 'TextBox' 'Note'
-$note.Multiline = $true
-$note.Height = 25
+[void](Add-Control 'TextBox' 'Note')
 $fixed = Add-Control 'TextBox' 'Fixed'
 $fixed.ReadOnly = $true
 $secret = Add-Control 'TextBox' 'Secret'
@@ -287,7 +285,7 @@ $form.Add_Shown({ $tools.Show($form) })
 
         // Acting, each once.
         let note = aim(&read, edit("Note"));
-        for text in ["hello", "two\nlines", ""] {
+        for text in ["hello", ""] {
             let filled = source.act(&note, ControlVerb::Fill, Some(text)).await;
             assert_eq!(filled.unwrap(), ActOutcome::Confirmed);
         }
@@ -416,6 +414,81 @@ $item.Add_TextChanged({ $row.AccessibleName = $item.Text })
 [void]$form.ShowDialog()
 ";
 
+    /// Every field says in 'Heard' when its app is told of a change. The first
+    /// ones are plain Win32 fields, whose window counts the message `EN_CHANGE`.
+    const FIELDS: &str = r#"
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Windows.Forms;
+public class Fields : Form {
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr CreateWindowExW(int ex, string c, string t, int style, int x, int y, int w, int h, IntPtr parent, IntPtr id, IntPtr i, IntPtr p);
+  [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr h, int m, IntPtr w, IntPtr l);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] static extern IntPtr LoadLibraryW(string n);
+  public TextBox Heard = new TextBox(); int top = 30;
+  Dictionary<long,string> names = new Dictionary<long,string>();
+  SortedDictionary<string,int> counts = new SortedDictionary<string,int>();
+  public Fields() { Heard.AccessibleName = "Heard"; Heard.Width = 250; Controls.Add(Heard); Height = 600; }
+  public void Count(string n) { int c; counts.TryGetValue(n, out c); counts[n] = c + 1;
+    string t = ""; foreach (var p in counts) t += " " + p.Key + "=" + p.Value; Heard.Text = t + " "; }
+  public void Plain(string name, string cls, int style) {
+    LoadLibraryW("msftedit.dll");
+    CreateWindowExW(0, "STATIC", name, 0x50000000, 0, top, 100, 20, Handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+    IntPtr h = CreateWindowExW(0, cls, "", 0x50810000 | style, 110, top, 120, 30, Handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+    if (cls != "EDIT") SendMessageW(h, 0x445, IntPtr.Zero, (IntPtr)1);
+    names[h.ToInt64()] = name; top += 40; }
+  public void Own(string name, TextBoxBase box, bool multi) { box.Multiline = multi; box.AccessibleName = name; box.Top = top; box.Height = 30; top += 40;
+    box.TextChanged += delegate { Count(name); }; Controls.Add(box); }
+  protected override void WndProc(ref Message m) { string n;
+    if (m.Msg == 0x111 && ((m.WParam.ToInt64() >> 16) & 0xffff) == 0x300 && names.TryGetValue(m.LParam.ToInt64(), out n)) Count(n);
+    base.WndProc(ref m); }
+}
+'@
+$form = New-Object Fields
+$form.Text = $env:HAMNAVA_TEST_TITLE
+$form.Plain('edit', 'EDIT', 0x80)
+$form.Plain('lines', 'EDIT', 0x1004)
+$form.Plain('rich', 'RICHEDIT50W', 0x80)
+$form.Plain('richlines', 'RICHEDIT50W', 0x1004)
+$form.Own('box', (New-Object Windows.Forms.TextBox), $false)
+$form.Own('boxlines', (New-Object Windows.Forms.TextBox), $true)
+$form.Own('richbox', (New-Object Windows.Forms.RichTextBox), $true)
+[void]$form.ShowDialog()
+"#;
+
+    #[tokio::test]
+    #[ignore = "Opens a small window of its own"]
+    async fn live_an_app_hears_of_every_fill() {
+        let title = format!("Hamnava field test {}", std::process::id());
+        let (_own, id) = open_window(FIELDS, &title).await;
+        let source = WindowsControls::new();
+        let read = source.read(&id).await.unwrap();
+        report("fields", &read);
+        for name in [
+            "edit",
+            "lines",
+            "rich",
+            "richlines",
+            "box",
+            "boxlines",
+            "richbox",
+        ] {
+            // A field with several lines can also be a document.
+            let field = read
+                .nodes
+                .iter()
+                .find(|node| node.name == name && node.verbs.contains(&ControlVerb::Fill));
+            let field = aim(&read, field.unwrap_or_else(|| panic!("no field {name}")));
+            let filled = source.act(&field, ControlVerb::Fill, Some("new")).await;
+            let filled = filled.unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let after = source.read(&id).await.unwrap();
+            let heard = named(&after, "Heard", ControlRole::Edit).value.as_deref();
+            let heard = heard.is_some_and(|heard| heard.contains(&format!(" {name}=1 ")));
+            println!("{name}: {filled:?}, heard {heard}");
+            assert_eq!(heard, filled != ActOutcome::Unsupported, "{name}");
+        }
+    }
+
     #[tokio::test]
     #[ignore = "Opens a small window of its own"]
     async fn live_a_recycled_row_is_refused() {
@@ -437,6 +510,10 @@ $item.Add_TextChanged({ $row.AccessibleName = $item.Text })
         assert_eq!(filled.unwrap(), ActOutcome::Confirmed);
         let refused = press().await.unwrap_err().to_string();
         assert!(refused.contains("now a different one"), "{refused}");
+        // Nothing else says more than that, not even that it has no such action.
+        let refused = source.act(&delete, ControlVerb::Toggle, None).await;
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("now a different one"), "{refused}");
         // The same identities, and the count shows one press.
         let after = source.read(&id).await.unwrap();
         let again = named(&after, "Delete", ControlRole::Button);
@@ -455,10 +532,11 @@ $item.Add_TextChanged({ $row.AccessibleName = $item.Text })
 <div contenteditable role=textbox aria-label='editor full'>old</div>
 <div contenteditable role=textbox aria-multiline=false aria-invalid=false aria-label='editor single'></div>
 <div contenteditable role=textbox aria-multiline=false aria-invalid=false aria-label='editor single full'>old</div>
-<ul><li><span>Anna</span> <button>Delete</button></ul>
+<ul><li><span>Anna</span> <button>Delete</button> <button aria-expanded=false>More</button></ul>
+<table><tr><td>Mia<td><button>Erase</button><tr><td>Zoe<td><button>Erase</button></table>
 <script>const n={};for(const e of document.querySelectorAll('[aria-label]'))e.addEventListener('input',()=>{
 const k=e.getAttribute('aria-label').replaceAll(' ','_');n[k]=(n[k]||0)+1;
-if(k=='area_full')document.querySelector('span').textContent='Ben';
+if(k=='area_full'){document.querySelector('span').textContent='Ben';const [a,,b]=document.querySelectorAll('td');a.textContent='Zoe';b.textContent='Mia';}
 document.title='TITLE'+Object.entries(n).map(([k,v])=>' '+k+'='+v).join('')+' .'})</script>";
 
     /// A browser with a profile of its own, so none of the user's windows is
@@ -473,6 +551,12 @@ document.title='TITLE'+Object.entries(n).map(([k,v])=>' '+k+'='+v).join('')+' .'
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
+        }
+    }
+
+    impl OwnBrowser {
+        fn process(&self) -> Option<u32> {
+            self.0.as_ref().map(|window| window.0.id())
         }
     }
 
@@ -512,7 +596,7 @@ document.title='TITLE'+Object.entries(n).map(([k,v])=>' '+k+'='+v).join('')+' .'
     #[ignore = "Opens a browser window with a profile of its own"]
     async fn live_a_page_hears_of_every_fill() {
         let title = format!("Hamnava page test {}", std::process::id());
-        let _own = open_page(&title);
+        let own = open_page(&title);
         let mut id = None;
         for _ in 0..300 {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -523,11 +607,20 @@ document.title='TITLE'+Object.entries(n).map(([k,v])=>' '+k+'='+v).join('')+' .'
             }
         }
         let id = id.expect("the page did not open").id;
+        // The title could be that of a page somewhere else.
+        let window = id.parse::<usize>().unwrap() as _;
+        assert_eq!(Some(read::process_of(window)), own.process());
         let source = WindowsControls::new();
         let read = source.read(&id).await.unwrap();
         report("page", &read);
         let delete = aim(&read, named(&read, "Delete", ControlRole::Button));
         let pressed = source.act(&delete, ControlVerb::Press, None).await;
+        assert_eq!(pressed.unwrap(), ActOutcome::Sent, "the row is the same");
+        let more = aim(&read, named(&read, "More", ControlRole::Button));
+        let closed = source.act(&more, ControlVerb::Collapse, None).await;
+        assert_eq!(closed.unwrap(), ActOutcome::Confirmed);
+        let erase = aim(&read, named(&read, "Erase", ControlRole::Button));
+        let pressed = source.act(&erase, ControlVerb::Press, None).await;
         assert_eq!(pressed.unwrap(), ActOutcome::Sent, "the row is the same");
         // The browser's own address bar comes first and is no page.
         let bar = read.nodes.iter().find(|n| n.role == ControlRole::Edit);
@@ -566,10 +659,17 @@ document.title='TITLE'+Object.entries(n).map(([k,v])=>' '+k+'='+v).join('')+' .'
                 assert_eq!(filled, ActOutcome::Confirmed, "{name}");
             }
         }
-        // The page gave the row another text when it heard of "area full".
-        let refused = source.act(&delete, ControlVerb::Press, None).await;
-        let refused = refused.unwrap_err().to_string();
-        assert!(refused.contains("now a different one"), "{refused}");
+        // The page gave the rows other texts when it heard of "area full".
+        for (button, verb) in [
+            (&delete, ControlVerb::Press),
+            (&erase, ControlVerb::Press),
+            // Not even that it is closed already.
+            (&more, ControlVerb::Collapse),
+        ] {
+            let refused = source.act(button, verb, None).await;
+            let refused = refused.unwrap_err().to_string();
+            assert!(refused.contains("now a different one"), "{refused}");
+        }
     }
 
     #[tokio::test]

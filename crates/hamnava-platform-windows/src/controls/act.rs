@@ -17,6 +17,11 @@ use windows::{
     },
 };
 
+use windows_sys::Win32::{
+    Foundation::HWND as RawWindow,
+    UI::WindowsAndMessaging::{GetWindowLongW, RealGetWindowClassW, ES_MULTILINE, GWL_STYLE},
+};
+
 use super::read::{corner_of, describe, failed, fits, unavailable, Seen, Session};
 use super::row::different;
 use super::worker::Caller;
@@ -54,18 +59,19 @@ pub(super) fn act(
         return Err(unavailable("Hamnava does not use its own controls"));
     }
     let seen = describe(&element).map_err(|error| failed("that control is gone", &error))?;
-    if !check(&seen, target, verb)? {
+    let same_row = || match &control.row {
+        Some(row) => client.same_row(&element, &target.key, row, corner(&target.window_id)?),
+        None => Ok(()),
+    };
+    if !check(&seen, target, verb, same_row)? {
         return Ok(ActOutcome::Unsupported);
     }
-    if verb == ControlVerb::Fill && client.must_be_typed(&element) {
+    if verb == ControlVerb::Fill && (is_silent(&element) || client.must_be_typed(&element)) {
         return Ok(ActOutcome::Unsupported);
     }
     let gate = Gate {
         caller,
-        same_row: &|| match &control.row {
-            Some(row) => client.same_row(&element, &target.key, row, corner(&target.window_id)?),
-            None => Ok(()),
-        },
+        same_row: &same_row,
     };
     match verb {
         ControlVerb::Press => press(&element, &gate),
@@ -90,8 +96,14 @@ pub(super) fn act(
 }
 
 /// Whether this is still the control that was meant, and can take `verb`.
-/// False means that it has no such action.
-fn check(seen: &Seen, target: &ControlTarget, verb: ControlVerb) -> Result<bool, PlatformError> {
+/// False means that it has no such action. Then it is used by mouse and keyboard
+/// instead, so the row is looked at before that is said too.
+fn check(
+    seen: &Seen,
+    target: &ControlTarget,
+    verb: ControlVerb,
+    same_row: impl FnOnce() -> Result<(), PlatformError>,
+) -> Result<bool, PlatformError> {
     let node = &seen.node;
     // An empty key is one the system gives no identity.
     let moved = if node.key.0.is_empty() {
@@ -108,6 +120,7 @@ fn check(seen: &Seen, target: &ControlTarget, verb: ControlVerb) -> Result<bool,
     if verb == ControlVerb::Fill && !seen.no_password {
         return Err(unavailable("that may be a password field"));
     }
+    same_row()?;
     Ok(node.verbs.contains(&verb))
 }
 
@@ -216,6 +229,41 @@ fn press(element: &IUIAutomationElement, gate: &Gate<'_>) -> Result<ActOutcome, 
 fn same_text(one: &str, other: &str) -> bool {
     let plain = |text: &str| text.replace("\r\n", "\n").replace('\r', "\n");
     plain(one) == plain(other)
+}
+
+/// Whether the app of this kind of field is not told of a text set directly. A
+/// plain Win32 field with several lines sends no `EN_CHANGE` for `WM_SETTEXT`.
+/// `WinForms` and others build on it, and only some of them make up for that.
+fn tells_nobody(class: &str, style: i32) -> bool {
+    class.eq_ignore_ascii_case("Edit") && style & ES_MULTILINE != 0
+}
+
+/// Whether the text has to be typed for the app to hear of it. So has one that
+/// cannot be told.
+fn is_silent(element: &IUIAutomationElement) -> bool {
+    // SAFETY: live element; read-only.
+    let Ok(window) = (unsafe { element.CurrentNativeWindowHandle() }) else {
+        return true;
+    };
+    let window = window.0 as RawWindow;
+    if window.is_null() {
+        return false;
+    }
+    let mut class = [0_u16; 256];
+    // SAFETY: both APIs validate the handle; class holds 256 writable units. This
+    // one names the system's own kind below the name an app gave it.
+    let (length, style) = unsafe {
+        (
+            RealGetWindowClassW(window, class.as_mut_ptr(), 256),
+            GetWindowLongW(window, GWL_STYLE),
+        )
+    };
+    let length = usize::try_from(length).unwrap_or(0);
+    length == 0
+        || tells_nobody(
+            &String::from_utf16_lossy(class.get(..length).unwrap_or_default()),
+            style,
+        )
 }
 
 fn fill(
@@ -346,6 +394,33 @@ mod tests {
     }
 
     #[test]
+    fn the_row_is_looked_at_before_anything_else_is_said() {
+        // A button that has no such action, and one that has.
+        let mut seen = seen();
+        seen.node.verbs = vec![ControlVerb::Press];
+        let target = target();
+        for verb in [ControlVerb::Expand, ControlVerb::Press] {
+            let error = check(&seen, &target, verb, || Err(different())).unwrap_err();
+            assert!(error.to_string().contains("now a different one"));
+        }
+        // What is known without it costs no look.
+        seen.node.enabled = false;
+        let error = check(&seen, &target, ControlVerb::Press, || panic!("looked"));
+        assert!(error.unwrap_err().to_string().contains("disabled"));
+    }
+
+    #[test]
+    fn only_an_old_field_with_several_lines_does_not_tell_its_app() {
+        const WS_CHILD: i32 = 0x4000_0000;
+        let lines = ES_MULTILINE;
+        assert!(tells_nobody("Edit", lines | WS_CHILD));
+        assert!(tells_nobody("EDIT", lines));
+        assert!(!tells_nobody("Edit", WS_CHILD));
+        assert!(!tells_nobody("RICHEDIT50W", lines));
+        assert!(!tells_nobody("", lines));
+    }
+
+    #[test]
     fn line_endings_do_not_break_confirmation() {
         assert!(same_text("a\r\nb\r\n", "a\nb\n"));
         assert!(same_text("a\rb", "a\r\nb"));
@@ -459,7 +534,7 @@ mod tests {
 
     #[test]
     fn a_changed_disabled_or_secret_control_is_refused() {
-        let fill = |seen: &Seen| check(seen, &target(), ControlVerb::Fill);
+        let fill = |seen: &Seen| check(seen, &target(), ControlVerb::Fill, || Ok(()));
         assert!(fill(&seen()).unwrap());
         let changes: [fn(&mut Seen); 5] = [
             |seen| seen.node.name = "Other".into(),
@@ -481,15 +556,15 @@ mod tests {
         seen.node.key = ControlKey(Vec::new());
         let mut target = target();
         target.key = Places::default().key(None, &seen.node);
-        assert!(check(&seen, &target, ControlVerb::Fill).unwrap());
+        assert!(check(&seen, &target, ControlVerb::Fill, || Ok(())).unwrap());
         // Even when the target carries the new name.
         seen.node.name = "Other".into();
         target.name = "Other".into();
-        assert!(check(&seen, &target, ControlVerb::Fill).is_err());
+        assert!(check(&seen, &target, ControlVerb::Fill, || Ok(())).is_err());
     }
 
     #[test]
     fn a_missing_action_is_unsupported_and_no_error() {
-        assert!(!check(&seen(), &target(), ControlVerb::Press).unwrap());
+        assert!(!check(&seen(), &target(), ControlVerb::Press, || Ok(())).unwrap());
     }
 }
