@@ -4,7 +4,7 @@ use crate::tool::{ToolCall, FILE_AND_WEB_TOOLS};
 
 /// Built-in tools an unattended main run may not use: everything that
 /// touches, reads or draws on the screen, and the clipboard.
-const UNATTENDED_DENIED: [&str; 22] = [
+const UNATTENDED_DENIED: [&str; 23] = [
     "observe",
     "move_pointer",
     "click",
@@ -27,6 +27,7 @@ const UNATTENDED_DENIED: [&str; 22] = [
     "show_part",
     "use_control",
     "wait_for",
+    "system_command",
 ];
 
 /// Tools only a worker has: the main agent manages workers, it is not one.
@@ -142,6 +143,7 @@ mod tests {
             "show_part",
             "use_control",
             "wait_for",
+            "system_command",
             "ask_user",
             "remember",
             "done",
@@ -170,6 +172,7 @@ mod tests {
             "show_part",
             "use_control",
             "wait_for",
+            "system_command",
         ] {
             assert!(!AgentRole::MainUnattended.allows_name(name), "{name}");
         }
@@ -204,6 +207,10 @@ mod tests {
                 state: ControlState::Gone,
                 text: None,
                 timeout_ms: None,
+            },
+            ToolCall::SystemCommand {
+                command: "mute".into(),
+                value: None,
             },
         ] {
             assert!(AgentRole::Main.allows(&call), "{}", call.name());

@@ -210,8 +210,12 @@ const MAX_SUMMARY_NAME: usize = 60;
 /// What a call does, in words for the permission card: one short line.
 /// `None` for the tools whose card names the tool.
 fn action_words(call: &ToolCall) -> Option<String> {
-    let ToolCall::UseControl { target, action, .. } = call else {
-        return None;
+    let (target, action) = match call {
+        ToolCall::UseControl { target, action, .. } => (target, action),
+        ToolCall::SystemCommand { command, value } => {
+            return Some(system_words(command, value.as_deref()));
+        }
+        _ => return None,
     };
     let verb = match action {
         ControlAction::Press => "Press",
@@ -223,6 +227,31 @@ fn action_words(call: &ToolCall) -> Option<String> {
         ControlAction::Focus => "Focus",
     };
     Some(format!("{verb} {}", control_name(target)))
+}
+
+/// What a system command does, in words.
+fn system_words(command: &str, value: Option<&str>) -> String {
+    use hamnava_platform::SystemCommand as Command;
+    let words = match Command::parse(command, value) {
+        Ok(Command::Minimize) => "Minimize the window",
+        Ok(Command::Maximize) => "Maximize the window",
+        Ok(Command::Restore) => "Restore the window",
+        Ok(Command::LeftHalf) => "Move the window to the left half of the screen",
+        Ok(Command::RightHalf) => "Move the window to the right half of the screen",
+        Ok(Command::OpenSettings(_)) => {
+            let page = value.unwrap_or_default().replace('_', " ");
+            return format!("Open {page} settings");
+        }
+        Ok(Command::SetVolume(volume)) => return format!("Set volume to {volume}"),
+        Ok(Command::Mute) => "Mute the sound",
+        Ok(Command::Unmute) => "Unmute the sound",
+        Ok(Command::PlayPause) => "Play or pause media",
+        Ok(Command::NextTrack) => "Play the next track",
+        Ok(Command::PreviousTrack) => "Play the previous track",
+        // Parsed calls were checked already; anything else names nothing.
+        Err(_) => "Run a system command",
+    };
+    words.into()
 }
 
 /// A control's name on one short line; a number means nothing to the user.

@@ -8,7 +8,7 @@ use crate::policy::TrustLevel;
 
 const BUNDLED_POLICY: &str = include_str!("../../policy.toml");
 
-const REQUIRED_TOOLS: [&str; 45] = crate::tool::BUILTIN_TOOL_NAMES;
+const REQUIRED_TOOLS: [&str; 46] = crate::tool::BUILTIN_TOOL_NAMES;
 
 /// The parsed `policy.toml`.
 #[derive(Debug, Deserialize)]

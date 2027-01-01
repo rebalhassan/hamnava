@@ -1690,7 +1690,7 @@ mod tests {
     #[test]
     fn every_builtin_has_an_object_schema_and_a_description() {
         let schemas = AgentLoop::<InMemoryStore, ScriptedProvider>::tool_schema();
-        assert_eq!(schemas.len(), 45);
+        assert_eq!(schemas.len(), 46);
         for schema in schemas {
             assert_eq!(schema.input_schema["type"], "object", "{}", schema.name);
         }

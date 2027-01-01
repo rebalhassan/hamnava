@@ -107,3 +107,38 @@ fn the_card_says_it_on_every_path_that_asks() {
     ctx.pointer_tracking_available = false;
     assert!(summary_of(&press, &ctx).starts_with("Press Save button"));
 }
+
+#[test]
+fn a_system_command_asks_first() {
+    let system = |command: &str, value: Option<&str>| ToolCall::SystemCommand {
+        command: command.into(),
+        value: value.map(Into::into),
+    };
+    let mut ctx = base_ctx();
+    for (command, value, expected) in [
+        ("set_volume", Some("30"), "Set volume to 30"),
+        (
+            "open_settings",
+            Some("date_time"),
+            "Open date time settings",
+        ),
+        ("minimize", None, "Minimize the window"),
+        ("next_track", None, "Play the next track"),
+    ] {
+        assert_eq!(summary_of(&system(command, value), &ctx), expected);
+    }
+    for name in hamnava_platform::SystemCommand::NAMES {
+        let value = match name {
+            "open_settings" => Some("about"),
+            "set_volume" => Some("0"),
+            _ => None,
+        };
+        let summary = summary_of(&system(name, value), &ctx);
+        assert!(!summary.contains('_'), "{summary}");
+    }
+    ctx.builtin_auto_approved = true;
+    assert_eq!(
+        evaluate(&system("mute", None), &ctx, &file()),
+        PolicyDecision::Auto
+    );
+}

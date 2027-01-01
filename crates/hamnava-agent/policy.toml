@@ -51,6 +51,7 @@ find_control = "auto"
 show_part = "auto"
 wait_for = "auto"
 use_control = "confirm"
+system_command = "confirm"
 
 [[rules]]
 id = "always-confirm-sensitive-tools"

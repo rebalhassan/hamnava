@@ -207,3 +207,64 @@ fn every_offered_action_and_state_parses() {
         assert!(parse("wait_for", input).is_ok(), "{state}");
     }
 }
+
+fn system(command: &str, value: Option<&str>) -> ToolCall {
+    ToolCall::SystemCommand {
+        command: command.into(),
+        value: value.map(Into::into),
+    }
+}
+
+#[test]
+fn system_commands_come_from_the_fixed_list() {
+    for (input, expected) in [
+        (json!({"command":"maximize"}), system("maximize", None)),
+        (json!({"command":"mute","value":""}), system("mute", None)),
+        (json!({"command":"mute","value":null}), system("mute", None)),
+        (
+            json!({"command":"set_volume","value":"30"}),
+            system("set_volume", Some("30")),
+        ),
+        (
+            json!({"command":"open_settings","value":"display"}),
+            system("open_settings", Some("display")),
+        ),
+    ] {
+        let call = parse("system_command", input.clone()).unwrap();
+        assert_eq!(call, expected, "{input}");
+        assert_eq!(call.name(), "system_command");
+        assert!(call.controls_computer() && call.is_state_changing());
+        assert!(call.needs_pointer_watch() && call.changes_screen());
+    }
+    for input in [
+        json!({"command":"close"}),
+        json!({"command":""}),
+        json!({"command":"open_settings"}),
+        json!({"command":"open_settings","value":"ms-settings:display"}),
+        json!({"command":"set_volume","value":"101"}),
+        json!({"command":"set_volume","value":"-1"}),
+        json!({"command":"mute","value":"now"}),
+    ] {
+        let result = parse("system_command", input.clone());
+        assert!(can_be_replanned(&result), "{input}: {result:?}");
+    }
+}
+
+#[test]
+fn the_system_command_schema_names_every_command_and_page() {
+    let schema = schema_of("system_command");
+    assert_eq!(schema["required"], json!(["command"]));
+    assert_eq!(
+        schema["properties"]["command"]["enum"],
+        json!(hamnava_platform::SystemCommand::NAMES)
+    );
+    let description = crate::schema::builtin_schemas()
+        .into_iter()
+        .find(|schema| schema.name == "system_command")
+        .unwrap()
+        .description;
+    for (page, _) in hamnava_platform::SettingsPage::ALL {
+        assert!(description.contains(page), "{page}");
+    }
+    assert!(crate::PREAPPROVABLE_TOOLS.contains(&"system_command"));
+}

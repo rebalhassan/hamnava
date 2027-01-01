@@ -1,4 +1,5 @@
 //! Provider-facing schemas for the closed built-in tool set.
+use hamnava_platform::{SettingsPage, SystemCommand};
 use serde_json::{json, Value};
 
 use crate::loop_::ToolSchema;
@@ -97,14 +98,19 @@ pub fn builtin_schemas() -> Vec<ToolSchema> {
     }).chain(control_schemas()).collect()
 }
 
-/// The tools that find, use and wait for the controls of other apps.
+/// The tools that find, use and wait for the controls of other apps, and
+/// the system commands.
 fn control_schemas() -> Vec<ToolSchema> {
     let target = json!({"type":"string","maxLength":200});
-    let with_required = |name, description, properties, required| {
+    let with_required = |name: &str, description: &str, properties: Value, required: Value| {
         let mut tool = schema(name, description, &properties);
         tool.input_schema["required"] = required;
         tool
     };
+    let pages = SettingsPage::ALL.map(|(name, _)| name).join(", ");
+    let system_command = format!(
+        "Control the front window, the sound, media or the system settings with one fixed command. minimize, maximize, restore, left_half and right_half move the front window. set_volume needs value 0 to 100. open_settings needs value, one of: {pages}. The other commands take no value. Example: command \"set_volume\", value \"30\"."
+    );
     vec![
         with_required(
             "find_control",
@@ -138,6 +144,15 @@ fn control_schemas() -> Vec<ToolSchema> {
                 "timeout_ms": {"type":"integer","minimum":100,"maximum":10_000}
             }),
             json!(["target", "state"]),
+        ),
+        with_required(
+            "system_command",
+            &system_command,
+            json!({
+                "command": {"type":"string","enum":SystemCommand::NAMES},
+                "value": {"type":"string","maxLength":40}
+            }),
+            json!(["command"]),
         ),
     ]
 }

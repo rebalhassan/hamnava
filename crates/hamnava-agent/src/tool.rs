@@ -9,7 +9,7 @@ use crate::teamwork::{
 };
 
 /// Names of the built-in tools exposed to the planner.
-pub const BUILTIN_TOOL_NAMES: [&str; 45] = [
+pub const BUILTIN_TOOL_NAMES: [&str; 46] = [
     "observe",
     "move_pointer",
     "click",
@@ -55,6 +55,7 @@ pub const BUILTIN_TOOL_NAMES: [&str; 45] = [
     "show_part",
     "use_control",
     "wait_for",
+    "system_command",
 ];
 
 /// The file, document and web tools: every role has them.
@@ -434,6 +435,14 @@ pub enum ToolCall {
         /// Longest wait, `100..=10000` ms; the driver's default when absent.
         #[serde(default)]
         timeout_ms: Option<u32>,
+    },
+    /// Run one command from the fixed list in [`hamnava_platform::SystemCommand`].
+    SystemCommand {
+        /// The command's name.
+        command: String,
+        /// The settings page or the volume, for the commands that need one.
+        #[serde(default)]
+        value: Option<String>,
     },
 }
 
@@ -864,6 +873,12 @@ fn check_controls(call: &mut ToolCall) -> Result<(), AgentError> {
                 _ => Ok(()),
             }
         }
+        ToolCall::SystemCommand { command, value } => {
+            drop_blank(value);
+            hamnava_platform::SystemCommand::parse(command, value.as_deref())
+                .map(|_| ())
+                .map_err(AgentError::OutOfBounds)
+        }
         _ => Ok(()),
     }
 }
@@ -1106,6 +1121,7 @@ impl ToolCall {
             Self::ShowPart { .. } => "show_part",
             Self::UseControl { .. } => "use_control",
             Self::WaitFor { .. } => "wait_for",
+            Self::SystemCommand { .. } => "system_command",
         };
         name.into()
     }
@@ -1157,6 +1173,7 @@ impl ToolCall {
                 | Self::SaveDocument { .. }
                 | Self::DownloadFile { .. }
                 | Self::UseControl { .. }
+                | Self::SystemCommand { .. }
         )
     }
 
@@ -1226,6 +1243,7 @@ impl ToolCall {
                 | Self::Wait { .. }
                 | Self::UseControl { .. }
                 | Self::WaitFor { .. }
+                | Self::SystemCommand { .. }
         )
     }
 
@@ -1682,8 +1700,8 @@ mod tests {
 
     #[test]
     fn every_builtin_has_a_schema_and_new_calls_validate() {
-        assert_eq!(BUILTIN_TOOL_NAMES.len(), 45);
-        assert_eq!(crate::schema::builtin_schemas().len(), 45);
+        assert_eq!(BUILTIN_TOOL_NAMES.len(), 46);
+        assert_eq!(crate::schema::builtin_schemas().len(), 46);
         for (name, input) in [
             ("recall", serde_json::json!({"query":"hello"})),
             ("open_url", serde_json::json!({"url":"https://example.org"})),
