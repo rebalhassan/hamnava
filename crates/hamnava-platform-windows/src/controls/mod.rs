@@ -117,6 +117,11 @@ mod tests {
     use super::*;
     use crate::windows_list::WindowsWindowManager;
     use hamnava_platform::{ControlRole, WindowManager};
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::{
+        System::Threading::CREATE_NO_WINDOW,
+        UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNOACTIVATE},
+    };
 
     /// Counts and times only: nothing of this PC's windows is printed.
     async fn live_read(app: &str) -> (WindowsControls, WindowControls) {
@@ -155,8 +160,7 @@ mod tests {
     /// A window of our own. Notepad would be simpler, but it opens new windows
     /// as tabs beside the user's documents.
     const FORM: &str = r"
-Add-Type -AssemblyName System.Windows.Forms
-$form = New-Object Windows.Forms.Form
+$form = New-Object QuietForm
 $form.Text = $env:HAMNAVA_TEST_TITLE
 $top = 10
 function Add-Control($kind, $name) {
@@ -194,16 +198,25 @@ $count.Text = '0'
 $ask = Add-Control 'Button' 'Ask'
 $ask.Add_Click({
     $count.Text = [string](1 + [int]$count.Text)
-    [void][Windows.Forms.MessageBox]::Show($form, 'Sure?', ($env:HAMNAVA_TEST_TITLE + ' question'))
+    # The press does not return until this is closed, as with a message box.
+    $question = New-Object QuietForm
+    $question.Text = $env:HAMNAVA_TEST_TITLE + ' question'
+    $question.Height = 100
+    $question.Show($form)
+    while ($question.Visible) {
+        [Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 20
+    }
 })
 $form.Height = 560
-$tools = New-Object Windows.Forms.Form
+$tools = New-Object QuietForm
 $tools.Text = 'Tools'
+$tools.Height = 100
 $inside = New-Object Windows.Forms.Button
 $inside.AccessibleName = 'Inside'
 $tools.Controls.Add($inside)
 $form.Add_Shown({ $tools.Show($form) })
-[void]$form.ShowDialog()
+[Windows.Forms.Application]::Run($form)
 ";
 
     /// Ends only the process this test started.
@@ -223,17 +236,48 @@ $form.Add_Shown({ $tools.Show($form) })
         open_window(FORM, &own_title()).await
     }
 
-    /// Runs `script`, which shows a window with the title from its environment.
+    /// Comes before every script. People work on the PC while these tests run, so
+    /// a window of a test is a `QuietForm`: it opens in the corner of the screen,
+    /// and neither showing nor clicking it takes the focus. It has to be shown
+    /// with `Application.Run` or `Show`, as `ShowDialog` takes the focus.
+    const QUIET: &str = r"
+Add-Type -AssemblyName System.Windows.Forms
+$quiet = @'
+  public static bool InFront;
+  protected override bool ShowWithoutActivation { get { return true; } }
+  protected override System.Windows.Forms.CreateParams CreateParams { get {
+    var made = base.CreateParams; made.ExStyle |= 0x08000000;
+    if (InFront) made.ExStyle |= 8; return made; } }
+  protected override void OnLoad(System.EventArgs e) { base.OnLoad(e);
+    var screen = System.Windows.Forms.Screen.PrimaryScreen.WorkingArea;
+    Location = new System.Drawing.Point(screen.Right - Width, screen.Bottom - Height); }
+'@
+Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition (
+    'public class QuietForm : System.Windows.Forms.Form {' + $quiet + '}')
+";
+
+    /// Whether the window the user works in belongs to this process.
+    fn has_focus(process: u32) -> bool {
+        // SAFETY: no pointers; the handle is only asked for its process.
+        let front = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        read::process_of(front) == process
+    }
+
+    /// Runs `script`, which shows a [`QUIET`] window with the title from its
+    /// environment. The program itself stays hidden.
     pub(super) async fn open_window(script: &str, title: &str) -> (OwnWindow, String) {
         let child = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-STA", "-Command", script])
+            .args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command"])
+            .arg(format!("{QUIET}{script}"))
             .env("HAMNAVA_TEST_TITLE", title)
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .unwrap();
         let child = OwnWindow(child);
         for _ in 0..300 {
             let windows = WindowsWindowManager.list().await.unwrap();
             if let Some(window) = windows.into_iter().find(|window| window.title == title) {
+                assert!(!has_focus(child.0.id()), "a test window took the focus");
                 return (child, window.id);
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -262,7 +306,7 @@ $form.Add_Shown({ $tools.Show($form) })
     }
 
     #[tokio::test]
-    #[ignore = "Opens a small window of its own"]
+    #[ignore = "Opens a small window of its own, without the focus"]
     async fn live_fills_and_uses_its_own_window() {
         let (own, id) = own_window().await;
         let question = format!("{} question", own_title());
@@ -321,11 +365,6 @@ $form.Add_Shown({ $tools.Show($form) })
             let outcome = source.act(&aim(&read, control), verb, None).await;
             assert_eq!(outcome.unwrap(), ActOutcome::Confirmed, "{name}: {verb:?}");
         }
-        // Windows may keep the focus where the user is, which reads back as sent.
-        assert_ne!(
-            source.act(&note, ControlVerb::Focus, None).await.unwrap(),
-            ActOutcome::Unsupported
-        );
         let rows = named(&read, "Rows", ControlRole::List);
         let part = source.read_part(&id, &rows.key).await.unwrap();
         assert_eq!(part.nodes[0].key, rows.key);
@@ -359,6 +398,20 @@ $form.Add_Shown({ $tools.Show($form) })
         assert_eq!(ticked, Some(true));
     }
 
+    #[tokio::test]
+    #[ignore = "Takes the focus: run it only while nobody uses the PC"]
+    async fn live_focus_goes_to_a_control() {
+        let (_own, id) = own_window().await;
+        let source = WindowsControls::new();
+        let read = source.read(&id).await.unwrap();
+        let note = aim(&read, named(&read, "Note", ControlRole::Edit));
+        // Windows may keep the focus where the user is, which reads back as sent.
+        assert_ne!(
+            source.act(&note, ControlVerb::Focus, None).await.unwrap(),
+            ActOutcome::Unsupported
+        );
+    }
+
     /// Closes the dialog of the process this test started, and nothing else.
     async fn close_dialog(process: u32, title: &str) {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -387,8 +440,7 @@ $form.Add_Shown({ $tools.Show($form) })
     /// Rows that stay while they show another item, as recycled ones do. The
     /// text in the first field is the name of the row.
     const RECYCLED: &str = "
-Add-Type -AssemblyName System.Windows.Forms
-$form = New-Object Windows.Forms.Form
+$form = New-Object QuietForm
 $form.Text = $env:HAMNAVA_TEST_TITLE
 $item = New-Object Windows.Forms.TextBox
 $item.AccessibleName = 'Item'
@@ -408,14 +460,13 @@ $delete.Add_Click({ $count.Text = [string](1 + [int]$count.Text) })
 $row.Controls.Add($delete)
 $form.Controls.Add($row)
 $item.Add_TextChanged({ $row.AccessibleName = $item.Text })
-[void]$form.ShowDialog()
+[Windows.Forms.Application]::Run($form)
 ";
 
     /// Every control says in 'Heard' when its app is told of a change. The first
     /// ones are plain Win32 fields, whose window counts the message `EN_CHANGE`.
     const FIELDS: &str = r#"
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition @'
+Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition (@'
 using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Windows.Forms;
 public class Fields : Form {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr CreateWindowExW(int ex, string c, string t, int style, int x, int y, int w, int h, IntPtr parent, IntPtr id, IntPtr i, IntPtr p);
@@ -445,8 +496,9 @@ public class Fields : Form {
     if (m.Msg == 0x111 && (code == 0x300 || code == 5) && names.TryGetValue(m.LParam.ToInt64(), out n)) Count(n);
     if (m.Msg == 0x111 && code == 1 && m.LParam.ToInt64() == rows) Count("row");
     base.WndProc(ref m); }
+  QUIET
 }
-'@
+'@).Replace('QUIET', $quiet)
 $form = New-Object Fields
 $form.Text = $env:HAMNAVA_TEST_TITLE
 $form.Plain('edit', 'EDIT', 0x80)
@@ -473,11 +525,11 @@ $tabs.TabPages.Add('first'); $tabs.TabPages.Add('tab')
 (Add-Control 'RadioButton' 270 'CheckedChanged' 'radio').Text = 'radio'
 (Add-Control 'CheckBox' 330 'CheckedChanged' 'check').Text = 'check'
 $form.Width = 700
-[void]$form.ShowDialog()
+[Windows.Forms.Application]::Run($form)
 "#;
 
     #[tokio::test]
-    #[ignore = "Opens a small window of its own"]
+    #[ignore = "Opens a small window of its own, without the focus"]
     async fn live_an_app_hears_of_every_action() {
         let title = format!("Hamnava field test {}", std::process::id());
         let (_own, id) = open_window(FIELDS, &title).await;
@@ -519,7 +571,7 @@ $form.Width = 700
     }
 
     #[tokio::test]
-    #[ignore = "Opens a small window of its own"]
+    #[ignore = "Opens a small window of its own, without the focus"]
     async fn live_a_recycled_row_is_refused() {
         let title = format!("Hamnava row test {}", std::process::id());
         let (_own, id) = open_window(RECYCLED, &title).await;
@@ -605,6 +657,9 @@ document.title='TITLE'+Object.entries(n).map(([k,v])=>' '+k+'='+v).join('')+' .'
         .into_iter()
         .find(|path| std::path::Path::new(path).exists())
         .expect("needs Chrome or Edge");
+        // SAFETY: no pointers.
+        let (width, height) =
+            unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
         let mut profile = std::ffi::OsString::from("--user-data-dir=");
         profile.push(folder.join("profile"));
         let child = std::process::Command::new(browser)
@@ -612,7 +667,13 @@ document.title='TITLE'+Object.entries(n).map(([k,v])=>' '+k+'='+v).join('')+' .'
             .args(["--no-first-run", "--no-default-browser-check"])
             // A covered window would show no controls.
             .arg("--disable-features=CalculateNativeWinOcclusion")
-            .arg("--new-window")
+            .args(["--new-window", "--window-size=520,640"])
+            .arg(format!(
+                "--window-position={},{}",
+                width - 540,
+                height - 700
+            ))
+            .show_window(u16::try_from(SW_SHOWNOACTIVATE).unwrap())
             .arg(&page)
             .spawn()
             .unwrap();
@@ -626,7 +687,7 @@ document.title='TITLE'+Object.entries(n).map(([k,v])=>' '+k+'='+v).join('')+' .'
     }
 
     #[tokio::test]
-    #[ignore = "Opens a browser window with a profile of its own"]
+    #[ignore = "Opens a browser window of its own, which may take the focus"]
     async fn live_a_page_hears_of_every_fill() {
         let title = format!("Hamnava page test {}", std::process::id());
         let own = open_page(&title);
@@ -643,6 +704,7 @@ document.title='TITLE'+Object.entries(n).map(([k,v])=>' '+k+'='+v).join('')+' .'
         // The title could be that of a page somewhere else.
         let window = id.parse::<usize>().unwrap() as _;
         assert_eq!(Some(read::process_of(window)), own.process());
+        println!("took the focus: {}", own.process().is_some_and(has_focus));
         let source = WindowsControls::new();
         let read = source.read(&id).await.unwrap();
         report("page", &read);
