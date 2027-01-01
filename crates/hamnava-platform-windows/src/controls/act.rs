@@ -22,7 +22,7 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::{GetWindowLongW, RealGetWindowClassW, ES_MULTILINE, GWL_STYLE},
 };
 
-use super::read::{corner_of, describe, failed, fits, unavailable, Seen, Session};
+use super::read::{corner_of, describe, failed, fits, unavailable, Client, Seen, Session};
 use super::row::different;
 use super::worker::Caller;
 
@@ -66,7 +66,9 @@ pub(super) fn act(
     if !check(&seen, target, verb, same_row)? {
         return Ok(ActOutcome::Unsupported);
     }
-    if verb == ControlVerb::Fill && (is_silent(&element) || client.must_be_typed(&element)) {
+    if is_silent(client, &element, verb)
+        || (verb == ControlVerb::Fill && client.must_be_typed(&element))
+    {
         return Ok(ActOutcome::Unsupported);
     }
     let gate = Gate {
@@ -231,23 +233,43 @@ fn same_text(one: &str, other: &str) -> bool {
     plain(one) == plain(other)
 }
 
-/// Whether the app of this kind of field is not told of a text set directly. A
-/// plain Win32 field with several lines sends no `EN_CHANGE` for `WM_SETTEXT`.
-/// `WinForms` and others build on it, and only some of them make up for that.
-fn tells_nobody(class: &str, style: i32) -> bool {
-    class.eq_ignore_ascii_case("Edit") && style & ES_MULTILINE != 0
+/// Whether `verb` changes this old kind of Win32 control without a word to its
+/// app: the system sets a text, a row or a tab with a message that, other than
+/// the mouse and the keyboard, sends no notification. `WinForms` and others
+/// build on them, and only some make up for that.
+fn tells_nobody(verb: ControlVerb, class: &str, style: i32) -> bool {
+    let is = |kind: &str| class.eq_ignore_ascii_case(kind);
+    match verb {
+        ControlVerb::Fill => is("ComboBox") || (is("Edit") && style & ES_MULTILINE != 0),
+        // A radio button is a button.
+        ControlVerb::Select => {
+            is("ListBox")
+                || is("ComboLBox")
+                || is("Button")
+                || class.to_ascii_lowercase().contains("systabcontrol32")
+        }
+        _ => false,
+    }
 }
 
-/// Whether the text has to be typed for the app to hear of it. So has one that
-/// cannot be told.
-fn is_silent(element: &IUIAutomationElement) -> bool {
-    // SAFETY: live element; read-only.
-    let Ok(window) = (unsafe { element.CurrentNativeWindowHandle() }) else {
-        return true;
-    };
-    let window = window.0 as RawWindow;
-    if window.is_null() {
+/// Whether mouse and keyboard have to do it for the app to hear of it. So they
+/// do when that cannot be told.
+fn is_silent(client: &Client, element: &IUIAutomationElement, verb: ControlVerb) -> bool {
+    if !matches!(verb, ControlVerb::Fill | ControlVerb::Select) {
         return false;
+    }
+    // A row or a tab has no window of its own.
+    let mut window = std::ptr::null_mut();
+    for element in std::iter::once(Ok(element.clone())).chain(client.above(element)) {
+        // SAFETY: live element; the client's request cached this with it.
+        match element.and_then(|element| unsafe { element.CachedNativeWindowHandle() }) {
+            Ok(handle) if handle.0 == 0 => {}
+            Ok(handle) => {
+                window = handle.0 as RawWindow;
+                break;
+            }
+            Err(_) => return true,
+        }
     }
     let mut class = [0_u16; 256];
     // SAFETY: both APIs validate the handle; class holds 256 writable units. This
@@ -261,6 +283,7 @@ fn is_silent(element: &IUIAutomationElement) -> bool {
     let length = usize::try_from(length).unwrap_or(0);
     length == 0
         || tells_nobody(
+            verb,
             &String::from_utf16_lossy(class.get(..length).unwrap_or_default()),
             style,
         )
@@ -410,14 +433,36 @@ mod tests {
     }
 
     #[test]
-    fn only_an_old_field_with_several_lines_does_not_tell_its_app() {
-        const WS_CHILD: i32 = 0x4000_0000;
-        let lines = ES_MULTILINE;
-        assert!(tells_nobody("Edit", lines | WS_CHILD));
-        assert!(tells_nobody("EDIT", lines));
-        assert!(!tells_nobody("Edit", WS_CHILD));
-        assert!(!tells_nobody("RICHEDIT50W", lines));
-        assert!(!tells_nobody("", lines));
+    fn old_controls_that_do_not_tell_their_app_are_not_used_directly() {
+        const CHILD: i32 = 0x4000_0000;
+        let lines = ES_MULTILINE | CHILD;
+        let silent = [
+            (ControlVerb::Fill, "Edit", lines),
+            (ControlVerb::Fill, "EDIT", lines),
+            (ControlVerb::Fill, "ComboBox", CHILD),
+            (ControlVerb::Select, "ListBox", CHILD),
+            (ControlVerb::Select, "Button", CHILD),
+            (ControlVerb::Select, "SysTabControl32", CHILD),
+            (
+                ControlVerb::Select,
+                "WindowsForms10.SysTabControl32.app.0.1",
+                CHILD,
+            ),
+        ];
+        for (verb, class, style) in silent {
+            assert!(tells_nobody(verb, class, style), "{verb:?} {class}");
+        }
+        let heard = [
+            (ControlVerb::Fill, "Edit", CHILD),
+            (ControlVerb::Fill, "RICHEDIT50W", lines),
+            (ControlVerb::Toggle, "Button", CHILD),
+            (ControlVerb::Press, "Button", CHILD),
+            (ControlVerb::Select, "SysListView32", CHILD),
+            (ControlVerb::Select, "Chrome_WidgetWin_1", CHILD),
+        ];
+        for (verb, class, style) in heard {
+            assert!(!tells_nobody(verb, class, style), "{verb:?} {class}");
+        }
     }
 
     #[test]

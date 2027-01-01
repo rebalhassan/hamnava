@@ -308,11 +308,8 @@ $form.Add_Shown({ $tools.Show($form) })
             .act(&renamed, ControlVerb::Fill, Some("x"))
             .await
             .is_err());
-        // The system gives a row of this old kind of list no identity.
         for (name, verb) in [
             ("Box", ControlVerb::Toggle),
-            ("Row", ControlVerb::Select),
-            ("Second", ControlVerb::Select),
             ("Tree", ControlVerb::Expand),
             ("Tree", ControlVerb::Collapse),
         ] {
@@ -414,7 +411,7 @@ $item.Add_TextChanged({ $row.AccessibleName = $item.Text })
 [void]$form.ShowDialog()
 ";
 
-    /// Every field says in 'Heard' when its app is told of a change. The first
+    /// Every control says in 'Heard' when its app is told of a change. The first
     /// ones are plain Win32 fields, whose window counts the message `EN_CHANGE`.
     const FIELDS: &str = r#"
 Add-Type -AssemblyName System.Windows.Forms
@@ -434,12 +431,19 @@ public class Fields : Form {
     LoadLibraryW("msftedit.dll");
     CreateWindowExW(0, "STATIC", name, 0x50000000, 0, top, 100, 20, Handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
     IntPtr h = CreateWindowExW(0, cls, "", 0x50810000 | style, 110, top, 120, 30, Handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
-    if (cls != "EDIT") SendMessageW(h, 0x445, IntPtr.Zero, (IntPtr)1);
+    if (cls == "RICHEDIT50W") SendMessageW(h, 0x445, IntPtr.Zero, (IntPtr)1);
     names[h.ToInt64()] = name; top += 40; }
-  public void Own(string name, TextBoxBase box, bool multi) { box.Multiline = multi; box.AccessibleName = name; box.Top = top; box.Height = 30; top += 40;
+  public void List() {
+    IntPtr h = CreateWindowExW(0, "LISTBOX", "", 0x50810001, 250, 30, 120, 40, Handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+    AddString(h, 0x180, IntPtr.Zero, "row"); rows = h.ToInt64(); }
+  long rows;
+  [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] static extern IntPtr AddString(IntPtr h, int m, IntPtr w, string l);
+  public void Own(string name, Control box, bool multi) { if (multi) ((TextBoxBase)box).Multiline = true; box.AccessibleName = name; box.Top = top; box.Height = 30; top += 40;
     box.TextChanged += delegate { Count(name); }; Controls.Add(box); }
   protected override void WndProc(ref Message m) { string n;
-    if (m.Msg == 0x111 && ((m.WParam.ToInt64() >> 16) & 0xffff) == 0x300 && names.TryGetValue(m.LParam.ToInt64(), out n)) Count(n);
+    long code = (m.WParam.ToInt64() >> 16) & 0xffff;
+    if (m.Msg == 0x111 && (code == 0x300 || code == 5) && names.TryGetValue(m.LParam.ToInt64(), out n)) Count(n);
+    if (m.Msg == 0x111 && code == 1 && m.LParam.ToInt64() == rows) Count("row");
     base.WndProc(ref m); }
 }
 '@
@@ -449,43 +453,68 @@ $form.Plain('edit', 'EDIT', 0x80)
 $form.Plain('lines', 'EDIT', 0x1004)
 $form.Plain('rich', 'RICHEDIT50W', 0x80)
 $form.Plain('richlines', 'RICHEDIT50W', 0x1004)
+$form.Plain('combo', 'COMBOBOX', 2)
+$form.Own('ownCombo', (New-Object Windows.Forms.ComboBox), $false)
 $form.Own('box', (New-Object Windows.Forms.TextBox), $false)
 $form.Own('boxlines', (New-Object Windows.Forms.TextBox), $true)
 $form.Own('richbox', (New-Object Windows.Forms.RichTextBox), $true)
+$form.List()
+function Add-Control($kind, $top, $event, $name) {
+    $control = New-Object ('Windows.Forms.' + $kind)
+    $control.Left = 250; $control.Top = $top; $control.Height = 50
+    $control.('Add_' + $event)({ $form.Count($name) }.GetNewClosure())
+    $form.Controls.Add($control)
+    $control
+}
+[void](Add-Control 'ListBox' 90 'SelectedIndexChanged' 'ownRow').Items.Add('ownRow')
+$tabs = Add-Control 'TabControl' 150 'SelectedIndexChanged' 'tab'
+$tabs.TabPages.Add('first'); $tabs.TabPages.Add('tab')
+[void](Add-Control 'ListView' 210 'SelectedIndexChanged' 'item').Items.Add('item')
+(Add-Control 'RadioButton' 270 'CheckedChanged' 'radio').Text = 'radio'
+(Add-Control 'CheckBox' 330 'CheckedChanged' 'check').Text = 'check'
+$form.Width = 700
 [void]$form.ShowDialog()
 "#;
 
     #[tokio::test]
     #[ignore = "Opens a small window of its own"]
-    async fn live_an_app_hears_of_every_fill() {
+    async fn live_an_app_hears_of_every_action() {
         let title = format!("Hamnava field test {}", std::process::id());
         let (_own, id) = open_window(FIELDS, &title).await;
         let source = WindowsControls::new();
         let read = source.read(&id).await.unwrap();
         report("fields", &read);
-        for name in [
-            "edit",
-            "lines",
-            "rich",
-            "richlines",
-            "box",
-            "boxlines",
-            "richbox",
+        for (name, verb) in [
+            ("edit", ControlVerb::Fill),
+            ("lines", ControlVerb::Fill),
+            ("rich", ControlVerb::Fill),
+            ("richlines", ControlVerb::Fill),
+            ("combo", ControlVerb::Fill),
+            ("box", ControlVerb::Fill),
+            ("boxlines", ControlVerb::Fill),
+            ("richbox", ControlVerb::Fill),
+            ("ownCombo", ControlVerb::Fill),
+            ("row", ControlVerb::Select),
+            ("ownRow", ControlVerb::Select),
+            ("tab", ControlVerb::Select),
+            ("item", ControlVerb::Select),
+            ("radio", ControlVerb::Select),
+            ("check", ControlVerb::Toggle),
         ] {
             // A field with several lines can also be a document.
-            let field = read
+            let control = read
                 .nodes
                 .iter()
-                .find(|node| node.name == name && node.verbs.contains(&ControlVerb::Fill));
-            let field = aim(&read, field.unwrap_or_else(|| panic!("no field {name}")));
-            let filled = source.act(&field, ControlVerb::Fill, Some("new")).await;
-            let filled = filled.unwrap();
+                .find(|node| node.name == name && node.verbs.contains(&verb));
+            let control = aim(&read, control.unwrap_or_else(|| panic!("no {name}")));
+            let text = (verb == ControlVerb::Fill).then_some("new");
+            let done = source.act(&control, verb, text).await.unwrap();
             tokio::time::sleep(Duration::from_millis(100)).await;
             let after = source.read(&id).await.unwrap();
             let heard = named(&after, "Heard", ControlRole::Edit).value.as_deref();
             let heard = heard.is_some_and(|heard| heard.contains(&format!(" {name}=1 ")));
-            println!("{name}: {filled:?}, heard {heard}");
-            assert_eq!(heard, filled != ActOutcome::Unsupported, "{name}");
+            println!("{name}: {done:?}, heard {heard}");
+            assert_eq!(heard, done != ActOutcome::Unsupported, "{name}");
         }
     }
 

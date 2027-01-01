@@ -600,6 +600,7 @@ impl Client {
             subtree.SetTreeFilter(&shown)?;
             subtree.SetTreeScope(TreeScope_Subtree)?;
             single.AddProperty(UIA_FrameworkIdPropertyId)?;
+            single.AddProperty(UIA_NativeWindowHandlePropertyId)?;
             let value = automation.CreateCacheRequest()?;
             value.AddProperty(UIA_ValueValuePropertyId)?;
             let walker = automation.ControlViewWalker()?;
