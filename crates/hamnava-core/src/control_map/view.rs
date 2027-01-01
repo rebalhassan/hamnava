@@ -1,10 +1,13 @@
 //! Chooses the part of a window the agent needs now and writes it down.
-use std::{collections::HashSet, fmt::Write as _};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Write as _,
+};
 
 use hamnava_platform::{ControlOrigin, ControlRole, ControlVerb, MonitorBounds};
 
 use super::{
-    clean, describe,
+    clean, describe, is_usable,
     search::{name_words, words},
     Control, ControlId, ControlMap, Diff, Removed, WindowMap,
 };
@@ -15,8 +18,12 @@ const MAX_CHARS: usize = 3000;
 const MAX_CHANGED_CHARS: usize = 900;
 /// Entries shown of a list, and of each kind of change.
 const MAX_ITEMS: usize = 5;
-/// Room for a closing line such as `  … 4999 more`.
-const MORE_CHARS: usize = 20;
+/// Room for a closing line such as `  … 4999 more, show_part #12345 continues`.
+const MORE_CHARS: usize = 50;
+/// Room that is always there for the names of other parts.
+const PARTS_CHARS: usize = 60;
+/// Room for the parts inside one that is too long to show whole.
+const INSIDE_CHARS: usize = 1000;
 /// Windows with fewer usable controls than this cannot be read well.
 const MIN_USABLE: usize = 5;
 
@@ -34,11 +41,12 @@ impl ControlMap {
         let none = Diff::default();
         let changes = if all_new { &none } else { changes };
         let open = window.choose(changes, request);
-        window.render(window.changed_line(changes), open)
+        window.render(window.changed_line(changes), &Opened::briefly(open))
     }
 
     /// The current window with one part opened, or without an id the part that
-    /// fits `request` best.
+    /// fits `request` best. A control that is not a part opens the part it is
+    /// in, from that control on, so a long part can be read to its end.
     ///
     /// # Errors
     /// Returns what to tell the agent if the control is not in this window.
@@ -56,14 +64,21 @@ impl ControlMap {
                 format!("{id} is not there any more.")
             });
         };
-        let open = if window.is_root(control) {
+        let part = if window.is_root(control) {
             None
-        } else if window.children(Some(id)).next().is_some() {
-            Some(id)
         } else {
-            window.part_of(control)
+            std::iter::once(control)
+                .chain(window.ancestors(id))
+                .find(|outer| window.can_open(outer))
+                .map(|outer| outer.id)
         };
-        Ok(window.render(None, open))
+        let from = (part != Some(id) && !window.is_root(control)).then_some(id);
+        let open = Opened {
+            part,
+            from,
+            whole: true,
+        };
+        Ok(window.render(None, &open))
     }
 
     /// One control as the agent sees it, such as `#63 button "Save" [press]`.
@@ -75,7 +90,7 @@ impl ControlMap {
     /// Whether the current window shows too few usable controls to work with.
     pub fn blind(&self) -> bool {
         self.current().map_or(true, |window| {
-            let usable = window.controls.iter().filter(|c| has_verb(c));
+            let usable = window.controls.iter().filter(|c| is_usable(&c.node));
             usable.take(MIN_USABLE).count() < MIN_USABLE
         })
     }
@@ -113,16 +128,11 @@ impl WindowMap {
         self.inside(control.id).usable >= needed
     }
 
-    /// The part a control is in, or is. `None` is the window.
-    fn part_of(&self, control: &Control) -> Option<ControlId> {
-        std::iter::once(control)
-            .chain(self.ancestors(control.id))
-            .find(|outer| self.is_part(outer))
-            .map(|outer| outer.id)
-    }
-
-    fn is_within(&self, control: &Control, outer: ControlId) -> bool {
-        control.id == outer || self.ancestors(control.id).any(|c| c.id == outer)
+    /// Whether a control can be opened by its number: a part, or a list that
+    /// can only be read.
+    fn can_open(&self, control: &Control) -> bool {
+        self.is_part(control)
+            || (is_list(control) && self.children(Some(control.id)).next().is_some())
     }
 
     /// The part to open: an open dialog or menu, what changed, what has the
@@ -134,36 +144,40 @@ impl WindowMap {
             .rev()
             .find(|c| c.node.focused && !self.is_root(c));
         let added: HashSet<ControlId> = changes.added.iter().copied().collect();
+        let around_focus: HashSet<ControlId> = focused
+            .into_iter()
+            .flat_map(|f| std::iter::once(f).chain(self.ancestors(f.id)))
+            .map(|c| c.id)
+            .collect();
         let dialog = self
             .controls
             .iter()
             .filter(|c| matches!(c.node.role, ControlRole::Dialog | ControlRole::Menu))
             .filter(|c| self.is_part(c))
             // Of equals the last one, which is the innermost or newest.
-            .max_by_key(|c| {
-                let has_focus = focused.is_some_and(|f| self.is_within(f, c.id));
-                (has_focus, added.contains(&c.id))
-            });
+            .max_by_key(|c| (around_focus.contains(&c.id), added.contains(&c.id)));
         if let Some(dialog) = dialog {
             return Some(dialog.id);
         }
         let focused = focused.map(|c| self.part_of(c));
-        let mut touched: Vec<(Option<ControlId>, usize)> = Vec::new();
+        // How many changes each part has, and the order they were met in.
+        let mut counts: HashMap<Option<ControlId>, usize> = HashMap::new();
+        let mut touched: Vec<Option<ControlId>> = Vec::new();
         for id in changes.added.iter().chain(&changes.changed) {
             let Some(control) = self.get(*id).filter(|c| !self.is_root(c)) else {
                 continue;
             };
             let part = self.part_of(control);
-            match touched.iter_mut().find(|(known, _)| *known == part) {
-                Some((_, count)) => *count += 1,
-                None => touched.push((part, 1)),
+            let count = counts.entry(part).or_default();
+            if *count == 0 {
+                touched.push(part);
             }
+            *count += 1;
         }
         touched
             .into_iter()
             .rev()
-            .max_by_key(|(part, count)| (*count, focused == Some(*part)))
-            .map(|(part, _)| part)
+            .max_by_key(|part| (counts.get(part).copied(), focused == Some(*part)))
             .or(focused)
             .unwrap_or_else(|| self.best_for(request))
     }
@@ -171,7 +185,8 @@ impl WindowMap {
     /// The part whose names have the most words of the request in them.
     fn best_for(&self, request: &str) -> Option<ControlId> {
         let wanted: HashSet<String> = name_words(request).into_iter().collect();
-        let mut hits: Vec<(Option<ControlId>, HashSet<String>)> = Vec::new();
+        let mut hits: HashMap<Option<ControlId>, HashSet<String>> = HashMap::new();
+        let mut order = Vec::new();
         for control in self.controls.iter().filter(|c| !self.is_root(c)) {
             let mut found = words(&control.node.name);
             found.retain(|word| wanted.contains(word));
@@ -179,15 +194,17 @@ impl WindowMap {
                 continue;
             }
             let part = self.part_of(control);
-            match hits.iter_mut().find(|(known, _)| *known == part) {
-                Some((_, all)) => all.extend(found),
-                None => hits.push((part, found.into_iter().collect())),
+            let all = hits.entry(part).or_default();
+            if all.is_empty() {
+                order.push(part);
             }
+            all.extend(found);
         }
-        hits.into_iter()
+        order
+            .into_iter()
             .rev()
-            .max_by_key(|(_, all)| all.len())
-            .and_then(|(part, _)| part)
+            .max_by_key(|part| hits.get(part).map(HashSet::len))
+            .flatten()
     }
 
     /// `Changed: + … | ~ … | - …`, or nothing if nothing did.
@@ -243,7 +260,81 @@ impl WindowMap {
         }
     }
 
-    fn render(&self, changed: Option<String>, open: Option<ControlId>) -> String {
+    fn render(&self, changed: Option<String>, open: &Opened) -> String {
+        let opened = open.part.and_then(|id| self.get(id));
+        // Shown with what is in its own parts, if that fits. The parts of the
+        // window itself are always only named.
+        let full = self.entries(open, opened.is_some());
+        let mut head = self.head(changed);
+        if opened.is_some() || !full.lines.is_empty() {
+            let mut title = opened.map_or_else(
+                || "the window".to_owned(),
+                |c| format!("{} {}", c.id, describe(&c.node)),
+            );
+            if let Some(from) = open.from.filter(|_| full.skipped) {
+                let _ = write!(title, ", from {from}");
+            }
+            head.push(format!("Open now: {title}"));
+        }
+        let others: Vec<(ControlId, String)> = self
+            .other_parts(opened)
+            .map(|c| (c.id, self.counted(c)))
+            .collect();
+        let least = room(&others).min(PARTS_CHARS);
+        let next = opened
+            .filter(|_| open.whole)
+            .and_then(|c| self.next_after(c));
+        let next = next.map(|id| format!("Next: show_part {id}"));
+        let budget = MAX_CHARS
+            .saturating_sub(head.iter().map(|l| chars(l) + 1).sum())
+            .saturating_sub(next.as_deref().map_or(0, |l| chars(l) + 1));
+
+        let mut lines = full.lines;
+        let mut inside = String::new();
+        let is_cut = if room_of(&lines) + least > budget {
+            let (parts, own): (Vec<Entry>, Vec<Entry>) = self
+                .entries(open, false)
+                .lines
+                .into_iter()
+                .partition(|entry| entry.is_part);
+            lines = own;
+            if opened.is_some() {
+                let parts: Vec<(ControlId, String)> = parts
+                    .into_iter()
+                    .map(|entry| (entry.id, entry.text))
+                    .collect();
+                let left = budget.saturating_sub(least + room_of(&lines));
+                inside = parts_line("Parts inside: ", &parts, left.max(INSIDE_CHARS)).0;
+            }
+            let left = budget.saturating_sub(least + chars(&inside) + 1);
+            cut(&mut lines, left)
+        } else {
+            false
+        };
+        let used = room_of(&lines) + chars(&inside) + 1;
+        let (others, all_named) = parts_line(
+            "Other parts: ",
+            &others,
+            budget.saturating_sub(used).max(least),
+        );
+
+        head.extend(lines.into_iter().map(|entry| entry.text));
+        if !inside.is_empty() {
+            head.push(inside);
+        }
+        // What follows a part is in the lines above only if they name it all.
+        let nested = opened.is_some_and(|c| !self.is_part(c) || self.outer_part(c).is_some());
+        if !is_cut && (nested || !all_named) {
+            head.extend(next);
+        }
+        if !others.is_empty() {
+            head.push(others);
+        }
+        head.join("\n")
+    }
+
+    /// The lines above the open part.
+    fn head(&self, changed: Option<String>) -> Vec<String> {
         let mut head = vec![format!(
             "Window \"{}\" ({}), {} controls{}",
             clean(&self.title),
@@ -259,127 +350,171 @@ impl WindowMap {
                 describe(&area.node)
             ));
         }
-        let mut items = self.items(open);
-        let opened = open.and_then(|id| self.get(id)).map_or_else(
-            || "the window".to_owned(),
-            |c| format!("{} {}", c.id, describe(&c.node)),
-        );
-        if open.is_some() || !items.is_empty() {
-            head.push(format!("Open now: {opened}"));
-        }
-
-        let mut parts: Vec<String> = self
-            .controls
-            .iter()
-            .filter(|c| self.is_part(c) && !self.ancestors(c.id).any(|outer| self.is_part(outer)))
-            .filter(|c| !open.is_some_and(|open| self.is_within(c, open)))
-            .map(|c| self.counted(c))
-            .collect();
-        let mut hidden_parts = 0;
-        let head_chars: usize = head.iter().map(|l| chars(l) + 1).sum();
-        let mut item_chars: usize = items.iter().map(|(l, _)| chars(l) + 1).sum();
-        let mut tail = parts_line(&parts, hidden_parts);
-        while head_chars + item_chars + chars(&tail) > MAX_CHARS && parts.pop().is_some() {
-            hidden_parts += 1;
-            tail = parts_line(&parts, hidden_parts);
-        }
-        let mut hidden = 0;
-        while head_chars + item_chars + chars(&tail) + if hidden > 0 { MORE_CHARS } else { 0 }
-            > MAX_CHARS
-        {
-            let Some((text, count)) = items.pop() else {
-                break;
-            };
-            item_chars -= chars(&text) + 1;
-            hidden += count;
-        }
-
-        let mut lines = head;
-        lines.extend(items.into_iter().map(|(text, _)| text));
-        if hidden > 0 {
-            lines.push(format!("  … {hidden} more"));
-        }
-        if !tail.is_empty() {
-            lines.push(tail);
-        }
-        lines.join("\n")
+        head
     }
 
-    /// The lines of an open part, each with how many controls it stands for.
-    fn items(&self, open: Option<ControlId>) -> Vec<(String, usize)> {
-        enum Todo<'map> {
-            Show(&'map Control, bool),
-            More(usize),
+    /// The part around a control, not counting itself.
+    fn outer_part(&self, control: &Control) -> Option<ControlId> {
+        self.get(control.parent?)
+            .and_then(|outer| self.part_of(outer))
+    }
+
+    /// The outermost parts, without the open one and what is in it.
+    fn other_parts<'map>(
+        &'map self,
+        open: Option<&'map Control>,
+    ) -> impl Iterator<Item = &'map Control> {
+        let mut within: HashSet<ControlId> = open.iter().map(|c| c.id).collect();
+        for control in &self.controls {
+            if control.parent.is_some_and(|id| within.contains(&id)) {
+                within.insert(control.id);
+            }
         }
-        let in_dialog = open
-            .and_then(|id| self.get(id))
-            .is_some_and(|c| c.node.role == ControlRole::Dialog);
+        self.controls.iter().filter(move |c| {
+            self.is_part(c) && self.outer_part(c).is_none() && !within.contains(&c.id)
+        })
+    }
+
+    /// The first control after an opened one that a view of it does not show.
+    fn next_after(&self, control: &Control) -> Option<ControlId> {
+        let shows = |c: &Control| has_verb(c) || self.inside(c.id).shown > 0;
+        let mut at = control;
+        let mut next = loop {
+            let later = self.children(at.parent).skip_while(|c| c.id != at.id);
+            if let Some(found) = later.skip(1).find(|c| shows(c)) {
+                break found;
+            }
+            at = self.get(at.parent?)?;
+        };
+        while !has_verb(next) && !self.is_part(next) {
+            next = self.children(Some(next.id)).find(|c| shows(c))?;
+        }
+        Some(next.id)
+    }
+
+    /// What is in the open part, in order. The parts in it are one line each,
+    /// or with `expand` also followed by what is in them.
+    fn entries(&self, open: &Opened, expand: bool) -> Entries {
+        let opened = open.part.and_then(|id| self.get(id));
+        let in_dialog = opened.is_some_and(|c| c.node.role == ControlRole::Dialog);
         let labels: HashSet<Vec<String>> = self
             .controls
             .iter()
-            .filter(|c| has_verb(c))
+            .filter(|c| in_dialog && has_verb(c))
             .map(|c| words(&c.node.name))
             .collect();
-        // What a dialog says matters, and recognised text can be clicked.
-        // Text that repeats the name of a usable control does not.
+        // What a dialog says matters, recognised text can be clicked, and an
+        // entry without a name is known by its text. Text that repeats the
+        // name of a usable control is no news.
         let tells = |c: &Control| {
             c.node.role == ControlRole::Text
-                && !clean(&c.node.name).is_empty()
+                && !is_nameless(c)
                 && (c.node.origin == ControlOrigin::RecognisedText
-                    || (in_dialog && !labels.contains(&words(&c.node.name))))
-        };
-        let inner = |outer: Option<&Control>| -> Vec<Todo<'_>> {
-            let id = outer.map(|c| c.id);
-            if !outer.is_some_and(is_long) {
-                return self
-                    .children(id)
-                    .rev()
-                    .map(|c| Todo::Show(c, false))
-                    .collect();
-            }
-            let entries = |id| -> Vec<&Control> {
-                self.children(id)
-                    .filter(|c| has_verb(c) || self.inside(c.id).usable > 0)
-                    .collect()
-            };
-            let mut all = entries(id);
-            // Some lists keep their entries in one plain box.
-            while let [only] = all.as_slice() {
-                if has_verb(only) || is_long(only) {
-                    break;
-                }
-                all = entries(Some(only.id));
-            }
-            let mut todo = Vec::new();
-            if all.len() > MAX_ITEMS {
-                todo.push(Todo::More(all.len() - MAX_ITEMS));
-            }
-            todo.extend(
-                all.into_iter()
-                    .take(MAX_ITEMS)
-                    .rev()
-                    .map(|c| Todo::Show(c, !clean(&c.node.name).is_empty())),
-            );
-            todo
+                    || (in_dialog && !labels.contains(&words(&c.node.name)))
+                    || c.parent
+                        .and_then(|id| self.get(id))
+                        .is_some_and(|row| is_entry(row) && is_nameless(row)))
         };
 
-        let mut lines = Vec::new();
-        // The last entry is next. A stack, as an app decides how deep this is.
-        let mut todo = inner(open.and_then(|id| self.get(id)));
+        let mut entries = Entries::default();
+        // The last one is next. A stack, as an app decides how deep this is.
+        let mut todo = self.inside_of(opened, open.whole);
         while let Some(next) = todo.pop() {
-            match next {
-                Todo::More(count) => lines.push((format!("  … {count} more"), count)),
-                // The other parts are named at the end when the window is open.
-                Todo::Show(control, _) if open.is_none() && self.is_part(control) => {}
-                Todo::Show(control, named) => {
-                    if !self.is_root(control) && (named || has_verb(control) || tells(control)) {
-                        lines.push((format!("  {}", line(control, true)), 1));
-                    }
-                    todo.extend(inner(Some(control)));
+            let (control, named, whole) = match next {
+                Todo::More(entry) => {
+                    entries.lines.push(entry);
+                    continue;
                 }
+                Todo::Show(control, named, whole) => (control, named, whole),
+            };
+            if open.from == Some(control.id) {
+                // Parts are named on every page.
+                let before = entries.lines.len();
+                entries.lines.retain(|entry| entry.is_part);
+                entries.skipped = entries.lines.len() < before;
             }
+            if self.is_part(control) {
+                entries.lines.push(Entry {
+                    id: control.id,
+                    text: if expand {
+                        format!("  {}", self.counted(control))
+                    } else {
+                        self.counted(control)
+                    },
+                    count: 1,
+                    is_part: !expand,
+                });
+                if expand {
+                    todo.extend(self.inside_of(Some(control), false));
+                }
+                continue;
+            }
+            if !self.is_root(control) && (named || has_verb(control) || tells(control)) {
+                entries.lines.push(Entry {
+                    id: control.id,
+                    text: format!("  {}", line(control, true)),
+                    count: 1,
+                    is_part: false,
+                });
+            }
+            todo.extend(self.inside_of(Some(control), whole));
         }
-        lines
+        if opened.is_none() {
+            // These are the other parts, named at the end.
+            entries.lines.retain(|entry| !entry.is_part);
+        }
+        entries
+    }
+
+    /// What to show next of what is directly inside a control, the first one
+    /// last. Of a list these are its entries, and only the first few unless
+    /// it is to be shown `whole`.
+    fn inside_of(&self, outer: Option<&Control>, whole: bool) -> Vec<Todo<'_>> {
+        let id = outer.map(|c| c.id);
+        let Some(list) = outer.filter(|c| is_list(c) || c.node.role == ControlRole::TreeItem)
+        else {
+            return self
+                .children(id)
+                .rev()
+                .map(|c| Todo::Show(c, false, whole))
+                .collect();
+        };
+        let entries = |id| -> Vec<&Control> {
+            self.children(id)
+                .filter(|c| {
+                    has_verb(c) || self.inside(c.id).shown > 0 || (whole && !is_nameless(c))
+                })
+                .collect()
+        };
+        let mut all = entries(id);
+        // Some lists keep their entries in one plain box.
+        while let [only] = all.as_slice() {
+            let plain = matches!(only.node.role, ControlRole::Group | ControlRole::Pane);
+            if !plain || has_verb(only) || !is_nameless(only) {
+                break;
+            }
+            all = entries(Some(only.id));
+        }
+        let limit = if whole { usize::MAX } else { MAX_ITEMS };
+        let mut todo = Vec::new();
+        if let Some(next) = all.get(limit) {
+            // A part opens on its own, so go on from the whole list instead.
+            let id = if self.is_part(next) { list.id } else { next.id };
+            let count = all.len() - limit;
+            todo.push(Todo::More(Entry {
+                id,
+                text: more_line(count, id),
+                count,
+                is_part: false,
+            }));
+        }
+        todo.extend(
+            all.into_iter()
+                .take(limit)
+                .rev()
+                .map(|c| Todo::Show(c, !is_nameless(c), whole)),
+        );
+        todo
     }
 
     fn unreadable_area(&self) -> Option<ControlId> {
@@ -387,7 +522,7 @@ impl WindowMap {
         let window = area(self.controls.first()?.node.bounds);
         self.controls
             .iter()
-            .filter(|c| !has_verb(c) && self.children(Some(c.id)).next().is_none())
+            .filter(|c| !is_usable(&c.node) && self.children(Some(c.id)).next().is_none())
             // Text says what it is.
             .filter(|c| c.node.role != ControlRole::Text)
             .filter(|c| c.node.value.as_deref().unwrap_or_default().is_empty())
@@ -396,12 +531,71 @@ impl WindowMap {
     }
 }
 
-/// Containers of which only the first entries are shown.
-const fn is_long(control: &Control) -> bool {
+/// The part of a window to show.
+struct Opened {
+    /// `None` is the window itself.
+    part: Option<ControlId>,
+    /// Where to go on in it.
+    from: Option<ControlId>,
+    /// Whether the agent asked for it, so a list is not limited to its first
+    /// entries.
+    whole: bool,
+}
+
+impl Opened {
+    const fn briefly(part: Option<ControlId>) -> Self {
+        Self {
+            part,
+            from: None,
+            whole: false,
+        }
+    }
+}
+
+/// One line of an open part.
+struct Entry {
+    /// The control to go on with if this line does not fit.
+    id: ControlId,
+    text: String,
+    /// How many controls it stands for.
+    count: usize,
+    /// Whether it names a part whose contents are not shown.
+    is_part: bool,
+}
+
+#[derive(Default)]
+struct Entries {
+    lines: Vec<Entry>,
+    /// Whether anything before the place to go on from was left out.
+    skipped: bool,
+}
+
+/// What is still to be shown of an open part.
+enum Todo<'map> {
+    /// A control, whether to show it for its name alone, and whether lists
+    /// in it are shown whole.
+    Show(&'map Control, bool, bool),
+    /// The line for the rest of a list.
+    More(Entry),
+}
+
+const fn is_list(control: &Control) -> bool {
     matches!(
         control.node.role,
-        ControlRole::List | ControlRole::Tree | ControlRole::TreeItem | ControlRole::Table
+        ControlRole::List | ControlRole::Tree | ControlRole::Table
     )
+}
+
+/// An entry of a list or tree.
+pub(super) const fn is_entry(control: &Control) -> bool {
+    matches!(
+        control.node.role,
+        ControlRole::ListItem | ControlRole::TreeItem
+    )
+}
+
+pub(super) fn is_nameless(control: &Control) -> bool {
+    clean(&control.node.name).is_empty()
 }
 
 fn has_verb(control: &Control) -> bool {
@@ -412,19 +606,73 @@ fn chars(text: &str) -> usize {
     text.chars().count()
 }
 
-fn parts_line(parts: &[String], hidden: usize) -> String {
-    let mut all = parts.join(", ");
-    if hidden > 0 {
-        if !all.is_empty() {
-            all.push_str(", ");
-        }
-        let _ = write!(all, "… {hidden} more");
+fn more_line(count: usize, next: ControlId) -> String {
+    format!("  … {count} more, show_part {next} continues")
+}
+
+/// The characters these lines take.
+fn room_of(lines: &[Entry]) -> usize {
+    lines.iter().map(|entry| chars(&entry.text) + 1).sum()
+}
+
+/// Shortens the lines to `room`, with a last one that says how to go on.
+/// Returns whether it had to.
+fn cut(lines: &mut Vec<Entry>, room: usize) -> bool {
+    if room_of(lines) <= room {
+        return false;
     }
-    if all.is_empty() {
-        all
-    } else {
-        format!("Other parts: {all}")
+    let mut used = MORE_CHARS;
+    let fit = lines
+        .iter()
+        .take_while(|entry| {
+            used += chars(&entry.text) + 1;
+            used <= room
+        })
+        .count();
+    // One line always fits, and without one the agent would get nowhere.
+    let hidden = lines.split_off(fit.max(1).min(lines.len()));
+    if let Some(next) = hidden.first() {
+        let count = hidden.iter().map(|entry| entry.count).sum();
+        lines.push(Entry {
+            id: next.id,
+            text: more_line(count, next.id),
+            count,
+            is_part: false,
+        });
     }
+    true
+}
+
+/// The characters the line of these parts takes at most.
+fn room(parts: &[(ControlId, String)]) -> usize {
+    parts.iter().map(|(_, text)| chars(text) + 2).sum::<usize>()
+        + if parts.is_empty() { 0 } else { 15 }
+}
+
+/// As many parts as fit on one line, and whether those are all of them.
+fn parts_line(title: &str, parts: &[(ControlId, String)], room: usize) -> (String, bool) {
+    if parts.is_empty() {
+        return (String::new(), true);
+    }
+    let texts = || parts.iter().map(|(_, text)| text.as_str());
+    let all = texts().map(|text| chars(text) + 2).sum::<usize>() + chars(title);
+    if all <= room {
+        let all: Vec<&str> = texts().collect();
+        return (format!("{title}{}", all.join(", ")), true);
+    }
+    let mut used = chars(title) + MORE_CHARS;
+    let mut shown: Vec<String> = texts()
+        .take_while(|text| {
+            used += chars(text) + 2;
+            used <= room
+        })
+        .map(str::to_owned)
+        .collect();
+    if let Some((next, _)) = parts.get(shown.len()) {
+        let hidden = parts.len() - shown.len();
+        shown.push(format!("… {hidden} more, show_part {next}"));
+    }
+    (format!("{title}{}", shown.join(", ")), false)
 }
 
 const fn verb_name(verb: ControlVerb) -> &'static str {
@@ -718,7 +966,7 @@ Other parts: #3 menu bar (5), #4 toolbar "Tabs" (4), #9 status bar (6)"#
             let text = map(nodes).screen_now(&Diff::default(), "files");
             assert_eq!(opened(&text), "#2 list \"Files\"");
             assert_eq!(text.matches(" list item ").count(), 5);
-            assert!(text.ends_with("list item \"Row 4\" [select]\n  … 495 more"));
+            assert!(text.contains("list item \"Row 4\" [select]\n  … 495 more, show_part #"));
         }
     }
 
@@ -740,9 +988,12 @@ Other parts: #3 menu bar (5), #4 toolbar "Tabs" (4), #9 status bar (6)"#
         let text = map(nodes).screen_now(&Diff::default(), "page");
         assert!(text.chars().count() <= MAX_CHARS);
         assert!(text.chars().count() > MAX_CHARS - 150, "wastes its room");
-        assert!(text.ends_with("\nOther parts: … 10 more"), "{text}");
+        assert!(
+            text.ends_with("\nOther parts: … 10 more, show_part #2"),
+            "{text}"
+        );
         let shown = text.matches(" link ").count();
-        assert!(text.contains(&format!("\n  … {} more\n", 100 - shown)));
+        assert!(text.contains(&format!("\n  … {} more, show_part #", 100 - shown)));
     }
 
     #[test]
@@ -823,6 +1074,196 @@ Other parts: #3 menu bar (5), #4 toolbar "Tabs" (4), #9 status bar (6)"#
         assert!(!usable.blind());
         assert_eq!(usable.unreadable_area(), None);
         assert!(ControlMap::new().blind());
+    }
+
+    /// Every control on a line of its own, when the agent opens `first` and
+    /// then whatever the text names to go on with.
+    fn visit(map: &ControlMap, first: Option<ControlId>) -> HashSet<u32> {
+        let mut seen = HashSet::new();
+        let mut asked = HashSet::new();
+        let mut next: Vec<ControlId> = Vec::new();
+        let mut text = first.map_or_else(|| now(map), |id| map.part(Some(id), "").unwrap());
+        loop {
+            assert!(text.chars().count() <= MAX_CHARS);
+            for line in text.lines() {
+                if let Some(id) = line.strip_prefix("  #") {
+                    seen.insert(id.split(' ').next().unwrap().parse().unwrap());
+                }
+                let listed = line.contains("arts") && line.contains(": ");
+                let from = if listed {
+                    Some(0)
+                } else {
+                    line.find("show_part #")
+                };
+                let Some(from) = from else { continue };
+                for id in line[from..].split('#').skip(1) {
+                    let id: String = id.chars().take_while(char::is_ascii_digit).collect();
+                    next.extend(format!("#{id}").parse::<ControlId>());
+                }
+            }
+            let Some(id) = std::iter::from_fn(|| next.pop()).find(|id| asked.insert(*id)) else {
+                return seen;
+            };
+            text = map.part(Some(id), "").unwrap();
+        }
+    }
+
+    fn usable_ids(map: &ControlMap) -> HashSet<u32> {
+        let all = &map.current().unwrap().controls;
+        all.iter().filter(|c| has_verb(c)).map(|c| c.id.0).collect()
+    }
+
+    #[test]
+    fn every_row_of_a_long_list_can_be_reached() {
+        let mut nodes = vec![
+            node(1, None, ControlRole::Window, "App"),
+            node(2, Some(0), ControlRole::List, "Files"),
+        ];
+        for row in 0..5000 {
+            let name = format!("Row {row}");
+            nodes.push(node(row + 10, Some(1), ControlRole::ListItem, &name));
+        }
+        let map = map(nodes);
+        let first = map.part(Some(ControlId(2)), "").unwrap();
+        assert!(first.matches(" list item ").count() > 50, "{first}");
+        assert!(first.chars().count() > MAX_CHARS - 100, "wastes its room");
+        let (_, next) = first.rsplit_once("show_part ").unwrap();
+        let next: ControlId = next.strip_suffix(" continues").unwrap().parse().unwrap();
+        let second = map.part(Some(next), "").unwrap();
+        assert!(second.contains(&format!("Files\", from {next}\n  {next} list item ")));
+        assert!(visit(&map, Some(ControlId(2))).is_superset(&usable_ids(&map)));
+        assert!(visit(&map, None).is_superset(&usable_ids(&map)));
+    }
+
+    #[test]
+    fn every_link_of_a_long_document_can_be_reached() {
+        let mut nodes = vec![
+            node(1, None, ControlRole::Window, "App"),
+            node(2, Some(0), ControlRole::Document, "Page"),
+        ];
+        for link in 0..300 {
+            let name = format!("Link {link}");
+            nodes.push(node(link + 10, Some(1), ControlRole::Link, &name));
+        }
+        let bar = nodes.len();
+        nodes.push(node(5000, Some(1), ControlRole::Toolbar, "Footer"));
+        fill(&mut nodes, bar, 3, ControlRole::Button);
+        let list = nodes.len();
+        nodes.push(node(6000, Some(1), ControlRole::List, "News"));
+        for row in 0..30 {
+            nodes.push(node(7000 + row, Some(list), ControlRole::ListItem, "New"));
+        }
+        nodes.push(node(8000, Some(1), ControlRole::Link, "Last"));
+        let map = map(nodes);
+        let first = map.part(Some(ControlId(2)), "").unwrap();
+        assert!(first.contains("\n  … ") && first.contains(" continues"));
+        assert!(
+            first.contains("\nParts inside: #303 toolbar \"Footer\" (3), #307 list \"News\" (30)")
+        );
+        assert!(visit(&map, Some(ControlId(2))).is_superset(&usable_ids(&map)));
+        assert!(visit(&map, None).is_superset(&usable_ids(&map)));
+    }
+
+    #[test]
+    fn every_button_of_many_small_parts_can_be_reached() {
+        for outer in [ControlRole::Document, ControlRole::Pane, ControlRole::List] {
+            let mut nodes = vec![
+                node(1, None, ControlRole::Window, "App"),
+                node(2, Some(0), outer, ""),
+            ];
+            for card in 0..200 {
+                let at = nodes.len();
+                let name = format!("Card {card} {}", "x".repeat(40));
+                nodes.push(node(10_000 + card, Some(1), ControlRole::Group, &name));
+                fill(&mut nodes, at, 2, ControlRole::Button);
+            }
+            let map = map(nodes);
+            assert!(
+                visit(&map, None).is_superset(&usable_ids(&map)),
+                "{outer:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_part_inside_the_open_one_is_listed_with_its_number() {
+        let mut nodes = vec![
+            node(1, None, ControlRole::Window, "App"),
+            node(2, Some(0), ControlRole::Document, "Page"),
+            node(3, Some(1), ControlRole::Link, "Home"),
+            node(4, Some(1), ControlRole::List, "News"),
+        ];
+        for row in 0..7 {
+            let name = format!("Row {row}");
+            nodes.push(node(10 + row, Some(3), ControlRole::ListItem, &name));
+        }
+        let text = map(nodes).part(Some(ControlId(2)), "").unwrap();
+        assert!(text.contains("\n  #3 link \"Home\" [press]\n  #4 list \"News\" (7)\n  #5 "));
+        assert!(
+            text.ends_with("\n  … 2 more, show_part #10 continues"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_list_to_read_opens_and_shows_its_rows() {
+        let mut nodes = vec![
+            node(1, None, ControlRole::Window, "App"),
+            node(2, Some(0), ControlRole::Table, "Results"),
+        ];
+        for row in 0..7 {
+            let name = format!("Row {row}");
+            nodes.push(node(10 + row, Some(1), ControlRole::Other, &name));
+        }
+        let text = map(nodes).part(Some(ControlId(2)), "").unwrap();
+        assert!(text.contains("\n  #9 control \"Row 6\""), "{text}");
+    }
+
+    #[test]
+    fn taking_the_focus_alone_is_not_usable() {
+        let mut nodes = vec![node(1, None, ControlRole::Window, "App")];
+        let mut canvas = node(2, Some(0), ControlRole::Pane, "Canvas");
+        (canvas.bounds.width, canvas.bounds.height) = (900, 700);
+        canvas.verbs = vec![ControlVerb::Focus];
+        nodes.push(canvas);
+        let bar = nodes.len();
+        nodes.push(node(3, Some(0), ControlRole::Toolbar, "Tools"));
+        fill(&mut nodes, bar, 6, ControlRole::Image);
+        for image in nodes.iter_mut().skip(bar + 1) {
+            image.verbs = vec![ControlVerb::Focus];
+        }
+        let map = map(nodes);
+        assert!(map.blind());
+        assert_eq!(map.unreadable_area(), Some(ControlId(2)));
+        let text = now(&map);
+        assert!(!text.contains("Other parts"));
+        assert!(text.contains("\n  #4 image [focus]"));
+    }
+
+    #[test]
+    fn huge_windows_are_described_in_time() {
+        let mut bars = vec![node(1, None, ControlRole::Window, "App")];
+        for _ in 0..6_000 {
+            let at = bars.len();
+            fill(&mut bars, 0, 1, ControlRole::Toolbar);
+            fill(&mut bars, at, 2, ControlRole::Button);
+        }
+        let mut chain = vec![node(1, None, ControlRole::Window, "App")];
+        for at in 0..5_000 {
+            fill(&mut chain, at, 1, ControlRole::Group);
+        }
+        fill(&mut chain, 5_000, 2, ControlRole::Button);
+        for node in chain.iter_mut().skip(1) {
+            node.name = "src".to_owned();
+        }
+        for nodes in [bars, chain] {
+            let map = map(nodes);
+            let start = std::time::Instant::now();
+            for id in [None, Some(ControlId(2))] {
+                assert!(map.part(id, "src").unwrap().chars().count() <= MAX_CHARS);
+            }
+            assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
+        }
     }
 
     fn any_window() -> impl Strategy<Value = Vec<ControlNode>> {

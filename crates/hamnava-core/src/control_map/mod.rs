@@ -14,7 +14,7 @@ use std::{
     str::FromStr,
 };
 
-use hamnava_platform::{ControlNode, ControlRole, WindowControls};
+use hamnava_platform::{ControlNode, ControlRole, ControlVerb, WindowControls};
 
 pub use diff::{Diff, Removed};
 
@@ -65,6 +65,8 @@ struct Inside {
     all: usize,
     /// Those that something can be done to.
     usable: usize,
+    /// Those with any action, even if it is only to take the focus.
+    shown: usize,
 }
 
 /// The controls of one window.
@@ -86,6 +88,8 @@ pub struct WindowMap {
     children: HashMap<Option<ControlId>, Vec<usize>>,
     /// For each of `controls`, in the same order.
     inside: Vec<Inside>,
+    /// The nearest part each of `controls` is, or is in.
+    parts: Vec<Option<ControlId>>,
 }
 
 impl WindowMap {
@@ -100,6 +104,7 @@ impl WindowMap {
             index: HashMap::new(),
             children: HashMap::new(),
             inside: Vec::new(),
+            parts: Vec::new(),
         };
         map.set_controls(controls);
         map
@@ -119,9 +124,20 @@ impl WindowMap {
             let own = self.inside.get(at).copied().unwrap_or_default();
             if let Some(outer) = control.node.parent.and_then(|at| self.inside.get_mut(at)) {
                 outer.all += own.all + 1;
-                outer.usable += own.usable + usize::from(!control.node.verbs.is_empty());
+                outer.usable += own.usable + usize::from(is_usable(&control.node));
+                outer.shown += own.shown + usize::from(!control.node.verbs.is_empty());
             }
         }
+        let mut parts: Vec<Option<ControlId>> = Vec::with_capacity(self.controls.len());
+        for control in &self.controls {
+            let around = control.node.parent.and_then(|at| parts.get(at).copied());
+            parts.push(if self.is_part(control) {
+                Some(control.id)
+            } else {
+                around.flatten()
+            });
+        }
+        self.parts = parts;
     }
 
     fn get(&self, id: ControlId) -> Option<&Control> {
@@ -134,6 +150,12 @@ impl WindowMap {
             .and_then(|at| self.inside.get(*at))
             .copied()
             .unwrap_or_default()
+    }
+
+    /// The part a control is, or is in. `None` is the window.
+    fn part_of(&self, control: &Control) -> Option<ControlId> {
+        let at = self.index.get(&control.id)?;
+        self.parts.get(*at).copied().flatten()
     }
 
     /// Everything a control is in, the nearest first.
@@ -279,6 +301,12 @@ impl ControlMap {
             .iter()
             .find(|window| window.index.contains_key(&id))
     }
+}
+
+/// Whether something can be done to a control. Nearly everything can take the
+/// focus, so that alone says nothing.
+fn is_usable(node: &ControlNode) -> bool {
+    node.verbs.iter().any(|verb| *verb != ControlVerb::Focus)
 }
 
 /// Text from an app as one short line that cannot pass for anything else.
