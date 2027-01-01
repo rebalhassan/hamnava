@@ -1,9 +1,12 @@
 import type { JSX } from "react";
+import { useState } from "react";
 import { Field, Section } from "@/components/field";
+import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Switch } from "@/components/ui/switch";
 import { HotkeyRecorder } from "../../settings/HotkeyRecorder";
 import type { HotkeyStatus } from "../../bridge/coreCommands";
+import { helloOn, loadTune, setHelloOn } from "../../stage/tune";
 import type { AppConfig } from "../../types/core";
 
 export interface Hotkeys {
@@ -27,13 +30,17 @@ interface Props {
   config: AppConfig;
   hotkeys: Hotkeys | null;
   onChange: (config: AppConfig) => void;
+  /** Plays the welcome again. */
+  onReplay?: () => void;
 }
 
 /** Pet shortcuts, where the pet sits until it is dragged, and who else sees it. */
-export function PetSection({ config, hotkeys, onChange }: Props): JSX.Element {
+export function PetSection({ config, hotkeys, onChange, onReplay }: Props): JSX.Element {
+  const [hello, setHello] = useState(helloOn);
+  const [tune] = useState(loadTune);
   const panel = (patch: Partial<AppConfig["panel"]>): void =>
     onChange({ ...config, panel: { ...config.panel, ...patch } });
-  // Linux has no way to hide a window from captures.
+  // Linux can neither hide a window from captures nor place one over the whole screen.
   const canHide = !/Linux/i.test(navigator.userAgent);
   return (
     <Section
@@ -43,6 +50,7 @@ export function PetSection({ config, hotkeys, onChange }: Props): JSX.Element {
     >
       <Field
         label="Talk hotkey"
+        guide="pet-talk"
         hint={hotkeyHint(
           hotkeys?.snip,
           "Hold it and talk to Hamnava; circle part of the screen if it helps. Let go to send.",
@@ -55,6 +63,7 @@ export function PetSection({ config, hotkeys, onChange }: Props): JSX.Element {
       </Field>
       <Field
         label="Stop/abort hotkey"
+        guide="pet-stop"
         hint={hotkeyHint(
           hotkeys?.abort,
           "Stops the active response or agent run, even outside Hamnava.",
@@ -97,6 +106,30 @@ export function PetSection({ config, hotkeys, onChange }: Props): JSX.Element {
               Show Hamnava in meetings and recordings
             </label>
           </div>
+        </Field>
+      )}
+      {tune && (
+        <Field label="Our tune" htmlFor="pet-hello" hint="The one you made with Hamnava in the welcome.">
+          <div className="flex items-center gap-3">
+            <Switch
+              id="pet-hello"
+              checked={hello}
+              onCheckedChange={(on) => {
+                setHelloOn(on);
+                setHello(on);
+              }}
+            />
+            <label htmlFor="pet-hello" className="text-[13px]">
+              Play it when Hamnava starts
+            </label>
+          </div>
+        </Field>
+      )}
+      {canHide && onReplay && (
+        <Field label="Welcome" hint="Your settings stay as they are. You can make a new tune.">
+          <Button type="button" variant="outline" size="sm" onClick={onReplay}>
+            Play the welcome again
+          </Button>
         </Field>
       )}
     </Section>

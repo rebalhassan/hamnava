@@ -97,6 +97,7 @@ export function VoiceSection({
       <Field
         label="Voice model"
         htmlFor="voice-model"
+        guide="voice-model"
         hint="Cancelled downloads can resume. Uses your system's default microphone. Models load only for transcription and unload after 120 seconds idle; only one stays resident."
         className={chosen === "cohere_nano" ? undefined : "border-b-0"}
       >

@@ -57,17 +57,17 @@ export function VoiceOutputSettings(): JSX.Element {
     <Field label="Automatic speech">
       <label className="flex items-center gap-2 text-[13px]"><input type="checkbox" className={check} checked={config?.enabled ?? true} disabled={!status || setupPending} onChange={event => void setup(() => ttsSetPreferences({ enabled: event.target.checked, voiceId: config?.voice_id ?? null }))} /> Automatic speech</label>
     </Field>
-    <Field label="ElevenLabs API key" htmlFor="tts-key" hint={status?.setupHint}>
+    <Field label="ElevenLabs API key" htmlFor="tts-key" guide="speech-key" hint={status?.setupHint}>
       <Input id="tts-key" type="password" autoComplete="off" value={key} onChange={event => setKey(event.target.value)} placeholder={status?.keyPresent ? "Key stored — never displayed" : "Enter a key"} />
       <div className="flex gap-2">
         <Button type="button" variant="outline" size="sm" disabled={!key.trim() || setupPending || !status?.keystoreAvailable} onClick={() => void setup(() => ttsSetKey(key), true)}>Save key</Button>
         <Button type="button" variant="ghost" size="sm" disabled={!status?.keyPresent || setupPending} onClick={() => void setup(ttsDeleteKey, true)}>Delete key</Button>
       </div>
     </Field>
-    <Field label="Cloud speech consent" hint={SPEECH_DISCLOSURE}>
+    <Field label="Cloud speech consent" guide={status?.keyPresent && !config?.disclosure_acknowledged ? "speech-consent" : undefined} hint={SPEECH_DISCLOSURE}>
       <label className="flex items-center gap-2 text-[13px]"><input type="checkbox" className={check} checked={config?.disclosure_acknowledged ?? false} disabled={!status?.keyPresent || setupPending} onChange={event => void setup(() => ttsAcknowledgeDisclosure(event.target.checked))} /> Enable cloud speech</label>
     </Field>
-    <Field label="Voice" htmlFor="tts-voice" hint={catalog.limitReached ? "Voice list limit reached. Refresh to start a new bounded list." : undefined}>
+    <Field label="Voice" htmlFor="tts-voice" guide={canFetch && !config?.voice_id ? "speech-voice" : undefined} hint={catalog.limitReached ? "Voice list limit reached. Refresh to start a new bounded list." : undefined}>
       <NativeSelect id="tts-voice" value={config?.voice_id ?? ""} disabled={!canFetch || setupPending} onChange={event => void setup(() => ttsSetPreferences({ enabled: config?.enabled ?? true, voiceId: event.target.value || null }))}>
         <option value="">Choose a voice</option>{config?.voice_id && !catalog.voices.some(voice => voice.voiceId === config.voice_id) && <option value={config.voice_id}>{config.voice_name || "Selected voice"}</option>}{catalog.voices.map(voice => <option key={voice.voiceId} value={voice.voiceId}>{voice.name}</option>)}
       </NativeSelect>
@@ -79,7 +79,7 @@ export function VoiceOutputSettings(): JSX.Element {
     </>}
     <Field label="Preview" hint="Preview and future replies may use credits. Retention follows your ElevenLabs account policy; stopping cannot recall server processing or buffered device audio. Voice input remains local." className="border-b-0">
       <div className="flex gap-2">
-        <Button type="button" variant="outline" size="sm" disabled={!canPreview} onClick={() => void preview()}>Preview</Button>
+        <Button type="button" variant="outline" size="sm" data-guide={credits || (canFetch && config?.enabled && config.voice_id) ? "speech-ready" : undefined} disabled={!canPreview} onClick={() => void preview()}>Preview</Button>
         {previewPending && speech.phase === "idle" && <Button type="button" variant="ghost" size="sm" onClick={() => void speech.stop()}>Stop speech</Button>}
       </div>
       <SpeechIndicator phase={speech.phase} onStop={() => void speech.stop()} />

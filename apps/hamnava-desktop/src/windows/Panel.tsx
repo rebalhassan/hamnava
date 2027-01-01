@@ -35,7 +35,10 @@ import { canRecordVoice, canSubmitDraft, shouldAutoSend } from "../pet/voiceDraf
 import { usePetDrag } from "../pet/usePetDrag";
 import { usePetLayout } from "../pet/usePetLayout";
 import { usePetClickThrough } from "../pet/usePetClickThrough";
-import { welcomed } from "./settings/Welcome";
+import { stageOpen } from "../bridge/stageCommands";
+import { welcomed } from "../guide/progress";
+import { playTune } from "../stage/sound";
+import { duetPlayed, helloOn, loadTune } from "../stage/tune";
 import type { ProviderId, WorkerLabel } from "../types/core";
 
 type PetMode = "idle" | "bar" | "menu" | "ask";
@@ -68,9 +71,19 @@ export function Panel(): JSX.Element {
   const submitGeneration = useRef(0);
   const chat = usePetChat();
   const agent = useAgentEvents();
-  // First launch: open Settings on its welcome steps so setup is not a hunt.
+  // First launch: the Duet, then setup in Settings. Every later one: our tune as a hello.
+  const launched = useRef(false);
   useEffect(() => {
-    if (!welcomed()) void openSettings().catch(() => undefined);
+    if (launched.current) return;
+    launched.current = true;
+    const setUp = (): void => void openSettings().catch(() => undefined);
+    if (!welcomed() && !duetPlayed()) {
+      stageOpen().then((opened) => { if (!opened) setUp(); }).catch(setUp);
+      return;
+    }
+    if (!welcomed()) setUp();
+    const tune = loadTune();
+    if (tune && helloOn()) playTune(tune, { gain: 0.05 });
   }, []);
   const speech = usePetSpeech();
   const submitAsk = (text: string): void => {

@@ -8,6 +8,8 @@ interface FieldProps {
   description?: ReactNode;
   hint?: ReactNode;
   className?: string;
+  /** What the setup guide calls this row when the pet points at it. */
+  guide?: string;
   children: ReactNode;
 }
 
@@ -18,10 +20,12 @@ export function Field({
   description,
   hint,
   className,
+  guide,
   children,
 }: FieldProps): JSX.Element {
   return (
     <div
+      data-guide={guide}
       className={cn(
         "setting-row grid grid-cols-1 gap-x-8 gap-y-2 bg-card px-4 py-3 sm:grid-cols-[190px_minmax(0,1fr)]",
         className,

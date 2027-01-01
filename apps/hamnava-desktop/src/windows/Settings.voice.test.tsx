@@ -304,35 +304,41 @@ const idleModel = { installed: false, downloading: false, progress: 0, error: nu
 const press = (name: string | RegExp) =>
   act(async () => { fireEvent.click(screen.getByRole("button", { name })); });
 
-it("the welcome card follows the first-launch download", async () => {
+const atVoiceStop = () =>
+  localStorage.setItem("hamnava.guide", JSON.stringify({ stop: "voice", finished: [] }));
+
+it("the guide follows the first-launch download and can go on without it", async () => {
   ipc.nano = idleModel;
-  await mount();
+  atVoiceStop();
+  await mount("Voice input");
   await act(async () => ipc.handlers.get("voice-model-progress")?.({
     payload: { model: "cohere_nano", progress: 0.4, error: null },
   }));
-  expect((screen.getByRole("progressbar") as HTMLProgressElement).value).toBe(0.4);
-  await press("Cancel download");
-  expect(calls("voice_model_download_cancel")).toHaveLength(1);
+  expect(screen.getByText(/The voice model is downloading/)).toBeTruthy();
+  await press("Next");
+  expect(screen.getByText("I can't answer until I have a model.")).toBeTruthy();
 });
 
-it("the welcome card asks on a metered connection and takes no for an answer", async () => {
+it("the guide asks on a metered connection and takes no for an answer", async () => {
   ipc.nano = idleModel;
-  await mount();
+  atVoiceStop();
+  await mount("Voice input");
   ipc.askFirst = true;
   await act(async () => ipc.handlers.get("voice-setup-changed")?.({ payload: null }));
+  ipc.askFirst = false;
   await press("Not now");
   expect(calls("voice_setup_decline")).toHaveLength(1);
-  expect(screen.getByText(/You can download it any time under Voice input/)).toBeTruthy();
+  expect(screen.getByText(/go on and type to me instead/)).toBeTruthy();
   expect(calls("voice_model_download")).toHaveLength(0);
 });
 
-it("the welcome card downloads the saved model, not the unsaved choice", async () => {
+it("the guide downloads the saved model, not the unsaved choice", async () => {
   ipc.nano = idleModel;
   ipc.askFirst = true;
   config.voice.model = "cohere_nano";
+  atVoiceStop();
   await mount("Voice input");
   fireEvent.change(modelMenu(), { target: { value: "small_en_q5" } });
-  await openTab("Model");
   await press("Download now");
   expect(calls("voice_model_download")[0][1]).toEqual({ model: "cohere_nano" });
 });

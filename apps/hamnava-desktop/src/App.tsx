@@ -6,6 +6,7 @@ import { Settings } from "./windows/Settings";
 import { Draw } from "./windows/Draw";
 import { Driving } from "./windows/Driving";
 import { Snip } from "./windows/Snip";
+import { Stage } from "./windows/Stage";
 import { Permission } from "./windows/Permission";
 import "./App.css";
 
@@ -23,6 +24,8 @@ function App(): JSX.Element | null {
       return <Settings />;
     case "snip":
       return <Snip />;
+    case "stage":
+      return <Stage />;
     case "draw":
       return <Draw />;
     case "driving":

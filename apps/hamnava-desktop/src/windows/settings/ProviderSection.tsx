@@ -291,6 +291,7 @@ export function ProviderSection({
         <Field
           label="API key"
           htmlFor="provider-api-key"
+          guide="provider-key"
           hint="Stored in your system keychain. It is never shown again."
         >
           <Input

@@ -90,20 +90,20 @@ export function AccountSettings({ onChange }: { onChange: () => void }): JSX.Ele
         </Field>
       ) : (
         <>
-          <Field label="Email" htmlFor="account-email">
+          <Field label="Email" htmlFor="account-email" guide="credits-email">
             <Input id="account-email" type="email" autoComplete="email" value={email} disabled={busy} onChange={(e) => { setEmail(e.target.value); setCodeSent(false); setCode(""); }} />
             <Turnstile key={captchaRevision} onToken={setCaptcha} />
             <Button type="button" variant="outline" size="sm" disabled={busy || !email.trim() || !captcha} onClick={() => void run(async () => { try { await accountSendCode(email, captcha ?? ""); setCodeSent(true); } finally { setCaptcha(null); setCaptchaRevision((n) => n + 1); } })}>Email me a code</Button>
           </Field>
           {codeSent && (
-            <Field label="Code" htmlFor="account-code" hint="Check your inbox for a 6-digit code.">
+            <Field label="Code" htmlFor="account-code" guide="credits-code" hint="Check your inbox for a 6-digit code.">
               <Input id="account-code" inputMode="numeric" autoComplete="one-time-code" disabled={busy} maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} />
               <Button type="button" size="sm" disabled={busy || !/^\d{6}$/.test(code.trim())} onClick={() => void run(() => accountVerifyCode(email, code))}>Sign in</Button>
             </Field>
           )}
         </>
       )}
-      <Field label="Starter credits" hint={signedIn ? undefined : "Sign in to use starter credits."}>
+      <Field label="Starter credits" guide={signedIn ? "credits-toggle" : undefined} hint={signedIn ? undefined : "Sign in to use starter credits."}>
         <label className="flex items-center gap-2 text-[13px]">
           <input
             type="checkbox"
