@@ -156,6 +156,7 @@ mod native {
     use crate::ax::{frame, require_permission, within, Attribute, Element};
     use crate::controls::check_process;
     use crate::frame::Frame;
+    use crate::main_thread;
     use crate::undone::Undone;
     use crate::volume;
     use crate::windows_list::{ax_window, on_screen, parse_id};
@@ -347,28 +348,10 @@ mod native {
         window.many(&[name]).ok()?.first().and_then(Attribute::flag)
     }
 
-    #[cfg_attr(test, allow(clippy::unnecessary_wraps))] // the app can fail here
     /// Every display, in points from the top left of the main one.
     fn screens() -> Result<Vec<Screen>, PlatformError> {
-        #[cfg(test)]
-        {
-            // SAFETY: a test runs no app, so nothing else uses AppKit and nobody
-            // serves the main queue. This only reads the list of screens.
-            Ok(read_screens(unsafe { MainThreadMarker::new_unchecked() }))
-        }
-        #[cfg(not(test))]
-        {
-            let (send, receive) = std::sync::mpsc::sync_channel(1);
-            dispatch2::DispatchQueue::main().exec_async(move || {
-                let _ = send.try_send(MainThreadMarker::new().map(read_screens));
-            });
-            // Not `run_on_main`: that waits for ever when the app is stuck.
-            receive
-                .recv_timeout(CALL_TIME)
-                .ok()
-                .flatten()
-                .ok_or_else(|| unavailable("the screens could not be read"))
-        }
+        main_thread::ask(CALL_TIME, read_screens)
+            .ok_or_else(|| unavailable("the screens could not be read"))
     }
 
     fn read_screens(main: MainThreadMarker) -> Vec<Screen> {

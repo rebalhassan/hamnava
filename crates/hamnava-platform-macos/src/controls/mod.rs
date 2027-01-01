@@ -1,5 +1,6 @@
 //! Reads and uses app controls through Accessibility.
 mod act;
+mod point;
 #[cfg(target_os = "macos")]
 mod read;
 mod registry;
@@ -29,9 +30,9 @@ mod native {
         PlatformError, WindowControls,
     };
 
-    use super::act;
     use super::read::{unavailable, Session};
     use super::worker::{Failure, Worker};
+    use super::{act, point};
 
     /// How long a caller waits for a read, a wake-up included.
     const READ_WAIT: Duration = Duration::from_secs(8);
@@ -123,6 +124,15 @@ mod native {
 
         async fn recognise_text(&self, window_id: &str) -> Result<Vec<ControlNode>, PlatformError> {
             crate::text::recognise(window_id).await
+        }
+
+        async fn takes_click(
+            &self,
+            window_id: &str,
+            x: i32,
+            y: i32,
+        ) -> Result<bool, PlatformError> {
+            point::takes_click(window_id, x, y).await
         }
     }
 }

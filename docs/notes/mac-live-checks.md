@@ -88,6 +88,7 @@ Copy the counts and times that a test prints, also when it passes.
 | `live_ci_fills_textedit` | nothing | pass |
 | `live_ci_uses_every_kind_of_control` | nothing; it opens a small window of its own | pass |
 | `live_ci_presses_a_closed_menu_entry` | macOS in English | pass |
+| `live_ci_a_covered_point_does_not_take_the_click` | nothing; three windows open over each other | pass |
 | `live_ci_a_press_that_opens_an_alert_is_sent_once` | nothing; a window and an alert open and close by themselves | pass |
 | `live_ci_reads_text` | nothing; it opens a TextEdit window with two words | pass, with the number of lines and the time |
 
@@ -132,6 +133,7 @@ Replace "not run". Copy the `answer N:` lines as they are; put long ones under t
 | `live_ci_fills_textedit` | not run |
 | `live_ci_uses_every_kind_of_control` | not run |
 | `live_ci_presses_a_closed_menu_entry` | not run |
+| `live_ci_a_covered_point_does_not_take_the_click` | not run |
 | `live_ci_a_press_that_opens_an_alert_is_sent_once` | not run |
 | `live_ci_reads_text` | not run |
 | Anything unexpected | |

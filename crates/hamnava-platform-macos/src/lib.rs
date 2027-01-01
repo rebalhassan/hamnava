@@ -18,6 +18,8 @@ mod capture;
 #[cfg(target_os = "macos")]
 mod launch;
 #[cfg(target_os = "macos")]
+mod main_thread;
+#[cfg(target_os = "macos")]
 mod pointer;
 #[cfg(target_os = "macos")]
 mod windows_list;

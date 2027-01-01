@@ -6,6 +6,7 @@ use hamnava_platform::{
 };
 
 use super::MacControls;
+use crate::geometry::{displays, rect_to_bounds};
 use crate::live::{wait, Form, TextEdit};
 use crate::windows_list::on_screen;
 
@@ -191,4 +192,42 @@ async fn live_ci_a_press_that_opens_an_alert_is_sent_once() {
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     let counts = |ending: &str| form.windows().iter().any(|w| w.title.ends_with(ending));
     assert!(counts("asked 1") && !counts("asked 2"));
+}
+
+#[tokio::test]
+#[ignore = "live: opens three windows of its own, one over the other"]
+async fn live_ci_a_covered_point_does_not_take_the_click() {
+    let form = Form::open_at(200, 200, false, 0);
+    let (controls, id) = (MacControls::new(), form.id());
+    let look = |what: &'static str, x: f64, y: f64| {
+        let (controls, id) = (&controls, &id);
+        let pixel = rect_to_bounds(&displays().unwrap(), x, y, 1.0, 1.0).unwrap();
+        async move {
+            let started = std::time::Instant::now();
+            let takes = controls.takes_click(id, pixel.x, pixel.y).await;
+            println!("{what}: {takes:?} in {} ms", started.elapsed().as_millis());
+            takes.unwrap()
+        }
+    };
+    assert!(look("open", 300.0, 300.0).await);
+    assert!(!look("beside it", 20.0, 300.0).await);
+    {
+        let _overlay = Form::open_at(200, 200, true, 25);
+        assert!(look("under a click-through window", 300.0, 300.0).await);
+    }
+    {
+        let _cover = Form::open_at(200, 200, false, 25);
+        assert!(!look("under an ordinary window", 300.0, 300.0).await);
+    }
+    drop(form);
+    let gone = wait(|| {
+        let windows = on_screen().ok()?;
+        let there = windows
+            .iter()
+            .any(|window| format!("{}:{}", window.pid, window.number) == id);
+        (!there).then_some(())
+    });
+    assert!(gone.is_some());
+    assert!(controls.takes_click(&id, 300, 300).await.is_err());
+    assert!(controls.takes_click("odd", 300, 300).await.is_err());
 }
