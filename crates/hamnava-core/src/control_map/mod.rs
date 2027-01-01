@@ -448,13 +448,15 @@ mod tests {
     };
 
     fn nodes() -> Vec<ControlNode> {
-        vec![
+        let mut nodes = vec![
             node(1, None, ControlRole::Window, "App"),
             node(2, Some(0), ControlRole::Toolbar, "Tools"),
             node(3, Some(0), ControlRole::Edit, "Text"),
             node(4, Some(1), ControlRole::Button, "Cut"),
             node(5, Some(1), ControlRole::Button, "Copy"),
-        ]
+        ];
+        nodes[2].value = Some(String::new());
+        nodes
     }
 
     #[test]

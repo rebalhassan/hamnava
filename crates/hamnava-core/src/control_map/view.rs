@@ -786,6 +786,7 @@ mod tests {
         fill(&mut nodes, 7, 5, ControlRole::Button);
         fill(&mut nodes, 8, 4, ControlRole::Text);
         fill(&mut nodes, 8, 2, ControlRole::Button);
+        nodes[6].value = Some(String::new());
         assert_eq!(nodes.len(), 42);
         nodes
     }
