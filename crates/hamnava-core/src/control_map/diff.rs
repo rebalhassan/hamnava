@@ -325,6 +325,8 @@ struct Tree<'src> {
     inner: Vec<Vec<usize>>,
     /// A fingerprint of the names inside, in order.
     names: Vec<Option<u64>>,
+    /// The same of the cells and texts inside, with the digits made equal.
+    cells: Vec<Option<u64>>,
     first_text: Vec<Option<usize>>,
     /// What names each control if it is an entry without a name.
     entry_label: Vec<Option<usize>>,
@@ -430,6 +432,7 @@ impl<'src> Tree<'src> {
                 *entry = *value;
             }
         }
+        let columns = columns(&nodes, &outer);
         let mut sums = vec![0_u64];
         let mut sum = 0_u64;
         for value in &in_order {
@@ -440,7 +443,8 @@ impl<'src> Tree<'src> {
             sums,
             contents: contents(&values, &outer, hasher),
             values,
-            names: names_inside(&nodes, &outer, hasher),
+            names: names_inside(&nodes, &outer, &columns, hasher),
+            cells: cells_inside(&nodes, &outer, &columns, hasher),
             first_text: first_texts(nodes.iter().copied(), &outer),
             entry_label: entry_labels(nodes.iter().copied(), &outer),
             nodes,
@@ -462,6 +466,10 @@ impl<'src> Tree<'src> {
 
     fn names(&self, at: usize) -> Option<u64> {
         self.names.get(at).copied().flatten()
+    }
+
+    fn cells(&self, at: usize) -> Option<u64> {
+        self.cells.get(at).copied().flatten()
     }
 
     fn place(&self, at: usize) -> Option<Place<'src>> {
@@ -684,50 +692,70 @@ fn entries(nodes: &[&ControlNode], outer: &[Option<usize>], inner: &[Vec<usize>]
 ///
 /// Chromium reports rows and cells of a web table both as entries. The row has
 /// no name, a cell is named from what is in it, and its text may be missing.
-/// A cell that only holds a button, such as "Delete", is the same in every
-/// row, so it names the row only if nothing else does.
+/// Something without a letter, such as a row number, names the row only if
+/// nothing better does, and a cell that only holds a button, such as "Delete",
+/// only if nothing else does.
 pub fn entry_labels<'src>(
     nodes: impl DoubleEndedIterator<Item = &'src ControlNode> + ExactSizeIterator,
     outer: &[Option<usize>],
 ) -> Vec<Option<usize>> {
+    /// How well something names a row, the best first.
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Kind {
+        Name,
+        Number,
+        Button,
+    }
     /// What was found inside a control so far.
     #[derive(Clone, Copy, Default)]
     struct Found {
-        name: Option<usize>,
-        of_button: Option<usize>,
-        has_button: bool,
+        label: Option<(Kind, usize)>,
+        /// How many letters, and characters at all, the buttons inside have.
+        buttons: (usize, usize),
     }
+    let size = |name: &str| {
+        let letters = name.chars().filter(|c| c.is_alphabetic()).count();
+        let all = name.chars().filter(|c| !c.is_whitespace()).count();
+        (letters, all)
+    };
     let mut found = vec![Found::default(); nodes.len()];
     for (at, node) in nodes.enumerate().rev() {
         let mut own = found.get(at).copied().unwrap_or_default();
+        let (letters, all) = size(&node.name);
+        let kind = if letters > own.buttons.0 {
+            Kind::Name
+        } else if all > own.buttons.1 {
+            Kind::Number
+        } else {
+            Kind::Button
+        };
         if !is_blank(&node.name) {
+            let is_better = own.label.map_or(true, |(inside, _)| kind < inside);
             match node.role {
-                ControlRole::Text => own.name = Some(at),
-                ControlRole::ListItem | ControlRole::TreeItem if own.name.is_none() => {
-                    if own.has_button {
-                        own.of_button = Some(at);
-                    } else {
-                        own.name = Some(at);
-                    }
+                ControlRole::Text => own.label = Some((kind, at)),
+                ControlRole::ListItem | ControlRole::TreeItem if is_better => {
+                    own.label = Some((kind, at));
+                }
+                ControlRole::Button | ControlRole::CheckBox | ControlRole::Radio => {
+                    own.buttons = (own.buttons.0.max(letters), own.buttons.1.max(all));
                 }
                 _ => {}
             }
         }
-        own.has_button |= matches!(
-            node.role,
-            ControlRole::Button | ControlRole::CheckBox | ControlRole::Radio
-        );
         // Earlier ones come later here and take the place.
         let around = outer.get(at).copied().flatten();
         if let Some(around) = around.and_then(|around| found.get_mut(around)) {
-            around.name = own.name.or(around.name);
-            around.of_button = own.of_button.or(around.of_button);
-            around.has_button |= own.has_button;
+            around.label = match (own.label, around.label) {
+                (Some(own), Some(later)) if later.0 < own.0 => Some(later),
+                (own, later) => own.or(later),
+            };
+            around.buttons.0 += own.buttons.0;
+            around.buttons.1 += own.buttons.1;
         }
     }
     found
         .into_iter()
-        .map(|found| found.name.or(found.of_button))
+        .map(|found| found.label.map(|(_, at)| at))
         .collect()
 }
 
@@ -758,6 +786,7 @@ fn first_texts<'src>(
 fn names_inside(
     nodes: &[&ControlNode],
     outer: &[Option<usize>],
+    columns: &[usize],
     hasher: &RandomState,
 ) -> Vec<Option<u64>> {
     let mut inside: Vec<Vec<u64>> = vec![Vec::new(); nodes.len()];
@@ -769,7 +798,8 @@ fn names_inside(
         if !node.name.is_empty() || what.is_some() {
             let around = outer.get(at).copied().flatten();
             if let Some(around) = around.and_then(|around| inside.get_mut(around)) {
-                around.push(hasher.hash_one((node.role, &node.name, what)));
+                let column = columns.get(at);
+                around.push(hasher.hash_one((node.role, &node.name, what, column)));
             }
         }
         if let Some(entry) = all.get_mut(at) {
@@ -777,6 +807,54 @@ fn names_inside(
         }
     }
     all
+}
+
+/// A fingerprint of the cells and texts inside each control, in order and with
+/// the digits made equal. What is in a folder of a tree is not part of it, so
+/// opening one does not make it another one.
+fn cells_inside(
+    nodes: &[&ControlNode],
+    outer: &[Option<usize>],
+    columns: &[usize],
+    hasher: &RandomState,
+) -> Vec<Option<u64>> {
+    let mut inside: Vec<Vec<u64>> = vec![Vec::new(); nodes.len()];
+    let mut all = vec![None; nodes.len()];
+    // From the back, so everything inside a control comes before it.
+    for (at, node) in nodes.iter().enumerate().rev() {
+        let within = inside.get_mut(at).map(std::mem::take).unwrap_or_default();
+        let what = (!within.is_empty()).then(|| hasher.hash_one(&within));
+        let is_cell = matches!(node.role, ControlRole::Text | ControlRole::ListItem);
+        let name = (is_cell && !is_blank(&node.name)).then(|| masked(&node.name));
+        if node.role != ControlRole::TreeItem && (name.is_some() || what.is_some()) {
+            let around = outer.get(at).copied().flatten();
+            if let Some(around) = around.and_then(|around| inside.get_mut(around)) {
+                around.push(hasher.hash_one((name, what, columns.get(at))));
+            }
+        }
+        if let Some(entry) = all.get_mut(at) {
+            *entry = what;
+        }
+    }
+    all
+}
+
+/// Which cell of its row each control is, so that the same name in another
+/// column is not the same. Nothing but cells is counted.
+fn columns(nodes: &[&ControlNode], outer: &[Option<usize>]) -> Vec<usize> {
+    let is_item = |at: usize| nodes.get(at).map(|node| node.role) == Some(ControlRole::ListItem);
+    let mut cells = vec![0; nodes.len()];
+    outer
+        .iter()
+        .enumerate()
+        .map(|(at, outer)| {
+            let row = outer.filter(|outer| is_item(at) && is_item(*outer));
+            row.and_then(|row| cells.get_mut(row)).map_or(0, |cells| {
+                *cells += 1;
+                *cells
+            })
+        })
+        .collect()
 }
 
 /// What the system's identity says about one new node.
@@ -858,11 +936,19 @@ impl<'src> Matcher<'src> {
         self.new.is_entry(at) || self.old.is_entry(index)
     }
 
-    /// Whether the label of a row says that it still is the same one.
+    /// Whether the label of a row says that it still is the same one. The label
+    /// of an entry without a name is only one of its cells, such as "Member",
+    /// so there the others have to agree, apart from their digits: a time or a
+    /// count in a row does not make it another one.
+    ///
+    /// This has a price that was accepted: a row that is called the same as
+    /// before, and differs only in the digits of another cell, keeps its ids.
+    /// "Member | Order 1042" can become "Member | Order 1043".
     fn has_same_label(&self, at: usize, index: usize) -> bool {
         let (now, before) = (self.new.label(at), self.old.label(index));
         if self.is_entry(at, index) {
-            now == before
+            let is_named = self.new.name(at).is_some();
+            now == before && (is_named || self.new.cells(at) == self.old.cells(index))
         } else {
             !self.is_row(at, index) || now.map(masked) == before.map(masked)
         }
@@ -2321,5 +2407,168 @@ mod tests {
         assert!(map.get(id(7)).is_some(), "its button");
         map.apply(read("Ben", "2 min"));
         assert!(map.get(id(3)).is_none() && map.get(id(7)).is_none());
+    }
+
+    /// Every table with another one in its place, where the system keeps the
+    /// identities on the position. Checks that no id goes to another person
+    /// and that rows that stay the same keep theirs.
+    fn check_people(cells: impl Fn(usize, &str) -> Vec<String>) {
+        let tables: [&[&str]; 9] = [
+            &["Anna", "Ben", "Cleo"],
+            &["Ben", "Cleo"],
+            &["Anna", "Cleo"],
+            &["Anna", "Dora", "Ben", "Cleo"],
+            &["Dora", "Anna", "Ben", "Cleo"],
+            &["Cleo", "Ben", "Anna"],
+            &["Anna", "Dora", "Cleo"],
+            &["Anna"],
+            &["Dora"],
+        ];
+        let read = |people: &[&str]| {
+            let rows: Vec<Vec<String>> =
+                (1..).zip(people).map(|(at, who)| cells(at, who)).collect();
+            let rows: Vec<Vec<&str>> = rows
+                .iter()
+                .map(|row| row.iter().map(String::as_str).collect())
+                .collect();
+            let rows: Vec<&[&str]> = rows.iter().map(Vec::as_slice).collect();
+            table(&rows)
+        };
+        for before in tables {
+            for after in tables {
+                for whole in [true, false] {
+                    let mut map = ControlMap::new();
+                    map.apply(read(before));
+                    let old = rows_of(&map);
+                    if whole {
+                        map.apply(read(after));
+                    } else {
+                        map.apply_part(id(2), window("1", part(&read(after).nodes, 1)));
+                    }
+                    let new = rows_of(&map);
+                    assert_eq!(new.len(), after.len());
+                    for (at, (ids, who)) in new.iter().zip(after).enumerate() {
+                        for (ids_before, who_before) in old.iter().zip(before) {
+                            let moved = ids.iter().any(|id| ids_before.contains(id));
+                            assert!(
+                                !moved || who == who_before,
+                                "{before:?} {after:?} {whole}: {who_before} is now {who}"
+                            );
+                        }
+                        if before.get(at) == Some(who) {
+                            assert_eq!(Some(ids), old.get(at), "{before:?} {after:?} {whole}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_id_goes_to_another_row_of_a_numbered_table() {
+        check_people(|at, who| vec![at.to_string(), who.to_owned(), "[Delete]".to_owned()]);
+        check_people(|at, who| vec![format!("#{at}."), "[Delete]".to_owned(), who.to_owned()]);
+    }
+
+    #[test]
+    fn no_id_goes_to_another_row_of_a_table_with_roles() {
+        // By the person, and by the position so that the first cell stays.
+        check_people(|_, who| {
+            let role = if who == "Anna" { "Admin" } else { "Member" };
+            vec![role.to_owned(), who.to_owned(), "[Delete]".to_owned()]
+        });
+        check_people(|at, who| {
+            let role = ["Owner", "Admin", "Member", "Guest"][at - 1];
+            vec![role.to_owned(), who.to_owned(), "[Delete]".to_owned()]
+        });
+    }
+
+    #[test]
+    fn no_id_goes_to_another_order_behind_a_number() {
+        check_people(|at, who| {
+            let order = 1000 + who.len() * 100 + usize::from(who.as_bytes()[0]);
+            vec![
+                at.to_string(),
+                format!("Order {order}"),
+                "[Delete]".to_owned(),
+            ]
+        });
+        let mut map = ControlMap::new();
+        map.apply(table(&[&["1", "Order 1042", "[Delete]"]]));
+        let old = rows_of(&map);
+        map.apply(table(&[&["1", "Order 1043", "[Delete]"]]));
+        assert!(rows_of(&map)[0].iter().all(|id| !old[0].contains(id)));
+    }
+
+    #[test]
+    fn a_time_in_a_numbered_table_renews_only_its_own_cells() {
+        let read = |times: [&str; 2]| {
+            table(&[
+                &["1", "Anna", times[0], "[Delete]"],
+                &["2", "Ben", times[1], "[Delete]"],
+            ])
+        };
+        let mut map = ControlMap::new();
+        map.apply(read(["1 min", "9 min"]));
+        let diff = map.apply(read(["2 min", "10 min"]));
+        let gone: Vec<ControlId> = diff.removed.iter().map(|gone| gone.id).collect();
+        assert_eq!(gone, vec![id(6), id(12)]);
+        assert_eq!(diff.added.len(), 2);
+    }
+
+    #[test]
+    fn a_name_in_another_column_is_another_row() {
+        for first in ["Team", "1"] {
+            let mut map = ControlMap::new();
+            map.apply(table(&[&[first, "Anna", "", "[Delete]"]]));
+            let old = rows_of(&map);
+            map.apply(table(&[&[first, "", "Anna", "[Delete]"]]));
+            let same = rows_of(&map)[0].iter().any(|id| old[0].contains(id));
+            // "Anna" names the second row, whichever column it is in.
+            assert!(!same, "{first}");
+        }
+    }
+
+    #[test]
+    fn a_folder_without_a_name_keeps_its_id_when_it_is_opened() {
+        let read = |is_open: bool| {
+            let mut nodes = vec![
+                node(1, None, ControlRole::Window, "App"),
+                node(2, Some(0), ControlRole::Tree, "Folders"),
+                node(3, Some(1), ControlRole::TreeItem, ""),
+                node(4, Some(2), ControlRole::Text, "Inbox"),
+                node(5, Some(2), ControlRole::Button, "Open"),
+            ];
+            if is_open {
+                nodes.push(node(6, Some(2), ControlRole::TreeItem, "Work"));
+            }
+            window("1", nodes)
+        };
+        let mut map = ControlMap::new();
+        map.apply(read(false));
+        let diff = map.apply(read(true));
+        assert!(diff.removed.is_empty() && diff.added == vec![id(6)]);
+    }
+
+    #[test]
+    fn what_names_a_row() {
+        let cases: [(Rows<'_>, &str); 6] = [
+            (&[&["1", "Anna", "[Delete]"]], "Anna"),
+            (&[&["#3", "[Delete]", "Order 1042"]], "Order 1042"),
+            (&[&["12.", "[Delete]"]], "12."),
+            (&[&["[Delete]"]], "Delete"),
+            (&[&["Cleo Edit", "Member", "[Delete]"]], "Cleo Edit"),
+            (&[&["1 Edit", "Anna", "[Delete]"]], "Anna"),
+        ];
+        for (rows, name) in cases {
+            let mut nodes = table(rows).nodes;
+            // A name and a button in one cell.
+            if rows[0][0].ends_with(" Edit") {
+                nodes.push(node(900, Some(3), ControlRole::Button, "Edit"));
+            }
+            let outer: Vec<Option<usize>> = nodes.iter().map(|node| node.parent).collect();
+            let label = entry_labels(nodes.iter(), &outer)[2].unwrap();
+            assert_eq!(nodes[label].name, name);
+        }
     }
 }
