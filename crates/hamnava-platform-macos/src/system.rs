@@ -483,28 +483,50 @@ mod native {
 mod live {
     use hamnava_platform::{ActOutcome, ControlSource, SettingsPage, SystemCommand, SystemControl};
 
-    use super::MacSystem;
+    use super::{near, MacSystem};
     use crate::controls::MacControls;
+    use crate::frame::Frame;
     use crate::live::{wait, Finder, Settings, TextEdit};
     use crate::volume;
     use crate::windows_list::on_screen;
+
+    /// The window's frame once its app and the list of windows agree on it. A
+    /// command is confirmed by what the app says, and the list may follow later.
+    fn settled_frame(window: &TextEdit, what: &str) -> Frame {
+        let started = std::time::Instant::now();
+        // The list first: asking the app takes long enough to hide a delay.
+        let (list, app) = (window.frame(), window.frame_in_app());
+        println!("{what}: list {list:?}, app {app:?}");
+        let frame = wait(|| {
+            let (app, list) = (window.frame_in_app()?, window.frame()?);
+            near(app, list).then_some(list)
+        });
+        println!("{what}: agreed after {} ms", started.elapsed().as_millis());
+        frame.expect("the app and the list of windows do not agree")
+    }
 
     #[tokio::test]
     #[ignore = "live: opens a TextEdit window of its own"]
     async fn live_ci_halves_and_restores_textedit() {
         let window = TextEdit::open();
         let id = window.id();
-        for command in [SystemCommand::LeftHalf, SystemCommand::RightHalf] {
+        settled_frame(&window, "before");
+        let mut frames = Vec::new();
+        for (command, what) in [
+            (SystemCommand::LeftHalf, "left half"),
+            (SystemCommand::RightHalf, "right half"),
+            (SystemCommand::Restore, "restored"),
+        ] {
             let outcome = MacSystem.run(command, Some(&id)).await.unwrap();
-            println!("{command:?}: {outcome:?}");
-            assert_eq!(outcome, ActOutcome::Confirmed);
+            assert_eq!(outcome, ActOutcome::Confirmed, "{what}");
+            frames.push(settled_frame(&window, what));
         }
+        let [left, right, restored] = frames.as_slice() else {
+            unreachable!()
+        };
+        assert!(left.x < right.x);
         // Back to the frame before the last of them.
-        let right = window.frame().unwrap();
-        let restored = MacSystem.run(SystemCommand::Restore, Some(&id)).await;
-        assert_eq!(restored.unwrap(), ActOutcome::Confirmed);
-        let now = window.frame().unwrap();
-        assert!(now.x < right.x);
+        assert!(near(*restored, *left));
         let other = MacSystem.run(SystemCommand::Restore, Some("1:1")).await;
         assert!(other.is_err(), "no window of that number");
         let minimized = MacSystem.run(SystemCommand::Minimize, Some(&id)).await;

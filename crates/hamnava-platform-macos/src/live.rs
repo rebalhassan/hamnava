@@ -126,7 +126,12 @@ impl TextEdit {
         self.window().id()
     }
 
-    /// Where it is now, while it is on the screen.
+    /// Where its app says it is.
+    pub fn frame_in_app(&self) -> Option<Frame> {
+        self.elements().first()?.frame().ok().flatten()
+    }
+
+    /// Where the list of windows has it, while it is on the screen.
     pub fn frame(&self) -> Option<Frame> {
         let own = self.window();
         let windows = on_screen().ok()?;
