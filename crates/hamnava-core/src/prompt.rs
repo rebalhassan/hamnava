@@ -669,13 +669,14 @@ Someone who can look at what you're doing, immediately understand what matters, 
 
 **Explain like an expert who knows exactly what matters. Act like a capable assistant who gets things done. Never behave like an AI trying to sound intelligent.**"#;
 
+/// `[[acting]]` and `[[looking]]` are filled in by [`playbook`].
 const AGENT_PLAYBOOK: &str = r#"How to work:
 - Do only what the goal asks. Never open an app the user did not ask for or the task does not need.
 - Websites: open_url with the full address. It opens the user's default browser. Never start a browser with open_application to visit a site, and never type a URL by hand.
 - Apps: open_application with the app the user named, then wait 1000-2000 ms. If the app is already open, use list_windows and focus_window instead of starting another copy.
 - Typing: type_text goes to whatever has keyboard focus, so focus the right window and field first, in the same batch. Type the full text in one type_text call, with plain characters.
 - Prefer the keyboard: shortcuts and Tab are faster and more reliable than clicks.
-- Clicking: use click_on for every click you can describe; it finds and clicks the target in one action and can go anywhere in a batch, for example click_on, type_text, press_keys. Describe the target by its exact visible text or label first, then its role: "Save button", "Search box", "Downloads link". For an icon without text, use its tooltip name ("Settings button"). Use click with u, v only when click_on could not find it; a click, drag, scroll or pointer move with coordinates only runs as the first action of a batch.
+[[acting]]
 - Tools named mcp__* act directly on an app or service. When one can do a step (read or write a file, query or update a service), use it instead of driving the screen: it is faster and more reliable. Fall back to the screen only when no tool covers the step.
 - Showing rather than doing: when the goal is to show the user where something is or how to do it, draw on the target instead of clicking it. Prefer a point shape: Hamnava's own pointer glides to it like a person showing the way. Use circle, box or arrow only to frame an area. Give every shape that marks a control a target with its visible text and role ("Extensions button") instead of guessing u, v: Hamnava finds it and places the shape exactly. Only mark what is visible in the latest screenshot; for steps behind a menu that is not open yet, mark the first step and say the rest in words.
 - **Explaining with a picture:** When a 3D model or a sketch explains something better than words (e.g. "show me how an engine works"), use canvas. The purpose is to teach through visuals, not merely to create an illustration. Choose one mode for the whole answer: `3d` for physical things (machines, the solar system, molecules, buildings), `2d` for diagrams, flows, systems, processes and graphs.
@@ -736,12 +737,34 @@ const AGENT_PLAYBOOK: &str = r#"How to work:
   The goal is not to make the most complicated visual possible. It is to make the concept immediately understandable.
 - Design and canvas apps (Figma, Paint, whiteboards): pick tools with their shortcuts (Figma: R rectangle, F frame, T text, V move), then drag on the canvas to create shapes.
 - Batches end after observe, list_windows, read_clipboard, recall, ask_user and done, because you need their result; put them last.
-- A screenshot follows every batch that changes the screen, so batch boldly: plan as many steps as you can predict, and correct course next turn. Use observe only when none is attached.
-- Some actions need the user's permission first. Hamnava asks and waits for the answer itself; a step marked "approved by user, running" is going ahead, so never wait, observe or replan to work around a permission.
+[[looking]]- Some actions need the user's permission first. Hamnava asks and waits for the answer itself; a step marked "approved by user, running" is going ahead, so never wait, observe or replan to work around a permission.
 - If an action failed, do not repeat it unchanged: try another way or ask_user.
 - Before each plan, compare the new screenshot with your goal. If an earlier action already worked, do not do it again. If something is still opening or loading, wait 1000-3000 ms instead of redoing it.
 - Check the screenshot before calling done; call done with a one-line summary as soon as the goal is achieved, or when it cannot be.
 - If you cannot make tool calls, reply with only a JSON array of actions instead, for example: [{"tool": "open_url", "input": {"url": "https://example.com"}}, {"tool": "wait", "input": {"ms": 1500}}]"#;
+
+/// How to act on an app by its controls, where the platform can read them.
+const CONTROL_LINES: &str = r#"- Using an app: act on controls, not on pixels. use_control presses, fills, toggles or selects one by its number (#63) or by its exact visible name and role ("Save button"). "Screen now" shows the part of the window that matters; use find_control to search the rest and show_part to open another part.
+- Sequences: plan the whole task in one batch and put wait_for after a step that opens or changes something, for example use_control "Save as menu item" press, wait_for "File name edit" appears, use_control "File name edit" fill, use_control "Save button" press, wait_for "Save as dialog" gone.
+- "confirmed" means Hamnava read the result back. "sent" means it did not: check "Screen now" or wait_for before you say it worked.
+- If several controls match, pick one by its number. Use click_on for something without a control, click with u, v last. Use observe only for pictures, colours, layout, or when "Screen now" is missing or says an area cannot be read."#;
+
+/// How to act on an app from screenshots, where its controls cannot be read.
+const CLICKING_LINE: &str = r#"- Clicking: use click_on for every click you can describe; it finds and clicks the target in one action and can go anywhere in a batch, for example click_on, type_text, press_keys. Describe the target by its exact visible text or label first, then its role: "Save button", "Search box", "Downloads link". For an icon without text, use its tooltip name ("Settings button"). Use click with u, v only when click_on could not find it; a click, drag, scroll or pointer move with coordinates only runs as the first action of a batch."#;
+const SCREENSHOT_LINE: &str = "- A screenshot follows every batch that changes the screen, so batch boldly: plan as many steps as you can predict, and correct course next turn. Use observe only when none is attached.\n";
+
+/// The playbook for the tools this run has: controls before screenshots,
+/// unless `use_control` is hidden.
+fn playbook(disabled: &[String]) -> String {
+    let (acting, looking) = if disabled.iter().any(|tool| tool == "use_control") {
+        (CLICKING_LINE, SCREENSHOT_LINE)
+    } else {
+        (CONTROL_LINES, "")
+    };
+    AGENT_PLAYBOOK
+        .replace("[[acting]]", acting)
+        .replace("[[looking]]", looking)
+}
 
 /// What differs on this computer from the playbook's defaults.
 const AGENT_PLATFORM: &str = if cfg!(target_os = "macos") {
@@ -888,8 +911,9 @@ pub fn system_prompt(screen: Screen, prompt: &PromptConfig) -> String {
 #[must_use]
 pub fn agent_system_prompt(prompt: &PromptConfig, disabled_tools: &[String]) -> String {
     let mut core = format!(
-        "{AGENT_CORE}\n\n{}\n\n{AGENT_PLAYBOOK}\n\n{TEAMWORK_GUIDANCE}",
-        tool_reference(AgentRole::Main, disabled_tools)
+        "{AGENT_CORE}\n\n{}\n\n{}\n\n{TEAMWORK_GUIDANCE}",
+        tool_reference(AgentRole::Main, disabled_tools),
+        playbook(disabled_tools)
     );
     if !AGENT_PLATFORM.is_empty() {
         core.push_str("\n\n");
@@ -1068,10 +1092,46 @@ mod tests {
     fn prompts_push_pointing_click_on_labels_and_mcp_tools() {
         let ask = system_prompt(Screen::Full { pointing: true }, &PromptConfig::default());
         assert!(ask.contains("Point by default"));
-        let agent = agent_system_prompt(&PromptConfig::default(), &[]);
+        let agent = agent_system_prompt(&PromptConfig::default(), &["use_control".into()]);
         assert!(agent.contains("exact visible text or label"));
         assert!(agent.contains("instead of driving the screen"));
         assert!(agent.contains("Prefer a point shape"));
+    }
+
+    #[test]
+    fn the_playbook_teaches_controls_before_screenshots() {
+        let prompt = agent_system_prompt(&PromptConfig::default(), &[]);
+        let controls = prompt.find("act on controls, not on pixels").unwrap();
+        assert!(controls < prompt.find("Use observe only for pictures").unwrap());
+        for line in ["wait_for \"Save as dialog\" gone", "\"confirmed\" means"] {
+            assert!(prompt.contains(line), "{line}");
+        }
+        assert!(!prompt.contains("- Clicking: use click_on"));
+        assert!(!prompt.contains("A screenshot follows every batch"));
+        assert!(!prompt.contains("[[acting]]") && !prompt.contains("[[looking]]"));
+    }
+
+    #[test]
+    fn the_playbook_keeps_the_old_lines_where_controls_are_hidden() {
+        let hidden = [
+            "find_control",
+            "show_part",
+            "use_control",
+            "wait_for",
+            "system_command",
+        ]
+        .map(String::from);
+        let prompt = agent_system_prompt(&PromptConfig::default(), &hidden);
+        assert!(prompt.contains("\n- Clicking: use click_on for every click you can describe;"));
+        assert!(prompt.contains(
+            "put them last.\n- A screenshot follows every batch that changes the screen, so batch \
+             boldly: plan as many steps as you can predict, and correct course next turn. Use \
+             observe only when none is attached.\n- Some actions need"
+        ));
+        for name in hidden.iter().map(String::as_str).chain(["Screen now"]) {
+            assert!(!prompt.contains(name), "{name}");
+        }
+        assert!(!prompt.contains("[[acting]]") && !prompt.contains("[[looking]]"));
     }
 
     #[test]
