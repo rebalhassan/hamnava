@@ -1,0 +1,308 @@
+//! One thread that owns every live control, and runs one job at a time.
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{sync_channel, SyncSender, TrySendError},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
+
+use hamnava_platform::PlatformError;
+use tokio::sync::{oneshot, Semaphore};
+
+type Job<S> = Box<dyn FnOnce(&mut S) + Send>;
+
+/// Why a job has no result.
+#[derive(Debug)]
+pub(super) enum Failure {
+    /// It did not run, or it ran and failed with this reason.
+    Refused(PlatformError),
+    /// The wait ended before the job acted, and now it will not.
+    TimedOut,
+    /// The job was acting when the wait ended. What it did is not known.
+    Unfinished,
+}
+
+/// What a job knows of its caller. Whoever takes the one claim first decides:
+/// the job acts, or the caller leaves and the job must not act any more.
+#[derive(Default)]
+pub(super) struct Caller(Arc<AtomicBool>);
+
+impl Caller {
+    /// Whether the caller has left, for a job that has not begun to act.
+    pub(super) fn gone(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    /// Call this right before the one step that changes something. False means
+    /// that the caller has left: change nothing.
+    pub(super) fn begin_action(&self) -> bool {
+        !self.0.swap(true, Ordering::AcqRel)
+    }
+}
+
+/// The caller's side. Dropping its future, as a stopped run does, leaves too.
+struct Waiting(Arc<AtomicBool>);
+
+impl Waiting {
+    /// Whether the job had not begun to act.
+    fn leave(&self) -> bool {
+        !self.0.swap(true, Ordering::AcqRel)
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.leave();
+    }
+}
+
+/// Runs jobs on one thread, which starts with the first job and ends when this
+/// is dropped. `S` is built, used and dropped on that thread only.
+pub(super) struct Worker<S> {
+    jobs: Mutex<Option<SyncSender<Job<S>>>>,
+    /// Held from the moment a job is accepted until it has returned, so a stuck
+    /// app makes later jobs fail at once instead of queueing behind it.
+    free: Arc<Semaphore>,
+}
+
+impl<S: Default + 'static> Worker<S> {
+    pub(super) fn new() -> Self {
+        Self {
+            jobs: Mutex::new(None),
+            free: Arc::new(Semaphore::new(1)),
+        }
+    }
+
+    /// Runs `job` and waits at most `wait` for its result. A job that changes
+    /// something asks its [`Caller`] right before it does.
+    pub(super) async fn run<T: Send + 'static>(
+        &self,
+        wait: Duration,
+        job: impl FnOnce(&mut S, &Caller) -> Result<T, PlatformError> + Send + 'static,
+    ) -> Result<T, Failure> {
+        let permit = Arc::clone(&self.free)
+            .try_acquire_owned()
+            .map_err(|_| Failure::Refused(busy()))?;
+        let (reply, answer) = oneshot::channel();
+        let caller = Caller::default();
+        let waiting = Waiting(Arc::clone(&caller.0));
+        self.submit(Box::new(move |state| {
+            if caller.gone() {
+                return;
+            }
+            let result = job(state, &caller);
+            // Free before replying: the caller's next job must not look busy.
+            drop(permit);
+            let _ = reply.send(result);
+        }))
+        .map_err(Failure::Refused)?;
+        match tokio::time::timeout(wait, answer).await {
+            Ok(Ok(result)) => result.map_err(Failure::Refused),
+            _ if waiting.leave() => Err(Failure::TimedOut),
+            _ => Err(Failure::Unfinished),
+        }
+    }
+
+    fn submit(&self, job: Job<S>) -> Result<(), PlatformError> {
+        let mut jobs = self.jobs.lock().map_err(|_| stopped())?;
+        let job = match jobs.as_ref() {
+            Some(sender) => match sender.try_send(job) {
+                Ok(()) => return Ok(()),
+                Err(TrySendError::Full(_)) => return Err(busy()),
+                // A crashed job ended the thread: start a new one.
+                Err(TrySendError::Disconnected(job)) => job,
+            },
+            None => job,
+        };
+        let (sender, receiver) = sync_channel::<Job<S>>(1);
+        // Not joined on drop: a stuck app could hold that up. The closed channel
+        // ends the thread, and UI Automation's own deadlines bound its last call.
+        std::thread::Builder::new()
+            .name("hamnava-controls".into())
+            .spawn(move || {
+                let mut state = S::default();
+                while let Ok(job) = receiver.recv() {
+                    job(&mut state);
+                }
+            })?;
+        sender.try_send(job).map_err(|_| stopped())?;
+        *jobs = Some(sender);
+        drop(jobs);
+        Ok(())
+    }
+}
+
+fn busy() -> PlatformError {
+    PlatformError::Unavailable("controls are busy".into())
+}
+
+fn stopped() -> PlatformError {
+    PlatformError::Unavailable("the controls reader stopped".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{atomic::AtomicUsize, mpsc};
+
+    const LONG: Duration = Duration::from_secs(5);
+
+    fn worker() -> Worker<()> {
+        Worker::new()
+    }
+
+    #[tokio::test]
+    async fn jobs_run_one_after_another_on_one_thread() {
+        let worker: Worker<Vec<std::thread::ThreadId>> = Worker::new();
+        for expected in 1..=20 {
+            let ids = worker
+                .run(LONG, |ids, _| {
+                    ids.push(std::thread::current().id());
+                    Ok(ids.clone())
+                })
+                .await
+                .unwrap();
+            assert_eq!(ids.len(), expected);
+            assert!(ids.iter().all(|id| id == &ids[0]));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_busy_worker_refuses_a_second_job() {
+        let worker = worker();
+        let (release, held) = mpsc::channel::<()>();
+        let slow = worker
+            .run(Duration::from_millis(50), move |(), _| {
+                let _ = held.recv();
+                Ok(())
+            })
+            .await;
+        // The caller stopped waiting, but the app still has not answered.
+        assert!(matches!(slow, Err(Failure::TimedOut)));
+        let ran = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&ran);
+        let second = worker
+            .run(LONG, move |(), _| {
+                count.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+            .await;
+        assert!(
+            matches!(second, Err(Failure::Refused(PlatformError::Unavailable(reason))) if reason == "controls are busy")
+        );
+        release.send(()).unwrap();
+        while matches!(
+            worker.run(LONG, |(), _| Ok(())).await,
+            Err(Failure::Refused(_))
+        ) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(ran.load(Ordering::SeqCst), 0, "a refused job never runs");
+    }
+
+    /// A job that looks things up until its caller has gone, then tries to act.
+    /// Reports whether it was allowed to.
+    fn slow_lookup(
+        report: mpsc::Sender<bool>,
+    ) -> impl FnOnce(&mut (), &Caller) -> Result<(), PlatformError> + Send {
+        move |(), caller| {
+            while !caller.gone() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let _ = report.send(caller.begin_action());
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_wait_that_ends_before_the_action_prevents_it() {
+        let worker = worker();
+        let (report, acted) = mpsc::channel();
+        let result = worker
+            .run(Duration::from_millis(30), slow_lookup(report))
+            .await;
+        assert!(matches!(result, Err(Failure::TimedOut)));
+        assert!(!acted.recv_timeout(LONG).unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_wait_that_ends_after_the_action_began_is_unfinished() {
+        let worker = worker();
+        let (release, held) = mpsc::channel::<()>();
+        let result = worker
+            .run(Duration::from_millis(200), move |(), caller| {
+                assert!(caller.begin_action());
+                let _ = held.recv();
+                Ok(())
+            })
+            .await;
+        assert!(matches!(result, Err(Failure::Unfinished)));
+        release.send(()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_dropped_caller_prevents_the_action() {
+        let worker = worker();
+        let (report, acted) = mpsc::channel();
+        {
+            let run = worker.run(LONG, slow_lookup(report));
+            // A stopped run drops the future while the job looks things up.
+            assert!(tokio::time::timeout(Duration::from_millis(30), run)
+                .await
+                .is_err());
+        }
+        assert!(!acted.recv_timeout(LONG).unwrap());
+    }
+
+    #[tokio::test]
+    async fn an_action_in_time_is_allowed_once() {
+        let allowed = worker()
+            .run(LONG, |(), caller| {
+                Ok([caller.begin_action(), caller.begin_action()])
+            })
+            .await
+            .unwrap();
+        assert_eq!(allowed, [true, false]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_job_keeps_its_reason_and_a_crashed_one_is_replaced() {
+        let worker = worker();
+        let failed: Result<(), _> = worker
+            .run(LONG, |(), _| Err(PlatformError::Unavailable("gone".into())))
+            .await;
+        assert!(
+            matches!(failed, Err(Failure::Refused(PlatformError::Unavailable(r))) if r == "gone")
+        );
+        let crashed: Result<(), _> = worker.run(LONG, |(), _| panic!("test crash")).await;
+        assert!(matches!(crashed, Err(Failure::TimedOut)));
+        while worker.run(LONG, |(), _| Ok(())).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn dropping_the_source_ends_the_thread() {
+        static ENDED: AtomicBool = AtomicBool::new(false);
+        #[derive(Default)]
+        struct Flag;
+        impl Drop for Flag {
+            fn drop(&mut self) {
+                ENDED.store(true, Ordering::SeqCst);
+            }
+        }
+        let worker: Worker<Flag> = Worker::new();
+        worker.run(LONG, |_, _| Ok(())).await.unwrap();
+        assert!(!ENDED.load(Ordering::SeqCst));
+        drop(worker);
+        for _ in 0..500 {
+            if ENDED.load(Ordering::SeqCst) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the thread still runs");
+    }
+}
