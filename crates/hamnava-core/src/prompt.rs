@@ -773,7 +773,7 @@ const CONTROL_LINES: [(&str, &str); 13] = [
         r#"- Using an app: act on controls, not on pixels. use_control presses, fills, toggles or selects one by its number (#63) or by its exact visible name and role ("Save button"). "Screen now" shows the part of the window that matters; use find_control to search the rest and show_part to open another part.
 - Sequences: plan the whole task in one batch and put wait_for after a step that opens or changes something, for example use_control "Save as menu item" press, wait_for "File name edit" appears, use_control "File name edit" fill, use_control "Save button" press, wait_for "Save as dialog" gone.
 - "confirmed" means Hamnava read the result back. "sent" means it did not: check "Screen now" or wait_for before you say it worked.
-- If several controls match, pick one by its number. Use click_on for something without a control, click with u, v last. A click, drag, scroll or pointer move with coordinates only runs as the first action of a batch.
+- If several controls match, pick one by its number. Use click_on for something without a control; it can go anywhere in a batch. Use click with u, v only as a last resort. A click, drag, scroll or pointer move with coordinates only runs as the first action of a batch.
 - Use observe only for pictures, colours, layout or coordinates, or when "Screen now" is missing or says an area cannot be read."#,
     ),
     (
@@ -794,7 +794,7 @@ const CONTROL_LINES: [(&str, &str); 13] = [
     ),
     (
         "- Check the screenshot before calling done",
-        r#"- Before done, check the result: "confirmed", "Screen now" or an attached screenshot is enough proof, so do not observe just to finish. Call done with a one-line summary as soon as the goal is achieved, or when it cannot be."#,
+        r#"- Before done, check the result: "confirmed", a wait_for that succeeded, "Screen now" or an attached screenshot is enough proof, so do not observe just to finish. Call done with a one-line summary as soon as the goal is achieved, or when it cannot be."#,
     ),
     (
         "- If you cannot make tool calls",
@@ -1187,6 +1187,9 @@ mod tests {
             "with coordinates only runs as the first action of a batch",
             "Batches end after observe, find_control, show_part,",
             "do not observe just to finish",
+            "click_on for something without a control; it can go anywhere in a batch",
+            "click with u, v only as a last resort",
+            "a wait_for that succeeded",
             "A fill does not move the keyboard",
             "use wait_for instead of redoing it",
         ] {
