@@ -9,14 +9,16 @@ use accessibility_sys::{
     kAXWindowsAttribute,
 };
 use hamnava_platform::worker::Caller;
-use hamnava_platform::{ControlKey, MonitorBounds, PlatformError, WindowControls};
+use hamnava_platform::{ControlKey, PlatformError, WindowControls};
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSRunningApplication;
 
 use super::act::refusal;
 use super::registry::{exited, Registry};
 use super::roles::{is_chromium, is_password, Field, WakeWatch};
-use super::walk::{clip_from, label_of, Entry, Facts, Found, Look, Place, Reading, Source, Value};
+use super::walk::{
+    clip_from, label_of, mark_equal_rows, Entry, Facts, Found, Look, Place, Reading, Source, Value,
+};
 use crate::ax::{frame, is_own, require_permission, within, Attribute, Element, MESSAGING_TIMEOUT};
 use crate::frame::Frame;
 use crate::geometry::displays;
@@ -356,6 +358,31 @@ struct Known {
     places: HashMap<ControlKey, Place>,
 }
 
+/// One pass over a window.
+struct Pass {
+    found: Found,
+    title: String,
+    window_ms: u32,
+    menu_ms: u32,
+}
+
+/// Says what of a pass cost the time.
+fn note_time(pass: &Result<Pass, PlatformError>) {
+    if let Ok(Pass {
+        found,
+        window_ms,
+        menu_ms,
+        ..
+    }) = pass
+    {
+        let controls = found.nodes.len();
+        tracing::debug!(window_ms, menu_ms, controls, "one pass over a window");
+        // The live tests have nobody who listens to the log.
+        #[cfg(test)]
+        println!("one pass: window {window_ms} ms, menus {menu_ms} ms, {controls} controls");
+    }
+}
+
 /// What the controls thread keeps between jobs.
 #[derive(Default)]
 pub(super) struct Session {
@@ -400,13 +427,13 @@ impl Session {
     }
 
     /// Refuses a control in a list whose entry now shows another item than when it
-    /// was read. `bounds` is where the control is now.
+    /// was read. `frame` is where the control is now.
     pub(super) fn check_row(
         &mut self,
         window: &Window,
         element: &Element,
         place: &Place,
-        bounds: &MonitorBounds,
+        frame: Option<Frame>,
         look: &Look,
     ) -> Result<(), PlatformError> {
         let Place::Tree { row: Some(row), .. } = place else {
@@ -416,7 +443,7 @@ impl Session {
         let clip = clip_around(&entry, window.frame)?;
         let inside = is_in(element, &entry)?;
         let label = label_of(&mut self.registry, look, entry, entry_place, clip);
-        if inside && row.is_still(label.as_deref(), bounds) {
+        if inside && row.is_still(label.as_deref(), frame) {
             Ok(())
         } else {
             Err(unavailable(
@@ -461,6 +488,7 @@ impl Session {
         let begun = Instant::now();
         let menu_time = if wakes { FIRST_MENU_TIME } else { MENU_TIME };
         let mut last = self.snapshot(&target, menu_time);
+        note_time(&last);
         if wakes {
             let mut watch = WakeWatch::new(target.app.chromium);
             let mut switched = false;
@@ -469,7 +497,7 @@ impl Session {
             // counts, not an old one that was kept.
             let mut answered = last.is_ok();
             loop {
-                if let (true, Ok((found, _))) = (answered, &last) {
+                if let (true, Ok(Pass { found, .. })) = (answered, &last) {
                     if watch.settled(found.nodes.len(), found.page) {
                         break;
                     }
@@ -477,7 +505,7 @@ impl Session {
                 if begun.elapsed() >= WAKE_TIME {
                     break;
                 }
-                let page = last.as_ref().is_ok_and(|(found, _)| found.page);
+                let page = last.as_ref().is_ok_and(|pass| pass.found.page);
                 if target.app.chromium && !page && !switched && begun.elapsed() >= SWITCH_AFTER {
                     switched = true;
                     // Apps that do not know it say so, and nothing is lost.
@@ -491,6 +519,7 @@ impl Session {
                 }
                 // Keep what we have when the app is too busy waking up to answer.
                 let again = self.snapshot(&target, menu_time);
+                note_time(&again);
                 answered = again.is_ok();
                 if answered || last.is_err() {
                     last = again;
@@ -500,7 +529,7 @@ impl Session {
                 self.woken.insert(process);
             }
         }
-        let (found, title) = last?;
+        let Pass { found, title, .. } = last?;
         self.registry
             .keep_only(&found.places.keys().cloned().collect());
         self.note_processes();
@@ -528,12 +557,7 @@ impl Session {
     }
 
     /// The controls on the screen now, and the window's title.
-    fn snapshot(
-        &mut self,
-        target: &Target,
-        menu_time: Duration,
-    ) -> Result<(Found, String), PlatformError> {
-        #[cfg(test)]
+    fn snapshot(&mut self, target: &Target, menu_time: Duration) -> Result<Pass, PlatformError> {
         let begun = Instant::now();
         let pid = target.window.pid;
         let deadline = within(READ_TIME);
@@ -556,7 +580,6 @@ impl Session {
             reading.tree(root, TREE, None);
         }
         // With time of its own, so that a slow window does not cost the menus.
-        #[cfg(test)]
         let window_ms = millis(begun);
         let bar = app
             .until(within(menu_time), MESSAGING_TIMEOUT)?
@@ -567,17 +590,15 @@ impl Session {
             Err(_) => reading.missed(),
         }
         let found = reading.finish();
-        // For the live tests: what of a read costs the time.
-        #[cfg(test)]
-        println!(
-            "one pass: window {window_ms} ms, menus {} ms, {} controls",
-            millis(begun) - window_ms,
-            found.nodes.len()
-        );
         if found.nodes.is_empty() {
             return Err(unavailable("the window shows no controls"));
         }
-        Ok((found, title.unwrap_or_else(|| target.window.title.clone())))
+        Ok(Pass {
+            found,
+            title: title.unwrap_or_else(|| target.window.title.clone()),
+            window_ms,
+            menu_ms: millis(begun).saturating_sub(window_ms),
+        })
     }
 
     /// Reads one control and what is inside it.
@@ -619,6 +640,7 @@ impl Session {
         self.note_processes();
         if let Some(known) = self.known.as_mut() {
             known.places.extend(found.places);
+            mark_equal_rows(&mut known.places);
         }
         Ok(WindowControls {
             window_id: window_id.to_owned(),

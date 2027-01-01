@@ -84,6 +84,20 @@ fn has_to_be_typed(place: &Place, verb: ControlVerb) -> bool {
     verb == ControlVerb::Fill && matches!(place, Place::Tree { web: true, .. })
 }
 
+/// Whether the action may be done here, or else is left to mouse and keyboard.
+/// They would hit the wrong item as well, so `same_row` is asked before either.
+fn allowed(
+    node: &ControlNode,
+    target: &ControlTarget,
+    verb: ControlVerb,
+    place: &Place,
+    same_row: impl FnOnce() -> Result<(), PlatformError>,
+) -> Result<bool, PlatformError> {
+    let offered = check(node, target, verb)?;
+    same_row()?;
+    Ok(offered && !has_to_be_typed(place, verb))
+}
+
 fn same_text(one: &str, other: &str) -> bool {
     let plain = |text: &str| text.replace("\r\n", "\n").replace('\r', "\n");
     plain(one) == plain(other)
@@ -223,10 +237,7 @@ mod native {
 
     use super::super::read::{check_process, look, open_window, Session};
     use super::super::walk::{describe, Described, Place};
-    use super::{
-        check, confirm, filled, has_to_be_typed, once, step, toggled, unavailable, unsure, Step,
-        Ways,
-    };
+    use super::{allowed, confirm, filled, once, step, toggled, unavailable, unsure, Step, Ways};
     use crate::ax::{require_permission, within, Element, MESSAGING_TIMEOUT};
     use crate::undone::Undone;
     use crate::windows_list::{listed, on_screen, Window};
@@ -263,10 +274,10 @@ mod native {
         let look = look()?;
         let seen =
             describe(&element, &place, &look).ok_or_else(|| unavailable("that control is gone"))?;
-        if !check(&seen.node, target, verb)? || has_to_be_typed(&place, verb) {
+        let same_row = || session.check_row(&window, &element, &place, seen.frame, &look);
+        if !allowed(&seen.node, target, verb, &place, same_row)? {
             return Ok(ActOutcome::Unsupported);
         }
-        session.check_row(&window, &element, &place, &seen.node.bounds, &look)?;
         if !matches!(place, Place::Tree { .. }) {
             check_main(&window)?;
         }
@@ -559,6 +570,25 @@ mod tests {
         assert!(check(&field, &meant, ControlVerb::Focus).unwrap());
         field.enabled = false;
         assert!(check(&field, &meant, ControlVerb::Focus).is_err());
+    }
+
+    #[test]
+    fn a_changed_row_is_refused_before_anything_is_left_to_typing() {
+        let fill = ControlVerb::Fill;
+        let field = node(ControlRole::Edit, "Note", vec![fill]);
+        let meant = target(ControlRole::Edit, "Note");
+        let in_page = Place::Tree {
+            parent: None,
+            web: true,
+            row: None,
+        };
+        let allowed =
+            |verb, row: Result<(), PlatformError>| allowed(&field, &meant, verb, &in_page, || row);
+        let changed = || Err(unavailable("the list has changed"));
+        assert!(!allowed(fill, Ok(())).unwrap(), "typed");
+        assert!(!allowed(ControlVerb::Press, Ok(())).unwrap(), "clicked");
+        assert!(allowed(fill, changed()).is_err());
+        assert!(allowed(ControlVerb::Press, changed()).is_err());
     }
 
     #[test]
