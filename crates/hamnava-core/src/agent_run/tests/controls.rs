@@ -415,6 +415,10 @@ fn with(
     nodes
 }
 
+fn typed_over() -> String {
+    format!("editor:{}", super::super::controls::act::SELECT_ALL)
+}
+
 fn use_control(target: &str, action: &str) -> (&'static str, serde_json::Value) {
     ("use_control", json!({"target": target, "action": action}))
 }
@@ -855,7 +859,9 @@ async fn a_covered_control_is_not_clicked() {
 async fn a_field_is_typed_into_only_when_it_has_the_keyboard() {
     let focused = with(app(), |nodes| nodes[5].focused = true);
     for (nodes, typed) in [(focused, true), (app(), false)] {
-        let fake = FakeControls::of(nodes).acting(Ok(ActOutcome::Unsupported));
+        let fake = FakeControls::of(nodes)
+            .acting(Ok(ActOutcome::Unsupported))
+            .acting(Ok(ActOutcome::Confirmed));
         let run = steps(fake, vec![fill("File name", "a.txt")]).await;
         let keys: Vec<_> = run
             .run
@@ -864,11 +870,11 @@ async fn a_field_is_typed_into_only_when_it_has_the_keyboard() {
             .filter(|event| event.starts_with("editor:"))
             .collect();
         if typed {
-            assert_eq!(keys, ["editor:Ctrl+A", "editor:a.txt"]);
-            assert!(run.outcome(0).contains("sent: filled #6"));
+            assert_eq!(keys, [&typed_over(), "editor:a.txt"]);
+            assert!(run.outcome(0).contains("sent: typed, not confirmed: #6"));
         } else {
             assert_eq!(keys.len(), 0);
-            assert!(run.outcome(0).contains("not filled"));
+            assert!(run.outcome(0).contains("Nothing was typed"));
         }
     }
 }
@@ -876,7 +882,9 @@ async fn a_field_is_typed_into_only_when_it_has_the_keyboard() {
 #[tokio::test]
 async fn the_keyboard_must_be_in_the_field_on_a_native_desktop() {
     // The focused element has the identity 1, which is not the field.
-    let mut fake = FakeControls::of(app()).acting(Ok(ActOutcome::Unsupported));
+    let mut fake = FakeControls::of(app())
+        .acting(Ok(ActOutcome::Unsupported))
+        .acting(Ok(ActOutcome::Confirmed));
     fake.hit = Some(app()[5].bounds);
     let run = run_batches(
         fake,
@@ -885,7 +893,7 @@ async fn the_keyboard_must_be_in_the_field_on_a_native_desktop() {
         vec![vec![fill("File name", "a.txt")]],
     )
     .await;
-    assert_eq!(run.clicks(), 1);
+    assert_eq!(run.acts().len(), 2);
     assert!(!run
         .run
         .events

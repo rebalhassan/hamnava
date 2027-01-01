@@ -27,6 +27,13 @@ const NOTICED: Duration = Duration::from_millis(150);
 /// How often the mouse is looked at during a wait.
 const MOUSE_LOOK: Duration = Duration::from_millis(50);
 
+/// Selects all text in a field. On macOS, Ctrl+A only goes to its start.
+pub(in crate::agent_run) const SELECT_ALL: &str = if cfg!(target_os = "macos") {
+    "Super+A"
+} else {
+    "Ctrl+A"
+};
+
 const NO_INPUT: &str = "this platform cannot inject input";
 const NO_CONTROLS: &str = "app controls are not available on this system";
 
@@ -117,7 +124,6 @@ impl Actuator {
             return Err("That may be a password field. Hamnava never fills those.".into());
         }
         // The window can have changed while the control was looked for.
-        self.check_mouse().await?;
         self.safety
             .guard_control(call, Some(&aim.window.id))
             .await?;
@@ -178,8 +184,7 @@ impl Actuator {
         }
     }
 
-    /// Clicks into a field, checks that it has the keyboard, and types over
-    /// what is in it.
+    /// Gives a field the keyboard, checks that, and types over what is in it.
     async fn fill_by_typing(&self, aim: &Aim, text: &str) -> Result<Done, String> {
         let controls = self.controls.as_ref().ok_or(NO_CONTROLS)?;
         // Enter or Tab would leave the field, or send what is in it.
@@ -188,23 +193,37 @@ impl Actuator {
                 "this field cannot be filled directly; type it in parts. Nothing was done.".into(),
             );
         }
-        self.click_control(aim).await?;
-        let clicked = |reason: String| format!("The field was clicked, but not filled: {reason}");
+        let not_typed = |reason: String| format!("Nothing was typed into the field: {reason}");
+        // The platform checks that the field and its row are still the same.
+        let focus = ToolCall::UseControl {
+            target: aim.id.to_string(),
+            action: ControlAction::Focus,
+            text: None,
+        };
+        self.check_mouse().await.map_err(not_typed)?;
+        self.safety
+            .guard_control(&focus, Some(&aim.window.id))
+            .await
+            .map_err(not_typed)?;
+        let focused = controls.act(aim, ControlVerb::Focus, None).await;
+        if focused.map_err(not_typed)? != ActOutcome::Confirmed {
+            return Err(not_typed("it may not have the keyboard.".into()));
+        }
         tokio::time::sleep(super::REACT).await;
         let keyboard = self
             .safety
             .capture_keyboard_target(aim.window.id.clone())
             .await
-            .map_err(clicked)?;
+            .map_err(not_typed)?;
         if !controls.has_keyboard(aim, &keyboard.focus_id).await {
-            return Err(clicked(
-                "it is not certain that it has the keyboard. Nothing was typed.".into(),
+            return Err(not_typed(
+                "it is not certain that it has the keyboard.".into(),
             ));
         }
         let select = ToolCall::PressKeys {
-            chord: "Ctrl+A".into(),
+            chord: SELECT_ALL.into(),
         };
-        self.input(&select, &keyboard).await.map_err(clicked)?;
+        self.input(&select, &keyboard).await.map_err(not_typed)?;
         let replace = if text.is_empty() {
             ToolCall::PressKeys {
                 chord: "Delete".into(),
@@ -213,26 +232,37 @@ impl Actuator {
             ToolCall::TypeText { text: text.into() }
         };
         self.input(&replace, &keyboard).await.map_err(|reason| {
-            format!("The field may have only part of the text: {reason} Look at it first.")
+            format!("The field may hold only a part of the text: {reason} Look at it first.")
         })?;
         tokio::time::sleep(super::REACT).await;
         let filled = controls.read_back(aim).await.is_some_and(|control| {
             value_is_known(&control) && control.node.value.as_deref() == Some(text)
         });
-        Ok(Done {
-            outcome: if filled {
-                ActOutcome::Confirmed
-            } else {
-                ActOutcome::Sent
-            },
-            what: "filled",
+        Ok(if filled {
+            Done {
+                outcome: ActOutcome::Confirmed,
+                what: "filled",
+            }
+        } else {
+            Done {
+                outcome: ActOutcome::Sent,
+                what: "typed, not confirmed:",
+            }
         })
     }
 
     /// Clicks the middle of a control that was just read.
     async fn click_control(&self, aim: &Aim) -> Result<(), String> {
-        let click = self.click_at(aim.node.bounds).await?;
-        if !self.may_click(self.hit(aim).await) {
+        // The app was asked in between, and a list may have moved on. Lines of
+        // a picture are not in a read.
+        let now = if aim.is_line() {
+            aim.clone()
+        } else {
+            let controls = self.controls.as_ref().ok_or(NO_CONTROLS)?;
+            self.unless_taken(controls.same_again(aim)).await?
+        };
+        let click = self.click_at(now.node.bounds).await?;
+        if !self.may_click(self.hit(&now).await) {
             return Err("Something else may be in front of that control. Nothing was done.".into());
         }
         self.click_in(&click, &aim.window.id).await
@@ -314,7 +344,10 @@ impl Actuator {
         tokio::pin!(work);
         loop {
             tokio::select! {
-                done = &mut work => return done,
+                done = &mut work => {
+                    self.check_mouse().await?;
+                    return done;
+                }
                 () = tokio::time::sleep(MOUSE_LOOK) => self.check_mouse().await?,
             }
         }

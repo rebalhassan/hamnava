@@ -6,7 +6,7 @@
 // The state is one lock for a whole look at a window, waits included.
 #![allow(clippy::significant_drop_tightening)]
 
-mod act;
+pub(super) mod act;
 mod front;
 mod names;
 mod place;
@@ -99,6 +99,7 @@ impl State {
 }
 
 /// A control that was just read, and the window it is in.
+#[derive(Clone)]
 struct Aim {
     window: FrontWindow,
     id: ControlId,
@@ -467,6 +468,23 @@ impl Controls {
         state.map.get(aim.id).cloned()
     }
 
+    /// The same control after a new read, as it is now. An error when another
+    /// one took its place, such as in a list that uses its rows again.
+    async fn same_again(&self, aim: &Aim) -> Result<Aim, String> {
+        const CHANGED: &str = "That control changed meanwhile. Nothing was clicked.";
+        let mut state = self.state.lock().await;
+        self.refresh(&mut state, &aim.window.id, None).await?;
+        let now = state
+            .map
+            .get(aim.id)
+            .filter(|now| is_same(now, aim) && now.node.enabled)
+            .ok_or(CHANGED)?;
+        Ok(Aim {
+            node: now.node.clone(),
+            ..aim.clone()
+        })
+    }
+
     /// Whether the keyboard is surely in this control or in something inside
     /// it. `focus_id` is the system's identity of the focused element.
     async fn has_keyboard(&self, aim: &Aim, focus_id: &[i32]) -> bool {
@@ -479,7 +497,8 @@ impl Controls {
             return false;
         }
         let map = &state.map;
-        let mut todo: Vec<&Control> = map.get(aim.id).into_iter().collect();
+        let field = map.get(aim.id).filter(|now| is_same(now, aim));
+        let mut todo: Vec<&Control> = field.into_iter().collect();
         while let Some(control) = todo.pop() {
             if control.node.password {
                 return false;
@@ -492,6 +511,10 @@ impl Controls {
         }
         false
     }
+}
+
+fn is_same(now: &Control, aim: &Aim) -> bool {
+    now.node.role == aim.node.role && now.node.name == aim.node.name
 }
 
 fn view(state: &mut State, request: &str) -> Option<String> {

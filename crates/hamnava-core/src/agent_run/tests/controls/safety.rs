@@ -753,9 +753,11 @@ async fn nothing_is_typed_into_a_field_that_turned_into_a_password() {
     });
     let fake = FakeControls::of(app())
         .then("editor", secret)
-        .acting(Ok(ActOutcome::Unsupported));
+        .acting(Ok(ActOutcome::Unsupported))
+        .acting(Ok(ActOutcome::Confirmed));
     let run = steps(fake, vec![fill("File name", "a.txt")]).await;
-    assert_eq!(run.run.events, ["native-click"]);
+    assert_eq!(run.acts().len(), 2);
+    assert_eq!(run.run.events, [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -782,9 +784,12 @@ async fn a_value_from_before_the_typing_confirms_nothing() {
     };
     let fake = FakeControls::of(field(Some("a.txt")))
         .then("editor", field(None))
-        .acting(Ok(ActOutcome::Unsupported));
+        .acting(Ok(ActOutcome::Unsupported))
+        .acting(Ok(ActOutcome::Confirmed));
     let run = steps(fake, vec![fill("File name", "a.txt")]).await;
-    assert!(run.outcome(0).starts_with("executed: sent: filled"));
+    assert!(run
+        .outcome(0)
+        .starts_with("executed: sent: typed, not confirmed"));
 }
 
 #[tokio::test]
@@ -863,4 +868,171 @@ async fn direct_uses_count_against_the_rate_limit() {
         made += 1;
     }
     assert!((1..20).contains(&made), "{made}");
+}
+
+// Filling a field that only takes typing.
+
+fn field(change: impl Fn(&mut ControlNode)) -> Vec<ControlNode> {
+    with(app(), |nodes| {
+        nodes[5].focused = true;
+        change(&mut nodes[5]);
+    })
+}
+
+/// A field that cannot be filled directly and answers `focus` to a focus.
+fn typed_field(focus: Result<ActOutcome, String>) -> FakeControls {
+    FakeControls::of(field(|_| {}))
+        .acting(Ok(ActOutcome::Unsupported))
+        .acting(focus)
+}
+
+fn keys(run: &Run) -> Vec<&String> {
+    let all = run.run.events.iter();
+    all.filter(|event| event.starts_with("editor:")).collect()
+}
+
+#[tokio::test]
+async fn a_field_gets_the_keyboard_from_the_platform_before_typing() {
+    let run = steps(
+        typed_field(Ok(ActOutcome::Confirmed)),
+        vec![fill("File name", "a.txt")],
+    )
+    .await;
+    assert_eq!(
+        run.acts(),
+        [
+            "act:editor:Fill:File name:Some(\"a.txt\")",
+            "act:editor:Focus:File name:None"
+        ]
+    );
+    assert_eq!(keys(&run), [&typed_over(), "editor:a.txt"]);
+    // The pointer is not needed.
+    assert_eq!(run.clicks(), 0);
+}
+
+#[tokio::test]
+async fn nothing_is_typed_without_a_confirmed_focus() {
+    for focus in [
+        Ok(ActOutcome::Sent),
+        Ok(ActOutcome::Unsupported),
+        Err("that control is not there any more".into()),
+        Err(UNKNOWN.into()),
+    ] {
+        // The read says that the field is focused; that is not enough.
+        let run = steps(typed_field(focus), vec![fill("File name", "a.txt")]).await;
+        assert_eq!(keys(&run), [] as [&String; 0]);
+        assert_eq!(run.clicks(), 0);
+        assert!(
+            run.outcome(0).contains("Nothing was typed"),
+            "{}",
+            run.outcome(0)
+        );
+    }
+}
+
+/// A list with a button and a field in each row. The system keeps the
+/// elements when it uses the rows for other entries.
+fn rows(names: [&str; 2]) -> Vec<ControlNode> {
+    let mut nodes = app();
+    nodes.truncate(1);
+    nodes.push(node(10, Some(0), ControlRole::List, "People"));
+    for (key, name) in [20, 30].into_iter().zip(names) {
+        let row = nodes.len();
+        nodes.push(node(key, Some(1), ControlRole::ListItem, name));
+        nodes.push(node(key + 1, Some(row), ControlRole::Button, "Delete"));
+        nodes.push(node(key + 2, Some(row), ControlRole::Edit, "Note"));
+        nodes[row + 2].focused = key == 20;
+    }
+    nodes
+}
+
+/// A use of the button or field in the first row, which is another entry by
+/// the time the direct way has failed.
+async fn in_a_recycled_row(what: &str, step: (&str, Option<&str>)) -> Run {
+    let fake = FakeControls::of(rows(["Anna", "Bob"]))
+        .then("editor", rows(["Anna", "Bob"]))
+        .then("editor", rows(["Carl", "Dora"]))
+        .acting(Ok(ActOutcome::Unsupported))
+        .acting(Ok(ActOutcome::Confirmed));
+    // The first row's controls come first.
+    let id = if what == "Delete" { "#4" } else { "#5" };
+    let call = json!({"target": id, "action": step.0, "text": step.1});
+    run_batches(
+        fake,
+        FocusOptions::default(),
+        "editor",
+        vec![vec![find(what)], vec![("use_control", call)]],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_recycled_row_gets_no_click_and_no_text() {
+    let run = in_a_recycled_row("Delete", ("press", None)).await;
+    assert_eq!(run.acts(), ["act:editor:Press:Delete:None"]);
+    assert_eq!(run.fake.logged("move"), [] as [String; 0]);
+    assert_eq!(run.clicks(), 0);
+    let run = in_a_recycled_row("Note", ("fill", Some("a.txt"))).await;
+    assert_eq!(run.acts().len(), 2, "{}", run.outcome(1));
+    assert_eq!(keys(&run), [] as [&String; 0]);
+}
+
+#[tokio::test]
+async fn nothing_is_typed_into_a_field_that_was_renamed() {
+    let now = field(|field| field.name = "Password hint".into());
+    let fake = typed_field(Ok(ActOutcome::Confirmed)).then("editor", now);
+    let run = steps(fake, vec![fill("File name", "a.txt")]).await;
+    assert_eq!(run.acts().len(), 2);
+    assert_eq!(keys(&run), [] as [&String; 0]);
+}
+
+#[tokio::test]
+async fn typing_is_confirmed_only_by_the_field_itself() {
+    let typed = field(|field| field.value = Some("a.txt".into()));
+    // An editor shows its text in a control inside it.
+    let mut inside = field(|_| {});
+    let mut line = inside[5].clone();
+    line.key = ControlKey(vec![70]);
+    line.parent = Some(5);
+    line.role = ControlRole::Text;
+    line.name = "a.txt".into();
+    line.focused = false;
+    inside.push(line);
+    for (after, result) in [
+        (typed, "executed: confirmed: filled #6"),
+        (inside, "executed: sent: typed, not confirmed: #6"),
+        (field(|_| {}), "executed: sent: typed, not confirmed: #6"),
+    ] {
+        let fake = typed_field(Ok(ActOutcome::Confirmed))
+            .then("editor", field(|_| {}))
+            .then("editor", after);
+        let run = steps(fake, vec![fill("File name", "a.txt")]).await;
+        assert_eq!(keys(&run).len(), 2);
+        assert_eq!(run.outcome(0), result);
+    }
+}
+
+#[tokio::test]
+async fn a_control_that_changed_before_the_click_gets_none() {
+    let renamed = with(app(), |nodes| nodes[1].name = "Delete account".into());
+    let disabled = with(app(), |nodes| nodes[1].enabled = false);
+    for now in [renamed, disabled] {
+        // By its number and by its name; all are at the same place.
+        for target in ["#2", "Save"] {
+            let fake = FakeControls::of(app())
+                .then("editor", app())
+                .then("editor", now.clone())
+                .acting(Ok(ActOutcome::Unsupported));
+            let run = run_batches(
+                fake,
+                FocusOptions::default(),
+                "editor",
+                vec![vec![find("save")], vec![use_control(target, "press")]],
+            )
+            .await;
+            assert_eq!(run.acts(), ["act:editor:Press:Save:None"]);
+            assert_eq!(run.fake.logged("move"), [] as [String; 0]);
+            assert_eq!(run.clicks(), 0);
+        }
+    }
 }
