@@ -523,17 +523,16 @@ async fn taking_the_mouse_stops_a_click_that_is_looked_for_or_shown() {
 }
 
 #[tokio::test]
-async fn taking_the_mouse_while_an_action_is_tried_stops_the_click() {
-    let later = with(app(), |nodes| nodes.retain(|node| node.name != "Save"));
-    let mut fake = FakeControls::of(later)
-        .then("editor", app())
-        .acting(Ok(ActOutcome::Unsupported));
-    fake.hand = Some(Arc::new(Mutex::new((10.0, 10.0))));
-    fake.grab_at_act = true;
-    let run = steps(fake, vec![use_control("Save", "press")]).await;
-    assert_eq!(run.acts().len(), 1);
-    assert_eq!(run.fake.logged("move"), [] as [String; 0]);
-    assert_eq!(run.clicks(), 0);
+async fn taking_the_mouse_while_an_action_is_tried_stops_what_follows() {
+    for call in [use_control("Save", "press"), fill("File name", "a.txt")] {
+        let mut fake = typed_field(Ok(ActOutcome::Confirmed));
+        fake.hand = Some(Arc::new(Mutex::new((10.0, 10.0))));
+        fake.grab_at_act = true;
+        let run = steps(fake, vec![call]).await;
+        assert_eq!(run.acts().len(), 1);
+        assert_eq!(run.fake.logged("move"), [] as [String; 0]);
+        assert_eq!(run.run.events, [] as [String; 0]);
+    }
 }
 
 #[tokio::test]
@@ -927,6 +926,20 @@ async fn nothing_is_typed_without_a_confirmed_focus() {
             "{}",
             run.outcome(0)
         );
+    }
+}
+
+#[tokio::test]
+async fn a_field_behind_another_window_does_not_get_the_keyboard() {
+    for front in ["mail", "privileged"] {
+        let mut fake = with_mail()
+            .acting(Ok(ActOutcome::Unsupported))
+            .acting(Ok(ActOutcome::Confirmed));
+        fake.front_after_act = Some(front.into());
+        let run = steps(fake, vec![fill("File name", "a.txt")]).await;
+        // The direct way was tried, and nothing after it.
+        assert_eq!(run.acts().len(), 1, "{:?}", run.acts());
+        assert_eq!(run.run.events, [] as [String; 0]);
     }
 }
 
