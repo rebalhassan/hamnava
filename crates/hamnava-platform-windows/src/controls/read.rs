@@ -176,10 +176,23 @@ impl Facts {
             .unwrap_or_else(|| self.kind == UIA_EditControlTypeId)
     }
 
-    /// Only when the app said it is no password. A link's value is its
-    /// address, which nobody sees on the screen.
+    /// Only when the app said it is no password.
     fn may_read_value(&self) -> bool {
-        self.value && self.password == Some(false) && self.kind != UIA_HyperlinkControlTypeId
+        self.value && self.password == Some(false)
+    }
+
+    /// What a row knows of the value before it is read. The value of a tick box
+    /// only says whether it is ticked, and ticking it makes no other row.
+    fn row_value(&self) -> Value {
+        if !self.value {
+            Value::Without
+        } else if !self.may_read_value() {
+            Value::Closed
+        } else if self.toggle.is_some() {
+            Value::Without
+        } else {
+            Value::Unread
+        }
     }
 
     fn verbs(&self) -> Vec<ControlVerb> {
@@ -231,6 +244,27 @@ pub(super) struct Seen {
     /// The app says that this is no password field.
     pub(super) no_password: bool,
     pub(super) may_read_value: bool,
+    pub(super) row_value: Value,
+}
+
+/// The value as the map may have it. Nobody sees the address of a link on the
+/// screen, but some tables keep the text of a link here.
+fn shown(role: ControlRole, text: String) -> Option<String> {
+    (role != ControlRole::Link || !is_address(&text)).then(|| capped(text))
+}
+
+/// Whether the text begins with a scheme, such as `https:`. In "Order: Anna" a
+/// space follows, which only scripts have there.
+fn is_address(text: &str) -> bool {
+    let Some((scheme, rest)) = text.trim_start().split_once(':') else {
+        return false;
+    };
+    scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        && (rest.starts_with(|c: char| !c.is_whitespace())
+            || scheme.eq_ignore_ascii_case("javascript"))
 }
 
 fn capped(text: String) -> String {
@@ -380,6 +414,7 @@ pub(super) fn describe(element: &IUIAutomationElement) -> windows::core::Result<
     Ok(Seen {
         no_password: facts.password == Some(false),
         may_read_value: facts.may_read_value(),
+        row_value: facts.row_value(),
         node: ControlNode {
             key,
             parent: None,
@@ -745,11 +780,7 @@ impl Snapshot {
                 if seen.may_read_value {
                     self.valued.push(index);
                 }
-                self.values.push(if seen.may_read_value {
-                    Value::Unread
-                } else {
-                    Value::Without
-                });
+                self.values.push(seen.row_value);
                 self.elements.insert(seen.node.key.clone(), element.clone());
                 self.nodes.push(ControlNode {
                     parent,
@@ -777,8 +808,10 @@ impl Snapshot {
         let element = self.elements.get(&node.key);
         if let Some(Ok(text)) = element.map(|element| client.value(element)) {
             let print = Print::of(text.as_deref().unwrap_or_default());
-            node.value = text.map(capped);
-            self.set_value(at, Value::Read(print));
+            node.value = text.and_then(|text| shown(node.role, text));
+            if self.values.get(at) == Some(&Value::Unread) {
+                self.set_value(at, Value::Read(print));
+            }
         }
     }
 
@@ -812,17 +845,22 @@ impl Snapshot {
     }
 }
 
-/// Puts the nodes whose value matters most to the front.
+/// Puts the nodes whose value matters most to the front. Links come last, as a
+/// page can have hundreds of them.
 fn sort_valued(nodes: &[ControlNode], valued: &mut [usize]) {
     let mut in_parent: HashMap<Option<usize>, usize> = HashMap::new();
-    let order: HashMap<usize, (bool, usize)> = valued
+    let order: HashMap<usize, (u8, usize)> = valued
         .iter()
         .filter_map(|at| {
             let node = nodes.get(*at)?;
-            let is_field = matches!(node.role, ControlRole::Edit | ControlRole::ComboBox);
+            let rank = match node.role {
+                ControlRole::Edit | ControlRole::ComboBox => 0,
+                ControlRole::Link => 2,
+                _ => 1,
+            };
             let count = in_parent.entry(node.parent).or_default();
             *count += 1;
-            Some((*at, (!is_field, *count)))
+            Some((*at, (rank, *count)))
         })
         .collect();
     valued.sort_by_key(|at| order.get(at).copied());
@@ -1198,6 +1236,60 @@ mod tests {
     }
 
     #[test]
+    fn a_row_knows_which_values_it_misses() {
+        let cell = |kind, password| Facts {
+            password,
+            value: true,
+            ..facts(kind)
+        };
+        let item = UIA_DataItemControlTypeId;
+        assert!(facts(item).row_value() == Value::Without);
+        assert!(cell(item, Some(false)).row_value() == Value::Unread);
+        // What a link shows can be in its value alone.
+        let link = cell(UIA_HyperlinkControlTypeId, Some(false));
+        assert!(link.may_read_value());
+        assert!(link.row_value() == Value::Unread);
+        for kind in [item, UIA_EditControlTypeId, UIA_HyperlinkControlTypeId] {
+            for password in [None, Some(true)] {
+                assert!(!cell(kind, password).may_read_value());
+                assert!(cell(kind, password).row_value() == Value::Closed);
+            }
+        }
+    }
+
+    #[test]
+    fn a_tick_does_not_make_a_row_another_one() {
+        let tick = Facts {
+            value: true,
+            toggle: Some(ToggleState_Off),
+            ..facts(UIA_CheckBoxControlTypeId)
+        };
+        assert!(tick.may_read_value(), "the map has it");
+        assert!(tick.row_value() == Value::Without);
+    }
+
+    #[test]
+    fn the_address_of_a_link_stays_out_of_the_map() {
+        let link = |text: &str| shown(ControlRole::Link, text.into());
+        for address in [
+            "https://example.com/a?b=c",
+            "HTTP://example.com",
+            " https://example.com",
+            "mailto:a@example.com",
+            "file:///c:/a.txt",
+            "javascript: open()",
+            "ms-settings:display",
+        ] {
+            assert_eq!(link(address), None, "{address}");
+            let text = shown(ControlRole::Edit, address.into());
+            assert_eq!(text.as_deref(), Some(address));
+        }
+        for text in ["Anna", "Order: Anna", "12:30", "Anna & Ben: 2", ":", ""] {
+            assert_eq!(link(text).as_deref(), Some(text));
+        }
+    }
+
+    #[test]
     fn verbs_follow_what_the_control_offers() {
         let read_only = Facts {
             value: true,
@@ -1447,5 +1539,9 @@ mod tests {
         let mut valued = vec![3, 4, 5, 6, 7, 8, 9];
         sort_valued(&nodes, &mut valued);
         assert_eq!(valued, [9, 3, 6, 4, 7, 5, 8]);
+        // A page can have hundreds of links.
+        nodes[3].role = ControlRole::Link;
+        sort_valued(&nodes, &mut valued);
+        assert_eq!(valued, [9, 6, 4, 7, 5, 8, 3]);
     }
 }

@@ -83,10 +83,12 @@ impl Print {
 /// The value of a control, as far as its row needs it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Value {
-    /// It has none, or may be a password field.
+    /// It has none, or only says whether a box is ticked.
     Without,
     /// It was left out, or the app did not tell.
     Unread,
+    /// It may be a password, so nobody may read it.
+    Closed,
     Read(Print),
 }
 
@@ -197,8 +199,10 @@ impl Level {
     /// where it was.
     ///
     /// A control that stays may have other numbers in its row, such as a running
-    /// time. So one case is not noticed: the next item moves up into the same
-    /// place and differs from this one only in numbers.
+    /// time. So two cases are not noticed when the next item moves up into the
+    /// same place: it differs from this one only in numbers, or only in values
+    /// that are not known. Whether a box in the row is ticked is never compared,
+    /// as ticking it makes no other item.
     fn fits(&self, now: &Now, stays: bool) -> bool {
         // Only as much as was read before can be compared.
         let read = self.read.unwrap_or(usize::MAX).min(now.nodes.len());
@@ -335,6 +339,19 @@ fn row_values(nodes: &[ControlNode], values: &[Value], row: usize) -> Vec<Value>
                 Value::Unread
             }
         })
+        .collect()
+}
+
+/// The values of the row `nodes` that have to be read to compare them with those
+/// `before`. One that was not read then says nothing now, and a slow app would
+/// be asked for it at every try.
+fn to_read(nodes: &[ControlNode], values: &[Value], before: &[Value]) -> Vec<usize> {
+    said(nodes, 0)
+        .filter_map(|at| Some((at, *values.get(at)?)))
+        .filter(|(_, value)| *value != Value::Without)
+        .zip(before)
+        .filter(|((_, now), before)| *now == Value::Unread && matches!(before, Value::Read(_)))
+        .map(|((at, _), _)| at)
         .collect()
 }
 
@@ -481,7 +498,7 @@ pub(super) fn rows(
             label,
             within: Vec::new(),
             contents: contents(nodes, &named_as, at),
-            unread: values.contains(&Value::Unread),
+            unread: !values.iter().all(|value| matches!(value, Value::Read(_))),
             values: values.into(),
             read: (cut_off && at.saturating_add(size) >= nodes.len()).then_some(size),
             in_tree: node.role == ControlRole::TreeItem,
@@ -565,13 +582,9 @@ impl Client {
         let started = Instant::now();
         // A row around another one has the same values in it.
         let mut known: HashMap<ControlKey, Value> = HashMap::new();
-        let mut look = |element: &IUIAutomationElement, key: &ControlKey, within| {
-            let mut part = self.inside(element, key).map_err(unread)?;
-            let in_row: Vec<usize> = said(&part.nodes, 0)
-                .filter(|at| part.values.get(*at) == Some(&Value::Unread))
-                .take(MAX_ROW_VALUES)
-                .collect();
-            for at in in_row {
+        let mut look = |element: &IUIAutomationElement, level: &Level, within| {
+            let mut part = self.inside(element, &level.key).map_err(unread)?;
+            for at in to_read(&part.nodes, &part.values, &level.values) {
                 let Some(key) = part.nodes.get(at).map(|node| node.key.clone()) else {
                     continue;
                 };
@@ -595,13 +608,13 @@ impl Client {
         };
         let mut now = Vec::with_capacity(row.levels.len());
         let mut within = Vec::new();
-        let mut wanted = row.levels.iter().map(|level| &level.key).peekable();
-        if let Some(key) = wanted.next_if(|row| *row == key) {
-            now.push(look(&fresh, key, Vec::new())?);
+        let mut wanted = row.levels.iter().peekable();
+        if let Some(level) = wanted.next_if(|level| level.key == *key) {
+            now.push(look(&fresh, level, Vec::new())?);
         }
         // One walk up finds them all, as they are around each other.
         let mut above = self.above(element).enumerate();
-        while let Some(wanted_key) = wanted.peek().copied() {
+        while let Some(row) = wanted.peek().copied() {
             let Some((level, above)) = above.next() else {
                 return Err(changed());
             };
@@ -610,8 +623,8 @@ impl Client {
             }
             let above = above.map_err(unread)?;
             let node = describe(&above).map_err(unread)?.node;
-            if node.key == *wanted_key || (node.key.0.is_empty() && fits(wanted_key, &node)) {
-                now.push(look(&above, wanted_key, std::mem::take(&mut within))?);
+            if node.key == row.key || (node.key.0.is_empty() && fits(&row.key, &node)) {
+                now.push(look(&above, row, std::mem::take(&mut within))?);
                 wanted.next();
             } else if is_item(node.role) {
                 within.push(Print::of(&node.name));
@@ -924,13 +937,48 @@ mod tests {
         assert!(checked(&row, &nodes, 5).is_ok());
         assert!(checked(&row, &moved, 5).is_err());
         assert!(checked(&row, &grid("Ben", "31"), 5).is_err());
-        // What may be a password is not even looked at.
-        let secret = read(&|values| values[4] = Value::Without);
+        // One that may be a password.
+        let secret = read(&|values| values[4] = Value::Closed);
+        assert!(checked(&secret, &nodes, 5).is_ok());
+        assert!(checked(&secret, &moved, 5).is_err());
+        assert!(checked(&secret, &grid("Ben", "31"), 5).is_err());
+        // What could be read before and not any more is no proof.
         let mut now = nodes.clone();
         now[4].value = None;
-        assert!(checked(&secret, &now, 5).is_ok());
-        // What could be read before and not any more is no proof.
         assert!(checked(&read(&|_| ()), &now, 5).is_err());
+    }
+
+    #[test]
+    fn only_values_that_were_read_before_are_read_again() {
+        let nodes = grid("Anna", "31");
+        let mut now = vec![Value::Without; nodes.len()];
+        for at in [3, 4, 5] {
+            now[at] = Value::Unread;
+        }
+        let known = Value::Read(Print::of("Anna"));
+        // The row begins at 1, and so do its values.
+        let row = cut(&nodes, 1);
+        let again = |before: &[Value]| to_read(&row, &now[1..], before);
+        assert_eq!(again(&[known, known, known]), [2, 3, 4]);
+        assert_eq!(again(&[known, Value::Unread, known]), [2, 4]);
+        assert_eq!(again(&[Value::Closed, Value::Unread, known]), [4]);
+        assert_eq!(again(&[Value::Unread; 3]), [0_usize; 0]);
+        // A row that was cut off is compared as far as it was read.
+        assert_eq!(again(&[known]), [2]);
+        // What may be a password by now stays closed.
+        now[3] = Value::Closed;
+        assert_eq!(to_read(&row, &now[1..], &[known, known, known]), [3, 4]);
+    }
+
+    #[test]
+    fn a_link_in_a_row_tells_what_the_row_shows() {
+        let link = |customer: &str| {
+            let mut nodes = grid(customer, "31");
+            nodes[3].role = Role::Link;
+            nodes
+        };
+        assert!(same(&link("Anna"), &link("Anna"), 5, 1));
+        assert!(!same(&link("Anna"), &link("Ben"), 5, 1));
     }
 
     #[test]
