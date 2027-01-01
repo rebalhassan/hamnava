@@ -1,6 +1,7 @@
 //! Turns an app's elements into the controls of a window. Pure: it sees an
 //! element only through [`Source`], so it is tested on made-up ones.
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::rc::Rc;
 
 use hamnava_platform::{
@@ -102,7 +103,7 @@ pub(super) struct Look {
 
 /// What a control's own element does not tell: kept from the read, so that the
 /// same control can be described in the same way before an action.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) enum Place {
     Tree {
         parent: Option<ControlRole>,
@@ -123,12 +124,35 @@ pub(super) enum Place {
     },
 }
 
+/// Without the names of menus, as for [`Says`].
+impl fmt::Debug for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Tree { parent, web, row } => f
+                .debug_struct("Tree")
+                .field("parent", parent)
+                .field("web", web)
+                .field("row", row)
+                .finish(),
+            Self::MenuBar => f.write_str("MenuBar"),
+            Self::Menu { above } => f.debug_struct("Menu").field("above", &above.len()).finish(),
+            Self::Entry { above, shown } => f
+                .debug_struct("Entry")
+                .field("above", &above.as_ref().map(String::len))
+                .field("shown", shown)
+                .finish(),
+        }
+    }
+}
+
 /// An entry of a list, table or outline, as it was when a control in it was read.
 /// Apps use the same elements again for other items, and "Delete" then has the
 /// same name in every one. Never one cell: its label can be the same in every row.
 ///
-/// Entries of one read with the same label are told apart by their place. Where the
-/// label does not tell, an item that looks the same in every text is not noticed.
+/// Entries of one read with the same label, and those whose label has no letter, are
+/// told apart by their place and by every text in them. For any other entry a change
+/// of digits outside its label is not noticed: "Order, no. 17" can become
+/// "Order, no. 18".
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Row {
     pub(super) key: ControlKey,
@@ -141,7 +165,7 @@ pub(super) struct Row {
 }
 
 /// What an entry says about its item.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Says {
     /// Its name, or else the first text in it, or else the names of its cells. What
     /// has no letter comes last: a row number belongs to the place, not to the item.
@@ -151,23 +175,54 @@ pub(super) struct Says {
     contents: Rc<str>,
 }
 
+/// Only how long the texts are, so that no log can show them.
+impl fmt::Debug for Says {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Says")
+            .field("label", &self.label.len())
+            .field("contents", &self.contents.len())
+            .finish()
+    }
+}
+
 impl Row {
+    /// Whether `part`, a part of this entry that is read again, still belongs to the
+    /// item that was remembered. The entry itself may show another one: the caller
+    /// then sees its new name.
+    pub(super) fn keeps(&mut self, part: &ControlKey, now: Option<Says>) -> bool {
+        let Some(now) = now else {
+            return false;
+        };
+        if *part == self.key {
+            self.says = now;
+            return true;
+        }
+        self.says_the_same(&now)
+    }
+
+    /// Whether the label tells the entry apart from the others.
+    fn is_told_by_label(&self) -> bool {
+        !self.shared && has_letter(&self.says.label)
+    }
+
+    fn says_the_same(&self, now: &Says) -> bool {
+        let (before, after) = (&self.says.contents, &now.contents);
+        self.says.label.trim() == now.label.trim()
+            && if self.is_told_by_label() {
+                masked(before) == masked(after)
+            } else {
+                before == after
+            }
+    }
+
     /// Whether this is the same item, from what the entry says now and the place the
     /// control has now.
     pub(super) fn is_still(&self, now: Option<&Says>, frame: Option<Frame>) -> bool {
         let Some(now) = now else {
             return false;
         };
-        if self.says.label.trim() != now.label.trim() {
-            return false;
-        }
-        if self.shared || !has_letter(&self.says.label) {
-            self.says.contents == now.contents
-                && self.frame.is_some_and(|frame| frame.has_area())
-                && self.frame == frame
-        } else {
-            masked(&self.says.contents) == masked(&now.contents)
-        }
+        let same_place = || self.frame.is_some_and(|frame| frame.has_area()) && self.frame == frame;
+        self.says_the_same(now) && (self.is_told_by_label() || same_place())
     }
 }
 
@@ -1602,6 +1657,65 @@ mod tests {
             );
             assert_eq!(kept.is_still(now.as_ref(), None), same, "{link} {value}");
         }
+    }
+
+    #[test]
+    fn a_part_of_a_reused_row_is_not_read_as_if_it_were_the_same() {
+        let table = vec![cells(100, &["Anna", "5 min"]), cells(200, &["7", "555 01"])];
+        let found = read(holder(1, "AXTable", table));
+        let says = |id, texts: &[&str]| {
+            says_now(
+                &mut Registry::default(),
+                &look(),
+                cells(id, texts),
+                TREE,
+                None,
+            )
+        };
+        let button = ControlKey(vec![1, 101]);
+        let kept = row_of(&found, 101).unwrap();
+        // The part is the button, whose own name is the same in every row.
+        for (texts, same) in [
+            (["Anna", "5 min"], true),
+            (["Anna", "16 min"], true),
+            (["Ben", "5 min"], false),
+            (["Anna", "gone"], false),
+        ] {
+            let mut row = kept.clone();
+            assert_eq!(row.keeps(&button, says(100, &texts)), same, "{texts:?}");
+            assert!(row.says == kept.says, "remembered as it was");
+        }
+        assert!(!kept.clone().keeps(&button, None), "no answer");
+        let mut numbers = row_of(&found, 201).unwrap().clone();
+        assert!(!numbers.keeps(&button, says(200, &["7", "555 02"])));
+        // The caller sees the new name of the entry itself.
+        let mut row = kept.clone();
+        let itself = row.key.clone();
+        assert!(row.keeps(&itself, says(100, &["Ben", "5 min"])));
+        assert_eq!(&*row.says.label, "Ben");
+        assert!(!row.keeps(&itself, None), "no answer");
+    }
+
+    #[test]
+    fn no_text_of_an_app_is_printed_for_debugging() {
+        let found = read(holder(1, "AXTable", vec![cells(100, &["Secret"])]));
+        let kept = row_of(&found, 101).unwrap();
+        let places = [
+            Place::Tree {
+                parent: None,
+                web: false,
+                row: Some(kept.clone()),
+            },
+            Place::Menu {
+                above: "Secret".into(),
+            },
+            Place::Entry {
+                above: Some("Secret".into()),
+                shown: true,
+            },
+        ];
+        let printed = format!("{places:?} {kept:?} {:?}", kept.says);
+        assert!(!printed.contains("Secret"), "{printed}");
     }
 
     #[test]

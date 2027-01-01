@@ -267,6 +267,7 @@ impl Target {
 }
 
 const OUT_OF_VIEW: &str = "that control is gone or out of view";
+const LIST_CHANGED: &str = "the list has changed there; read the window again";
 
 /// How far up the controls around a part are looked at.
 const MAX_ABOVE: usize = 200;
@@ -444,9 +445,7 @@ impl Session {
         if row.is_still(now.as_ref(), frame) {
             Ok(())
         } else {
-            Err(unavailable(
-                "the list has changed there; read the window again",
-            ))
+            Err(unavailable(LIST_CHANGED))
         }
     }
 
@@ -630,11 +629,12 @@ impl Session {
             return Err(unavailable("read the window again first"));
         }
         let look = look()?;
-        // What is read now belongs to what the entry shows now.
+        // Otherwise a button would count as part of an item that the caller never saw.
         if let Place::Tree { row: Some(row), .. } = &mut place {
-            row.says = self
-                .row_now(&target.window, &element, &row.key, &look)?
-                .ok_or_else(|| unavailable("the list has changed there; read the window again"))?;
+            let now = self.row_now(&target.window, &element, &row.key, &look)?;
+            if !row.keeps(key, now) {
+                return Err(unavailable(LIST_CHANGED));
+            }
         }
         let mut reading = Reading::new(&mut self.registry, &look);
         if matches!(place, Place::Tree { .. }) {
