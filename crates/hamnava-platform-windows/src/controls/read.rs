@@ -443,7 +443,7 @@ fn text(units: &[u16], length: i32) -> String {
     )
 }
 
-fn process_of(window: RawWindow) -> u32 {
+pub(super) fn process_of(window: RawWindow) -> u32 {
     let mut pid = 0;
     // SAFETY: the API validates the handle; pid is writable.
     unsafe { GetWindowThreadProcessId(window, &raw mut pid) };

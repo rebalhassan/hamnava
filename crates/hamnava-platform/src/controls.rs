@@ -233,4 +233,50 @@ pub trait ControlSource: Send + Sync {
     async fn recognise_text(&self, _window_id: &str) -> Result<Vec<ControlNode>, PlatformError> {
         Ok(Vec::new())
     }
+
+    /// Whether a click at this point, in physical pixels of the virtual
+    /// desktop, would go to `window_id` or to another window of the same
+    /// process, such as its menu.
+    ///
+    /// # Errors
+    /// Returns an error if the window is gone or the system cannot say. Callers
+    /// must then not click.
+    async fn takes_click(&self, _window_id: &str, _x: i32, _y: i32) -> Result<bool, PlatformError> {
+        Err(PlatformError::Unavailable(
+            "this system cannot say where a click would go".into(),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Plain;
+    #[async_trait]
+    impl ControlSource for Plain {
+        async fn read(&self, _: &str) -> Result<WindowControls, PlatformError> {
+            Err(PlatformError::Unavailable("not read".into()))
+        }
+        async fn read_part(
+            &self,
+            _: &str,
+            _: &ControlKey,
+        ) -> Result<WindowControls, PlatformError> {
+            Err(PlatformError::Unavailable("not read".into()))
+        }
+        async fn act(
+            &self,
+            _: &ControlTarget,
+            _: ControlVerb,
+            _: Option<&str>,
+        ) -> Result<ActOutcome, PlatformError> {
+            Ok(ActOutcome::Unsupported)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_source_that_cannot_look_never_allows_a_click() {
+        assert!(Plain.takes_click("1", 0, 0).await.is_err());
+    }
 }

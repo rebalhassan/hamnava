@@ -1,0 +1,170 @@
+//! Which app a click at a point would go to.
+use std::time::Duration;
+
+use hamnava_platform::PlatformError;
+use windows_sys::Win32::{
+    Foundation::{HWND as RawWindow, POINT},
+    UI::WindowsAndMessaging::{GetAncestor, WindowFromPoint, GA_ROOT},
+};
+
+use super::read::{process_of, unavailable};
+
+/// Far longer than Windows needs to answer.
+const WAIT: Duration = Duration::from_millis(500);
+
+/// Whether the app at the point is the one that was meant, and not Hamnava.
+fn goes_to(at: Option<u32>, app: u32, own: u32) -> bool {
+    app != 0 && app != own && at == Some(app)
+}
+
+/// The process of the top-level window that a click here would reach. Measured
+/// on Windows 11 with windows of other processes:
+/// - A click-through window (`WS_EX_TRANSPARENT` with `WS_EX_LAYERED`, as
+///   Hamnava's overlays are) is passed over, as by the click itself. With only
+///   one of the two styles a window counts.
+/// - A disabled top-level window counts, although it ignores the click.
+/// - A hung app is not asked, so the answer still takes about a millisecond.
+///   After some seconds Windows may show a window of its own in its place, which
+///   then counts as another app.
+fn process_at(x: i32, y: i32) -> Option<u32> {
+    // SAFETY: no pointers; a window that closes meanwhile gives null or 0.
+    let root = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
+    (!root.is_null()).then(|| process_of(root))
+}
+
+pub(super) async fn takes_click(window_id: &str, x: i32, y: i32) -> Result<bool, PlatformError> {
+    let window = window_id
+        .parse::<usize>()
+        .map_err(|_| unavailable("invalid window identifier"))?;
+    // Not on the controls thread, which an app can keep busy.
+    let look = tokio::task::spawn_blocking(move || {
+        let app = process_of(window as RawWindow);
+        if app == 0 {
+            return Err(unavailable("the window is gone"));
+        }
+        Ok(goes_to(process_at(x, y), app, std::process::id()))
+    });
+    match tokio::time::timeout(WAIT, look).await {
+        Ok(Ok(result)) => result,
+        _ => Err(unavailable("Windows did not say where a click would go")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{tests::open_window, WindowsControls};
+    use super::*;
+    use hamnava_platform::ControlSource;
+    use windows_sys::Win32::UI::{
+        HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
+        Input::KeyboardAndMouse::EnableWindow,
+        WindowsAndMessaging::{
+            PostMessageW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST,
+            SWP_NOACTIVATE, WM_CLOSE, WS_EX_LAYERED, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        },
+    };
+
+    #[test]
+    fn a_click_counts_only_in_the_same_app() {
+        let (own, app, other) = (1, 2, 3);
+        assert!(goes_to(Some(app), app, own));
+        assert!(!goes_to(Some(other), app, own));
+        // No window there, or one that closed meanwhile.
+        assert!(!goes_to(None, app, own));
+        assert!(!goes_to(Some(0), app, own));
+    }
+
+    #[test]
+    fn hamnavas_own_windows_never_count() {
+        assert!(!goes_to(Some(1), 2, 1));
+        assert!(!goes_to(Some(1), 1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_window_that_is_gone_or_odd_is_an_error() {
+        let source = WindowsControls::new();
+        for id in ["", "abc", "0", "-1"] {
+            assert!(source.takes_click(id, 0, 0).await.is_err(), "{id}");
+        }
+    }
+
+    const PLAIN: &str = "
+Add-Type -AssemblyName System.Windows.Forms
+$form = New-Object Windows.Forms.Form
+$form.Text = $env:HAMNAVA_TEST_TITLE
+$form.ShowInTaskbar = $false
+$form.Add_FormClosing({ Start-Sleep 60 })
+[void]$form.ShowDialog()
+";
+
+    fn place(window: RawWindow, x: i32, y: i32) {
+        // SAFETY: a window of a process this test started; no pointers.
+        let placed = unsafe { SetWindowPos(window, HWND_TOPMOST, x, y, 400, 300, SWP_NOACTIVATE) };
+        assert_ne!(placed, 0);
+    }
+
+    fn style(window: RawWindow, style: u32) {
+        let style = isize::try_from(style | WS_EX_TOPMOST).unwrap();
+        // SAFETY: as above.
+        unsafe { SetWindowLongPtrW(window, GWL_EXSTYLE, style) };
+    }
+
+    #[tokio::test]
+    #[ignore = "Opens two small windows of its own"]
+    async fn live_a_covered_point_does_not_take_the_click() {
+        // SAFETY: no pointers; failure means it is set already. The app is per
+        // monitor aware too, so points are physical pixels.
+        unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        let title = format!("Hamnava click test {}", std::process::id());
+        let (_below, id) = open_window(PLAIN, &title).await;
+        let (_above, cover) = open_window(PLAIN, &format!("{title} cover")).await;
+        let window = id.parse::<usize>().unwrap() as RawWindow;
+        let cover = cover.parse::<usize>().unwrap() as RawWindow;
+        let source = WindowsControls::new();
+        let look = |what: &'static str| {
+            let (source, id) = (&source, &id);
+            async move {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                let started = std::time::Instant::now();
+                let inside = source.takes_click(id, 300, 300).await;
+                let took = started.elapsed();
+                println!("{what}: {inside:?} in {took:?}");
+                assert!(took < Duration::from_millis(100));
+                inside.unwrap()
+            }
+        };
+        place(cover, 900, 200);
+        place(window, 200, 200);
+        assert!(look("open").await);
+        place(cover, 200, 200);
+        assert!(!look("covered").await);
+        style(cover, WS_EX_TRANSPARENT | WS_EX_LAYERED);
+        assert!(look("click-through").await);
+        style(cover, WS_EX_TRANSPARENT);
+        assert!(!look("transparent only").await);
+        style(cover, WS_EX_LAYERED);
+        assert!(!look("layered only").await);
+        style(cover, 0);
+        // SAFETY: a window of a process this test started.
+        unsafe { EnableWindow(cover, 0) };
+        assert!(!look("covered by a disabled window").await);
+        // SAFETY: as above.
+        unsafe { PostMessageW(cover, WM_CLOSE, 0, 0) };
+        assert!(!look("covered by a hung window").await);
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        assert!(!look("covered by a window hung for long").await);
+        place(window, 200, 200);
+        place(cover, 900, 200);
+        assert!(look("open again").await);
+        // SAFETY: as above.
+        unsafe { EnableWindow(window, 0) };
+        assert!(look("itself disabled").await);
+        // SAFETY: as above.
+        unsafe { EnableWindow(window, 1) };
+        // SAFETY: as above.
+        unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
+        assert!(look("itself hung").await);
+        // A point on no window.
+        assert!(!source.takes_click(&id, -30_000, -30_000).await.unwrap());
+    }
+}
