@@ -156,7 +156,7 @@ pub(super) fn is_chromium(bundle_id: &str) -> bool {
 /// Where a control is, in pixels. Width and height are 0 when it has no place
 /// that a click is sure to reach: none at all, or one whose pixel two displays of
 /// different scale share.
-pub(super) fn bounds(displays: &[Display], frame: Option<Frame>) -> MonitorBounds {
+pub fn bounds(displays: &[Display], frame: Option<Frame>) -> MonitorBounds {
     let nowhere = MonitorBounds {
         x: 0,
         y: 0,

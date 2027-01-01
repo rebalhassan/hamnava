@@ -22,7 +22,7 @@ pub fn wait<T>(mut look: impl FnMut() -> Option<T>) -> Option<T> {
     }
 }
 
-/// A `TextEdit` window with an empty file of its own, closed again when dropped.
+/// A `TextEdit` window with a file of its own, closed again when dropped.
 pub struct TextEdit {
     name: String,
     file: PathBuf,
@@ -31,9 +31,13 @@ pub struct TextEdit {
 
 impl TextEdit {
     pub fn open() -> Self {
+        Self::open_with("")
+    }
+
+    pub fn open_with(text: &str) -> Self {
         let name = format!("hamnava-live-{}", std::process::id());
         let file = std::env::temp_dir().join(format!("{name}.txt"));
-        std::fs::write(&file, "").unwrap();
+        std::fs::write(&file, text).unwrap();
         let opened = Command::new("/usr/bin/open")
             .args(["-a", "TextEdit"])
             .arg(&file)

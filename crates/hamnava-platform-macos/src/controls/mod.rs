@@ -6,6 +6,9 @@ mod roles;
 mod walk;
 mod worker;
 
+#[cfg(any(test, target_os = "macos"))]
+pub use roles::bounds;
+
 #[cfg(all(test, target_os = "macos"))]
 mod live;
 
