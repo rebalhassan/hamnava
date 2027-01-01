@@ -439,7 +439,7 @@ impl Controls {
     ) -> Result<ActOutcome, String> {
         let result = self.source.act(&aim.target(), verb, text).await;
         result.map_err(|error| match &error {
-            PlatformError::Unavailable(reason) if !reason.contains("unknown") => {
+            PlatformError::Unavailable(reason) => {
                 format!("{reason}. Nothing was done.")
             }
             error => format!(
@@ -577,6 +577,7 @@ fn needs_picture<T>(map: &ControlMap, read: &Result<T, String>) -> bool {
 fn reason(error: &PlatformError) -> String {
     match error {
         PlatformError::Unavailable(reason)
+        | PlatformError::ResultUnknown(reason)
         | PlatformError::PermissionDenied(reason)
         | PlatformError::Portal(reason) => reason.clone(),
         PlatformError::Io(error) => error.to_string(),

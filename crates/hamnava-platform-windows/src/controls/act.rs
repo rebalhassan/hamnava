@@ -158,7 +158,7 @@ fn not_done(error: &windows::core::Error) -> PlatformError {
 }
 
 pub(super) fn unknown() -> PlatformError {
-    unavailable("the app did not answer; the result is unknown")
+    PlatformError::ResultUnknown("the app did not answer; the result is unknown".into())
 }
 
 /// Looks until `done`; what cannot be read back was only sent.
