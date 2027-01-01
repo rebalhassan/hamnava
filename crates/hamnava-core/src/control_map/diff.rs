@@ -124,6 +124,13 @@ pub fn compare(
 /// Whether the first of `nodes`, read as the control `part`, certainly still is
 /// that control, so that the next full read, which also sees what is around
 /// it, says the same. In doubt it is not, and the caller does a full read.
+///
+/// Two limits are accepted, as neither puts an id on another control:
+/// - A control with a real key that moved out of the part is reported as gone,
+///   and the next full read gives it a new id.
+/// - A value the full read left out cannot be read on its own for a field with
+///   a made-up key, or for one inside one of several equal boxes. Whether it
+///   has a certain text then stays unknown.
 pub fn is_still(part: &Control, window: &[Control], nodes: &[ControlNode]) -> bool {
     let (Some(first), Some(at)) = (
         nodes.first(),
@@ -171,6 +178,13 @@ pub fn is_still(part: &Control, window: &[Control], nodes: &[ControlNode]) -> bo
     if nodes.iter().any(is_unclear) {
         return false;
     }
+    let same_key = proves_identity(&first.key) && first.key == part.node.key;
+    let is_row = |at: usize| old.is_row.get(at) == Some(&true);
+    // Every row can have the same "Delete", so the same contents say nothing
+    // about which of several equals this is or is in.
+    if !same_key && (is_row(at) || around.iter().any(|at| is_row(*at))) {
+        return false;
+    }
     let same_kind = (first.role, &first.automation_id, &first.name)
         == (part.node.role, &part.node.automation_id, &part.node.name);
     if same_kind && old.agreement(at, &new, 0, true) == Agreement::Same {
@@ -183,12 +197,10 @@ pub fn is_still(part: &Control, window: &[Control], nodes: &[ControlNode]) -> bo
     // What cannot be seen from here: a system that gave this identity to a
     // control somewhere else, where the boxes around it are new. Systems keep
     // an identity for one control, so that is left to the next full read.
-    let same_key = proves_identity(&first.key) && first.key == part.node.key;
     let known_around = around.iter().all(|at| {
         window.get(*at).is_some_and(|control| {
             let is_start = *at == 0 && is_window(control);
-            let is_row = old.is_row.get(*at) == Some(&true);
-            is_start || (proves_identity(&control.node.key) && !is_row)
+            is_start || (proves_identity(&control.node.key) && !is_row(*at))
         })
     });
     let same_text = |a: Option<&str>, b: Option<&str>| a.map(masked) == b.map(masked);
@@ -919,7 +931,7 @@ impl<'src> Matcher<'src> {
                 || (known.is_some_and(|(old, new)| agrees(old, new))
                     && self.in_same_row(at, index));
             if !fits {
-                self.mark(index, false);
+                // Its identity is here now, so no equal one takes its id.
                 open.push(at);
             } else if !self.has_same_label(at, index) {
                 // The app uses this row for something else now. What it was is
@@ -1829,6 +1841,83 @@ mod tests {
     }
 
     #[test]
+    fn an_id_is_not_given_away_while_its_control_is_still_there() {
+        let read = |rows: &[(i32, i32, bool)]| {
+            let mut nodes = vec![
+                node(1, None, ControlRole::Window, "App"),
+                node(2, Some(0), ControlRole::List, "Files"),
+            ];
+            for (row, button, has_text) in rows {
+                let at = nodes.len();
+                nodes.push(node(*row, Some(1), ControlRole::ListItem, ""));
+                if *has_text {
+                    nodes.push(node(row + 1, Some(at), ControlRole::Text, "New"));
+                }
+                nodes.push(node(*button, Some(at), ControlRole::Button, "Delete"));
+            }
+            window("1", nodes)
+        };
+        let mut map = ControlMap::new();
+        map.apply(read(&[(10, 500, false)]));
+        // The row was rebuilt with a text, and another one without came after.
+        map.apply(read(&[(20, 500, true), (30, 600, false)]));
+        assert!(map.get(id(4)).is_none());
+    }
+
+    #[test]
+    fn a_part_read_in_one_of_several_equal_boxes_is_ignored() {
+        let boxes = |names: &[&str]| {
+            let mut nodes = vec![
+                node(1, None, ControlRole::Window, "App"),
+                node(2, Some(0), ControlRole::Pane, "Files"),
+            ];
+            for (place, name) in (0..).zip(names) {
+                let at = nodes.len();
+                nodes.push(node(0, Some(1), ControlRole::Group, ""));
+                nodes.push(node(1, Some(at), ControlRole::Text, name));
+                nodes.push(node(2, Some(at), ControlRole::Button, "Delete"));
+                for (own, node) in (0..).zip(nodes.iter_mut().skip(at)) {
+                    node.key.0 = vec![i32::MIN, place, own];
+                    node.bounds.y = place * 20;
+                }
+            }
+            nodes
+        };
+        let mut map = ControlMap::new();
+        map.apply(window("1", boxes(&["a.txt", "b.txt", "c.txt"])));
+        let mut now = boxes(&["b.txt", "c.txt"]);
+        for node in now.iter_mut().skip(2) {
+            node.bounds.y += 500;
+        }
+        let diff = map.apply_part(id(5), window("1", part(&now, 4)));
+        assert_eq!(diff, Diff::default());
+        let delete = map.get(id(5)).unwrap();
+        assert_eq!(delete.node.bounds.y, 0, "it is where b.txt's is");
+        map.apply(window("1", now));
+        assert!(map.get(id(5)).is_none());
+        assert_eq!(map.get(id(7)).unwrap().node.name, "b.txt");
+        assert_eq!(map.get(id(8)).unwrap().parent, Some(id(6)));
+    }
+
+    #[test]
+    fn a_part_read_of_one_of_several_equal_buttons_is_ignored() {
+        let buttons = |count: i32, top: i32| {
+            let mut nodes = vec![node(1, None, ControlRole::Window, "App")];
+            for place in 0..count {
+                let mut next = node(0, Some(0), ControlRole::Button, "Delete");
+                next.key.0 = vec![i32::MIN, place];
+                next.bounds.y = top + place * 20;
+                nodes.push(next);
+            }
+            nodes
+        };
+        let mut map = ControlMap::new();
+        map.apply(window("1", buttons(3, 0)));
+        map.apply_part(id(2), window("1", part(&buttons(2, 20), 1)));
+        assert_eq!(map.get(id(2)).unwrap().node.bounds.y, 0);
+    }
+
+    #[test]
     fn a_part_read_with_a_real_key_outside_lists_is_used() {
         let mut map = ControlMap::new();
         map.apply(window("1", tree(1)));
@@ -1992,20 +2081,26 @@ mod tests {
             sources in proptest::array::uniform3(proptest::sample::select(SOURCES.to_vec())),
             deep in proptest::prelude::any::<bool>(),
             which in 1..40_usize,
+            // Sometimes a control moves out of its box.
+            moved in proptest::option::of(2..40_usize),
         ) {
             let old = boxes(&before, roles, sources, deep, 1);
-            let now = boxes(&after, roles, sources, deep, 2);
+            let mut now = boxes(&after, roles, sources, deep, 2);
+            let moved = moved.filter(|at| *at < now.len() && now[*at].parent != Some(1));
+            if let Some(at) = moved {
+                now[at].parent = Some(1);
+            }
             let which = which % old.len();
             let Some(at) = now.iter().position(|node| node.key == old[which].key) else {
                 return Ok(());
             };
-            // A real identity that is in another box now: see `is_still`.
+            // With a real identity that is in another box now the two can
+            // differ, see `is_still`, but only by giving a new id.
             let around = |nodes: &[ControlNode], at: usize| {
                 nodes[at].parent.map(|outer| nodes[outer].key.clone())
             };
-            if !old[which].key.is_made_up() && around(&old, which) != around(&now, at) {
-                return Ok(());
-            }
+            let is_elsewhere =
+                !old[which].key.is_made_up() && around(&old, which) != around(&now, at);
             let started_with = u32::try_from(old.len()).unwrap();
             let ids = |map: &ControlMap| -> Vec<Option<ControlId>> {
                 let all = &map.current().unwrap().controls;
@@ -2018,9 +2113,31 @@ mod tests {
             let mut both = ControlMap::new();
             both.apply(window("1", old));
             let start = id(u32::try_from(which).unwrap() + 1);
+            // These keys belong to one control for as long as it exists.
+            let keys: HashMap<ControlId, ControlKey> = both
+                .current()
+                .unwrap()
+                .controls
+                .iter()
+                .map(|c| (c.id, c.node.key.clone()))
+                .collect();
+            let is_real = |key: &ControlKey| key.0.len() == 3 && key.0[0] == 1;
+            // An id is wrong if what it was given to is still there.
+            let present: HashSet<ControlKey> = now.iter().map(|node| node.key.clone()).collect();
+            let has_wrong_id = |map: &ControlMap| {
+                map.current().unwrap().controls.iter().any(|c| {
+                    keys.get(&c.id).is_some_and(|key| {
+                        is_real(key) && *key != c.node.key && present.contains(key)
+                    })
+                })
+            };
             both.apply_part(start, window("1", part(&now, at)));
+            proptest::prop_assert!(!has_wrong_id(&both));
             both.apply(window("1", now));
-            proptest::prop_assert_eq!(ids(&both), ids(&full));
+            proptest::prop_assert!(!has_wrong_id(&both));
+            if moved.is_none() && !is_elsewhere {
+                proptest::prop_assert_eq!(ids(&both), ids(&full));
+            }
         }
     }
 }
