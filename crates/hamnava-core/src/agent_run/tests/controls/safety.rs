@@ -538,25 +538,33 @@ async fn taking_the_mouse_while_an_action_is_tried_stops_the_click() {
 
 #[tokio::test]
 async fn taking_the_mouse_stops_a_window_command() {
+    // Also when the lookup is over before the mouse is looked at again.
+    for ends_with_grab in [false, true] {
+        let ran_after = commands_after_a_grab(ends_with_grab).await;
+        assert!(ran_after <= GRABS_BEFORE_OR_AT_THE_LAST_LOOK, "{ran_after}");
+    }
+}
+
+/// How many window commands still ran, with a grab at each look in turn.
+async fn commands_after_a_grab(ends_with_grab: bool) -> usize {
     let mut runs = tokio::task::JoinSet::new();
     for look in 1..=24 {
         let mut fake = FakeControls::of(app());
         fake.hand = Some(Arc::new(Mutex::new((10.0, 10.0))));
         fake.hand_is_new = true;
+        fake.ends_with_grab = ends_with_grab;
         fake.grab_at_look = Some(look);
         let calls = vec![vec![system("maximize", None)]];
         runs.spawn(run_batches(fake, FocusOptions::default(), "editor", calls));
     }
     let runs = runs.join_all().await;
-    let ran_after = runs
-        .iter()
+    runs.iter()
         .filter(|run| {
             let log = run.fake.log.lock().unwrap();
             let at = |start: &str| log.iter().position(|line| line.starts_with(start));
             at("grab").is_some_and(|grab| at("system:").is_some_and(|ran| ran > grab))
         })
-        .count();
-    assert!(ran_after <= GRABS_BEFORE_OR_AT_THE_LAST_LOOK, "{ran_after}");
+        .count()
 }
 
 /// Four looks come before the step itself, when nothing is known about the
