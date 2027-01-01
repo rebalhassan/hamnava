@@ -7,7 +7,7 @@ async fn the_card_lists_the_whole_sequence() {
     let plan = [
         (
             "click_on",
-            json!({"description": "Notes", "button": "left", "count": "1"}),
+            json!({"description": "Notes edit", "button": "left", "count": "1"}),
         ),
         ("type_text", json!({"text": "hello"})),
         ("wait", json!({"ms": 100})),
@@ -38,6 +38,9 @@ async fn the_card_lists_the_whole_sequence() {
             _ => None,
         })
         .collect();
-    assert_eq!(cards, [["Click “Notes”", "Type “hello”", "Press Ctrl+S"]]);
+    assert_eq!(
+        cards,
+        [["Click “Notes edit”", "Type “hello”", "Press Ctrl+S"]]
+    );
     assert!(out.typed.is_empty(), "denied, so nothing was typed");
 }

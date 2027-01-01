@@ -38,39 +38,72 @@ pub(super) async fn for_card<S: LedgerStore, P: AgentProvider>(
 }
 
 /// The lines for `calls`, the one being asked about first. Typed text is shown
-/// only when an earlier line says that it goes into a field that may show it.
+/// only when it is clear that it goes into a field that may show it.
 fn plain_steps(
     calls: &[ToolCall],
     summary: &str,
     name_of: impl Fn(&str) -> Option<String>,
 ) -> Vec<String> {
     let mut steps = Vec::new();
-    // The name of the control that has the keyboard, while the list tells it.
     let mut typing_into: Option<String> = None;
     for (index, call) in calls.iter().enumerate() {
         let step = match call {
-            ToolCall::TypeText { text } => {
-                Some(type_step(text_for(typing_into.as_deref(), text).as_deref()))
-            }
+            ToolCall::TypeText { text } => Some(type_step(
+                text_for(typing_into.as_deref(), text)
+                    .filter(|_| !leaves_field(text))
+                    .as_deref(),
+            )),
             _ => plain_step(call, &name_of),
         };
-        match call {
-            ToolCall::ClickOn { description, .. } => {
-                typing_into = known_name(description, &name_of);
-            }
-            ToolCall::UseControl { target, action, .. } if *action != ControlAction::Fill => {
-                typing_into = known_name(target, &name_of);
-            }
-            ToolCall::TypeText { .. } | ToolCall::WaitFor { .. } => {}
-            ToolCall::PressKeys { chord } if stays_in_field(chord) => {}
-            // Any other step may move the keyboard; one that only looks cannot.
-            _ if step.is_some() => typing_into = None,
-            _ => {}
-        }
+        typing_into = field_after(typing_into, call, &name_of);
         // The call being asked about is always listed, even one that only looks.
         steps.extend(step.or_else(|| (index == 0).then(|| visible_name(summary))));
     }
     steps
+}
+
+/// The name of the text field that surely has the keyboard after `call`, when
+/// `field` had it before. Anything not named here makes that unclear, so a
+/// tool added later hides the text typed after it.
+fn field_after(
+    field: Option<String>,
+    call: &ToolCall,
+    name_of: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    match call {
+        ToolCall::ClickOn {
+            description: target,
+            button: ClickButton::Left,
+            ..
+        }
+        | ToolCall::UseControl {
+            target,
+            action: ControlAction::Focus,
+            ..
+        } => known_name(target, name_of).filter(|name| is_text_field(name)),
+        ToolCall::TypeText { text } if !leaves_field(text) => field,
+        ToolCall::PressKeys { chord } if stays_in_field(chord) => field,
+        _ => None,
+    }
+}
+
+/// Whether a name ends in words for a text field, as in "File name edit".
+/// "Edit" alone is more often a menu or a button.
+fn is_text_field(name: &str) -> bool {
+    let words = name_words(name);
+    match words.as_slice() {
+        [.., before, last] => match last.as_str() {
+            "edit" | "field" | "textbox" | "input" | "document" | "editor" => true,
+            "box" => matches!(before.as_str(), "text" | "search"),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Whether typing `text` presses Tab or Enter on the way, or the like.
+fn leaves_field(text: &str) -> bool {
+    text.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
 }
 
 /// Whether a chord edits the field it is pressed in. Tab and Enter, for
@@ -482,8 +515,8 @@ mod tests {
             ]);
         }
         assert_eq!(
-            lines(&[click_on("Notes"), typing(KEY)]),
-            ["Click “Notes”", "Type text"]
+            lines(&[click_on("Notes edit"), typing(KEY)]),
+            ["Click “Notes edit”", "Type text"]
         );
     }
 
@@ -505,7 +538,7 @@ mod tests {
             })
             .collect();
         plain_steps(&calls, "the summary", |id| {
-            (id == "#63").then(|| "User name".into())
+            (id == "#63").then(|| "User name edit".into())
         })
     }
 
@@ -570,37 +603,105 @@ mod tests {
         ]);
     }
 
+    fn focus(target: &str) -> (&'static str, serde_json::Value) {
+        ("use_control", using(target, "focus", None))
+    }
+
+    /// The last line, for the text typed after `before`.
+    fn typed_after(before: &[(&str, serde_json::Value)], text: &str) -> String {
+        let mut calls = before.to_vec();
+        calls.push(typing(text));
+        lines(&calls).pop().unwrap()
+    }
+
     #[test]
-    fn typed_text_shows_only_when_a_step_says_where_it_goes() {
-        let focus = |target: &str| ("use_control", using(target, "focus", None));
-        let wait = || ("wait", json!({"ms": 100}));
-        for (before, shown) in [
-            (vec![], false),
-            (vec![click_on("Password field")], false),
-            (vec![click_on("Password field"), pressing("Tab")], false),
-            (vec![click_on("Password field"), wait()], false),
-            (vec![focus("#12")], false),
-            // Tab leaves the named field, often for the password below it.
-            (vec![click_on("User name"), pressing("Tab")], false),
-            (vec![click_on("User name"), pressing("Enter")], false),
-            // A fill does not move the keyboard.
-            (
-                vec![("use_control", using("User name", "fill", Some("rebal")))],
-                false,
-            ),
-            (vec![click_on("User name")], true),
-            (vec![focus("#63"), wait()], true),
-            (vec![click_on("User name"), pressing("Ctrl+A")], true),
-            (vec![click_on("User name"), typing("first")], true),
+    fn typed_text_shows_right_after_a_named_text_field_gets_the_keyboard() {
+        for before in [
+            vec![click_on("User name edit")],
+            vec![click_on("Address field")],
+            vec![click_on("Notes text box")],
+            vec![click_on("Chat input")],
+            vec![click_on("Main document")],
+            vec![click_on("Code Editor")],
+            vec![focus("Search box")],
+            vec![focus("#63")],
+            vec![click_on("Notes edit"), pressing("Ctrl+A")],
+            vec![click_on("Notes edit"), typing("first")],
         ] {
-            let mut calls = before.clone();
-            calls.push(typing("hunter2"));
-            let expected = if shown {
-                "Type “hunter2”"
-            } else {
-                "Type text"
-            };
-            assert_eq!(lines(&calls).last().unwrap(), expected, "{before:?}");
+            assert_eq!(typed_after(&before, "hello"), "Type “hello”", "{before:?}");
+        }
+    }
+
+    #[test]
+    fn typed_text_is_hidden_unless_it_is_clear_where_it_goes() {
+        let click = |button: &str| {
+            (
+                "click_on",
+                json!({"description": "Notes edit", "button": button, "count": "1"}),
+            )
+        };
+        for before in [
+            vec![],
+            vec![
+                ("use_control", using("Next button", "press", None)),
+                (
+                    "wait_for",
+                    json!({"target": "Password edit", "state": "appears"}),
+                ),
+            ],
+            vec![click_on("Sign in button"), ("wait", json!({"ms": 500}))],
+            vec![click_on("Sign in button")],
+            vec![click_on("User name")],
+            vec![click_on("Edit")],
+            vec![click_on("Edit button")],
+            vec![click_on("Password edit")],
+            vec![focus("#12")],
+            vec![click("right")],
+        ] {
+            assert_eq!(typed_after(&before, "hunter2"), "Type text", "{before:?}");
+        }
+    }
+
+    #[test]
+    fn any_other_step_makes_it_unclear_where_text_goes() {
+        let on_notes = |action: &str| ("use_control", using("Notes edit", action, None));
+        for between in [
+            pressing("Tab"),
+            pressing("Enter"),
+            on_notes("press"),
+            on_notes("toggle"),
+            on_notes("select"),
+            on_notes("expand"),
+            on_notes("collapse"),
+            ("use_control", using("Notes edit", "fill", Some("a"))),
+            ("wait", json!({"ms": 100})),
+            (
+                "wait_for",
+                json!({"target": "Notes edit", "state": "enabled"}),
+            ),
+            ("open_application", json!({"app_id": "Spotify"})),
+            // Nothing names these in the rule, as with a tool added later.
+            ("system_command", json!({"command": "mute"})),
+            ("find_control", json!({"query": "a"})),
+            ("recall", json!({"query": "a"})),
+            ("mcp", json!({"server": "s", "tool": "t", "arguments": {}})),
+        ] {
+            let before = [click_on("User name edit"), between];
+            assert_eq!(typed_after(&before, "hunter2"), "Type text", "{before:?}");
+        }
+    }
+
+    #[test]
+    fn text_that_leaves_its_field_is_hidden_and_so_is_what_follows() {
+        for text in ["rebal\thunter2", "rebal\nhunter2", "rebal\r", "a\u{2028}b"] {
+            let field = click_on("User name edit");
+            assert_eq!(
+                typed_after(std::slice::from_ref(&field), text),
+                "Type text",
+                "{text:?}"
+            );
+            let after = typed_after(&[field, typing(text)], "hunter2");
+            assert_eq!(after, "Type text", "{text:?}");
         }
     }
 
@@ -649,7 +750,7 @@ mod tests {
     ) {
         let (rest, planned) = mpsc::channel(4);
         let first = ToolCall::ClickOn {
-            description: "Notes".into(),
+            description: "Notes edit".into(),
             button: ClickButton::Left,
             count: ClickCount::One,
         };
@@ -685,9 +786,9 @@ mod tests {
         .unwrap();
         let wait = Duration::from_millis(50);
         let slow = for_card(&mut agent, "Run click_on", wait, |_| None).await;
-        assert_eq!(slow, ["Click “Notes”", "Type “hello”", MORE_STEPS]);
+        assert_eq!(slow, ["Click “Notes edit”", "Type “hello”", MORE_STEPS]);
         drop(rest);
         let whole = for_card(&mut agent, "Run click_on", wait, |_| None).await;
-        assert_eq!(whole, ["Click “Notes”", "Type “hello”"]);
+        assert_eq!(whole, ["Click “Notes edit”", "Type “hello”"]);
     }
 }
