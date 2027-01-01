@@ -81,6 +81,7 @@ Copy the counts and times that a test prints, also when it passes.
 | `live_ci_reads_textedit` | nothing; it opens a TextEdit window of its own | pass |
 | `live_ci_reads_the_same_keys_twice` | nothing, as above | pass |
 | `live_wakes_chrome` | save work, quit Chrome, open it again with any web page, and leave it in front | pass, the second read under 400 ms |
+| `live_leaves_fields_of_a_page_to_typing` | Chrome in front, with this address in a new tab: `data:text/html,<input aria-label="plain test field"><div contenteditable role="textbox" aria-label="editable test part">text</div>` | pass; the page does not change |
 | `live_ci_halves_and_restores_textedit` | nothing; its TextEdit window moves, and is minimized at the end | pass |
 | `live_sets_the_volume_and_puts_it_back` | nothing; the volume changes for a moment | pass. "no volume control" is an answer too: say which sound output it is |
 | `live_opens_each_settings_page` | quit System Settings; the person watches the Mac for 75 seconds. The test prints each page's name before it opens | every page is the one named; "apps" opens the Applications folder. Write down each one that is wrong |
@@ -126,6 +127,7 @@ Replace "not run". Copy the `answer N:` lines as they are; put long ones under t
 | `live_ci_reads_textedit` | not run |
 | `live_ci_reads_the_same_keys_twice` | not run |
 | `live_wakes_chrome` | not run |
+| `live_leaves_fields_of_a_page_to_typing` | not run |
 | `live_ci_halves_and_restores_textedit` | not run |
 | `live_sets_the_volume_and_puts_it_back` | not run |
 | `live_opens_each_settings_page` (pages that were wrong) | not run |

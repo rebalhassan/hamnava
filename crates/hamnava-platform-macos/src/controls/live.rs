@@ -92,6 +92,34 @@ async fn live_wakes_chrome() {
     assert!(second.read_ms < 400, "{} ms", second.read_ms);
 }
 
+#[tokio::test]
+#[ignore = "live: needs Chrome in front with the test page of the guide"]
+async fn live_leaves_fields_of_a_page_to_typing() {
+    let window = on_screen().unwrap().into_iter().next();
+    let window = window.filter(|window| window.app == "Google Chrome");
+    let id = window.expect("Chrome is not in front").id();
+    let controls = MacControls::new();
+    let read = controls.read(&id).await.unwrap();
+    report("Chrome", &read);
+    // The names that the test page gives its two fields.
+    for name in ["plain test field", "editable test part"] {
+        let node = read
+            .nodes
+            .iter()
+            .find(|node| node.name == name && node.verbs.contains(&ControlVerb::Fill));
+        let node = node.expect("a field of the test page was not read");
+        let target = ControlTarget {
+            window_id: id.clone(),
+            key: node.key.clone(),
+            role: node.role,
+            name: node.name.clone(),
+        };
+        let filled = controls.act(&target, ControlVerb::Fill, Some("x")).await;
+        println!("{name}: {filled:?}");
+        assert_eq!(filled.unwrap(), ActOutcome::Unsupported);
+    }
+}
+
 /// Does `verb` to the first control that `is_it` finds, and says how it ended.
 async fn act(
     controls: &MacControls,

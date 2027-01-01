@@ -226,11 +226,6 @@ impl App {
     }
 }
 
-/// Whether the process is one of a browser or of an app built on one.
-pub(super) fn runs_chromium(pid: i32) -> bool {
-    App::of(pid).chromium
-}
-
 /// Refuses Hamnava itself, the programs that show system prompts, and a process
 /// that nobody can name. Windows off the screen count too: they say whose the
 /// process is.

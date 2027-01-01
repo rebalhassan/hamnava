@@ -73,10 +73,15 @@ fn check(
     Ok(node.verbs.contains(&verb))
 }
 
-/// Whether a text has to be typed, because the page would not notice a value that
-/// is set. Chromium tells its pages; other browsers may not.
-fn has_to_be_typed(place: &Place, verb: ControlVerb, chromium: impl FnOnce() -> bool) -> bool {
-    verb == ControlVerb::Fill && matches!(place, Place::Tree { web: true, .. }) && !chromium()
+/// Whether a text has to be typed, because the page may not notice a value that is
+/// set: an editable part of a page takes it without any input event, and it even
+/// reads back right.
+///
+/// No attribute in Chromium's source was found to tell such a part from a plain
+/// field for sure (`ax_platform_node_cocoa.mm`), so this holds for every field in
+/// a page.
+fn has_to_be_typed(place: &Place, verb: ControlVerb) -> bool {
+    verb == ControlVerb::Fill && matches!(place, Place::Tree { web: true, .. })
 }
 
 fn same_text(one: &str, other: &str) -> bool {
@@ -216,7 +221,7 @@ mod native {
     use hamnava_platform::worker::Caller;
     use hamnava_platform::{ActOutcome, ControlTarget, ControlVerb, PlatformError};
 
-    use super::super::read::{check_process, look, open_window, runs_chromium, Session};
+    use super::super::read::{check_process, look, open_window, Session};
     use super::super::walk::{describe, Described, Place};
     use super::{
         check, confirm, filled, has_to_be_typed, once, step, toggled, unavailable, unsure, Step,
@@ -256,8 +261,7 @@ mod native {
         check_process(pid)?;
         let seen = describe(&element, &place, &look()?)
             .ok_or_else(|| unavailable("that control is gone"))?;
-        if !check(&seen.node, target, verb)? || has_to_be_typed(&place, verb, || runs_chromium(pid))
-        {
+        if !check(&seen.node, target, verb)? || has_to_be_typed(&place, verb) {
             return Ok(ActOutcome::Unsupported);
         }
         let ready = Ready {
@@ -537,13 +541,11 @@ mod tests {
     }
 
     #[test]
-    fn a_web_field_outside_chromium_is_typed_into() {
+    fn a_field_in_a_page_is_always_typed_into() {
         let place = |web| Place::Tree { parent: None, web };
-        let fill = ControlVerb::Fill;
-        assert!(has_to_be_typed(&place(true), fill, || false));
-        assert!(!has_to_be_typed(&place(true), fill, || true));
-        assert!(!has_to_be_typed(&place(false), fill, || false));
-        assert!(!has_to_be_typed(&place(true), ControlVerb::Press, || false));
+        assert!(has_to_be_typed(&place(true), ControlVerb::Fill));
+        assert!(!has_to_be_typed(&place(false), ControlVerb::Fill));
+        assert!(!has_to_be_typed(&place(true), ControlVerb::Press));
     }
 
     #[test]
