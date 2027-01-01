@@ -689,6 +689,7 @@ $form.Controls.Add($grid)
 <div contenteditable role=textbox aria-label='editor full'>old</div>
 <div contenteditable role=textbox aria-multiline=false aria-invalid=false aria-label='editor single'></div>
 <div contenteditable role=textbox aria-multiline=false aria-invalid=false aria-label='editor single full'>old</div>
+<a href='#help'>Help</a>
 <ul><li><span>Anna</span> <button>Delete</button> <button aria-expanded=false>More</button></ul>
 <table border=1><tr><th>No<th>Who<th>What<tr><td>1<td>Mia<td><button>Erase</button><tr><td>2<td>Zoe<td><button>Erase</button></table>
 <script>const n={};for(const e of document.querySelectorAll('[aria-label]'))e.addEventListener('input',()=>{
@@ -780,6 +781,13 @@ document.title='TITLE'+Object.entries(n).map(([k,v])=>' '+k+'='+v).join('')+' .'
         let source = WindowsControls::new();
         let read = source.read(&id).await.unwrap();
         report("page", &read);
+        let link = named(&read, "Help", ControlRole::Link);
+        assert_eq!(link.value, None, "only an address");
+        // On a thread of its own, as it uses COM.
+        let of = id.clone();
+        let framework =
+            std::thread::spawn(move || read::framework_of(&of, "Help", ControlRole::Link));
+        println!("link shown by {:?}", framework.join().unwrap());
         let delete = aim(&read, named(&read, "Delete", ControlRole::Button));
         let pressed = source.act(&delete, ControlVerb::Press, None).await;
         assert_eq!(pressed.unwrap(), ActOutcome::Sent, "the row is the same");

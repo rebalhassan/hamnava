@@ -198,7 +198,7 @@ impl Facts {
             Value::Without
         } else if !self.may_read_value() {
             Value::Closed
-        } else if self.toggle.is_some() {
+        } else if self.kind == UIA_CheckBoxControlTypeId {
             Value::Without
         } else {
             Value::Unread
@@ -263,23 +263,23 @@ fn shown(role: ControlRole, text: String) -> Option<String> {
     (role != ControlRole::Link || !is_address(&text)).then(|| capped(text))
 }
 
-/// Whether the text begins with `www.` or a scheme, such as `https:`. In "Order:
-/// Anna" a space follows, which only scripts have there.
+/// Whether the text is an address. Only these beginnings count without a `//`,
+/// as a person's text can look like one too: "INV:1001".
 fn is_address(text: &str) -> bool {
-    let text = text.trim_start();
-    let www = text.get(..4);
-    if www.is_some_and(|start| start.eq_ignore_ascii_case("www.")) {
-        return true;
-    }
-    let Some((scheme, rest)) = text.split_once(':') else {
-        return false;
+    const BEGINNINGS: [&str; 7] = [
+        "www.",
+        "mailto:",
+        "tel:",
+        "javascript:",
+        "file:",
+        "data:",
+        "about:",
+    ];
+    let begins = |with: &str| {
+        let start = text.trim_start().get(..with.len());
+        start.is_some_and(|start| start.eq_ignore_ascii_case(with))
     };
-    scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-        && scheme
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-        && (rest.starts_with(|c: char| !c.is_whitespace())
-            || scheme.eq_ignore_ascii_case("javascript"))
+    text.contains("://") || BEGINNINGS.into_iter().any(begins)
 }
 
 fn capped(text: String) -> String {
@@ -1171,6 +1171,22 @@ fn wake(
     Ok(snapshot)
 }
 
+/// What the control with this name says it is shown by, for a live test.
+#[cfg(test)]
+pub(super) fn framework_of(window_id: &str, name: &str, role: ControlRole) -> String {
+    let mut session = Session::default();
+    let read = session.read(window_id, &Caller::default()).unwrap();
+    let node = read
+        .nodes
+        .iter()
+        .find(|node| node.name == name && node.role == role);
+    let (_, held) = session.control(window_id, &node.unwrap().key).unwrap();
+    // SAFETY: live element; the session's request cached this with it.
+    unsafe { held.element.CachedFrameworkId() }
+        .unwrap()
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1307,6 +1323,15 @@ mod tests {
         };
         assert!(tick.may_read_value(), "the map has it");
         assert!(tick.row_value() == Value::Without);
+        // What else can be switched may show something of the row.
+        for kind in [UIA_ButtonControlTypeId, UIA_DataItemControlTypeId] {
+            let other = Facts {
+                value: true,
+                toggle: Some(ToggleState_Off),
+                ..facts(kind)
+            };
+            assert!(other.row_value() == Value::Unread);
+        }
     }
 
     #[test]
@@ -1318,8 +1343,12 @@ mod tests {
             " https://example.com",
             "mailto:a@example.com",
             "file:///c:/a.txt",
-            "javascript: open()",
-            "ms-settings:display",
+            "JavaScript: open()",
+            "tel:123",
+            "data:text/plain,a",
+            "about:blank",
+            "FILE:a.txt",
+            "my-app://open/1",
             "www.example.com/a",
             " WWW.example.com",
         ] {
@@ -1332,6 +1361,10 @@ mod tests {
             "Order: Anna",
             "12:30",
             "Anna & Ben: 2",
+            "INV:1001",
+            "Order:Anna",
+            "telephone: 1",
+            "ä:b",
             "www",
             ":",
             "",
