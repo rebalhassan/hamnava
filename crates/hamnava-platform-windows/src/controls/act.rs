@@ -17,7 +17,7 @@ use windows::{
     },
 };
 
-use super::read::{describe, failed, unavailable, Seen, Session};
+use super::read::{describe, failed, fits, unavailable, Seen, Session};
 
 /// `UIA_E_TIMEOUT` as the signed code that errors carry.
 const NO_ANSWER: HRESULT = HRESULT(i32::from_ne_bytes(UIA_E_TIMEOUT.to_ne_bytes()));
@@ -81,8 +81,12 @@ pub(super) fn act(
 /// False means that it has no such action.
 fn check(seen: &Seen, target: &ControlTarget, verb: ControlVerb) -> Result<bool, PlatformError> {
     let node = &seen.node;
-    // An empty key is one the system gives no identity: kind and name must do.
-    let moved = !node.key.0.is_empty() && node.key != target.key;
+    // An empty key is one the system gives no identity.
+    let moved = if node.key.0.is_empty() {
+        !fits(&target.key, node)
+    } else {
+        node.key != target.key
+    };
     if moved || node.role != target.role || node.name != target.name {
         return Err(unavailable("that control is now a different one"));
     }
@@ -239,6 +243,7 @@ fn open(element: &IUIAutomationElement, open: bool) -> Result<ActOutcome, Platfo
 
 #[cfg(test)]
 mod tests {
+    use super::super::read::Places;
     use super::*;
     use hamnava_platform::{ControlKey, ControlNode, ControlOrigin, ControlRole, MonitorBounds};
     use windows::{
@@ -365,12 +370,16 @@ mod tests {
     }
 
     #[test]
-    fn a_control_without_an_identity_is_checked_by_kind_and_name() {
+    fn a_row_that_moved_into_this_place_is_refused() {
         let mut seen = seen();
         seen.node.key = ControlKey(Vec::new());
-        assert!(check(&seen, &target(), ControlVerb::Fill).unwrap());
+        let mut target = target();
+        target.key = Places::default().key(None, &seen.node);
+        assert!(check(&seen, &target, ControlVerb::Fill).unwrap());
+        // Even when the target carries the new name.
         seen.node.name = "Other".into();
-        assert!(check(&seen, &target(), ControlVerb::Fill).is_err());
+        target.name = "Other".into();
+        assert!(check(&seen, &target, ControlVerb::Fill).is_err());
     }
 
     #[test]

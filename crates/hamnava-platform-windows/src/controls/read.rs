@@ -1,6 +1,7 @@
 //! Reads a window's controls, and wakes apps that show them only when asked.
 use std::{
     collections::{HashMap, HashSet},
+    hash::{DefaultHasher, Hash, Hasher},
     time::{Duration, Instant},
 };
 
@@ -285,13 +286,52 @@ const CACHED: [UIA_PROPERTY_ID; 20] = [
     UIA_ExpandCollapseExpandCollapseStatePropertyId,
 ];
 
-/// An identity for what the system gives none, such as the rows of an old
-/// Win32 list: the place in its parent. What is there now is checked by kind and
-/// name before it is used.
-fn placed_key(parent: Option<&ControlKey>, place: usize) -> ControlKey {
-    let mut key = parent.map_or_else(Vec::new, |parent| parent.0.clone());
-    key.extend([i32::MIN, i32::try_from(place).unwrap_or(i32::MAX)]);
-    ControlKey(key)
+/// Makes identities for what the system gives none, such as the rows of an old
+/// Win32 list, in one read. A plain position would hand the identity of a row to
+/// its neighbour when the list scrolls.
+#[derive(Default)]
+pub(super) struct Places(HashMap<Vec<i32>, i32>);
+
+impl Places {
+    /// The parent's key, what the control is, and its number among the equal
+    /// ones below the same parent.
+    pub(super) fn key(&mut self, parent: Option<&ControlKey>, node: &ControlNode) -> ControlKey {
+        let mut key = parent.map_or_else(Vec::new, |parent| parent.0.clone());
+        key.extend(mark(node));
+        let equal = self.0.entry(key.clone()).or_default();
+        key.push(*equal);
+        *equal = equal.saturating_add(1);
+        ControlKey(key)
+    }
+}
+
+/// Kind, internal id and name as numbers, after one that no system identity
+/// holds. Equal in every read of this process.
+fn mark(node: &ControlNode) -> [i32; 4] {
+    let mut hasher = DefaultHasher::new();
+    (&node.automation_id, &node.name).hash(&mut hasher);
+    let hash = hasher.finish();
+    let half = |bits: u64| {
+        let bits = u32::try_from(bits & u64::from(u32::MAX)).unwrap_or(0);
+        i32::from_ne_bytes(bits.to_ne_bytes())
+    };
+    [i32::MIN, node.role as i32, half(hash >> 32), half(hash)]
+}
+
+/// The key of a window without a system identity: its handle.
+fn window_key(window: RawWindow) -> ControlKey {
+    let handle = i32::try_from(window as usize).unwrap_or(i32::MAX);
+    ControlKey(vec![i32::MIN, handle])
+}
+
+/// Whether `node`, which the system gives no identity, is still what `key` was
+/// made for. The live element of a row is only its position in the list.
+pub(super) fn fits(key: &ControlKey, node: &ControlNode) -> bool {
+    match key.0.as_slice() {
+        [i32::MIN, _handle] => true,
+        [made_for @ .., _number] => made_for.ends_with(&mark(node)),
+        [] => false,
+    }
 }
 
 /// Reads an element that was fetched with one of the client's requests. Its key
@@ -400,10 +440,6 @@ fn text(units: &[u16], length: i32) -> String {
             .get(..usize::try_from(length).unwrap_or(0))
             .unwrap_or_default(),
     )
-}
-
-fn window_key(window: RawWindow) -> ControlKey {
-    placed_key(None, window as usize)
 }
 
 fn process_of(window: RawWindow) -> u32 {
@@ -603,6 +639,7 @@ struct Snapshot {
     elements: HashMap<ControlKey, IUIAutomationElement>,
     /// Nodes whose value may be read.
     valued: Vec<usize>,
+    places: Places,
     visited: usize,
     truncated: bool,
 }
@@ -612,9 +649,9 @@ impl Snapshot {
     /// request left out what is off the screen. `place` names the root when the
     /// system does not.
     fn add(&mut self, root: IUIAutomationElement, place: ControlKey) {
-        let mut waiting = vec![(root, None, 0)];
+        let mut waiting = vec![(root, None)];
         let mut root_key = Some(place);
-        while let Some((element, mut parent, place)) = waiting.pop() {
+        while let Some((element, mut parent)) = waiting.pop() {
             if self.visited >= MAX_NODES {
                 self.truncated = true;
                 return;
@@ -626,8 +663,9 @@ impl Snapshot {
             if let Ok(mut seen) = describe(&element) {
                 if seen.node.key.0.is_empty() {
                     let above = parent.and_then(|index: usize| self.nodes.get(index));
-                    seen.node.key =
-                        root_key.unwrap_or_else(|| placed_key(above.map(|node| &node.key), place));
+                    seen.node.key = root_key.unwrap_or_else(|| {
+                        self.places.key(above.map(|node| &node.key), &seen.node)
+                    });
                 }
                 // Seen before: a pop-up the app also lists inside its window.
                 if self.elements.contains_key(&seen.node.key) {
@@ -650,9 +688,8 @@ impl Snapshot {
                 waiting.extend(
                     children(&element)
                         .into_iter()
-                        .enumerate()
                         .rev()
-                        .map(|(place, child)| (child, parent, place)),
+                        .map(|child| (child, parent)),
                 );
             }
         }
@@ -803,6 +840,10 @@ impl Session {
         // SAFETY: live interfaces; the result is a new element with its cache.
         let root = unsafe { element.BuildUpdatedCache(&client.subtree) }
             .map_err(|error| failed("that control is gone", &error))?;
+        let now = describe(&root).map_err(|error| failed("that control is gone", &error))?;
+        if now.node.key.0.is_empty() && !fits(key, &now.node) {
+            return Err(unavailable("that control is gone"));
+        }
         let mut part = Snapshot::default();
         part.add(root, key.clone());
         if part.nodes.is_empty() {
@@ -1062,19 +1103,105 @@ mod tests {
         assert_eq!(facts(UIA_CONTROLTYPE_ID(1)).role(), ControlRole::Other);
     }
 
-    #[test]
-    fn a_control_without_an_identity_is_known_by_its_place() {
+    fn row(name: &str) -> ControlNode {
+        ControlNode {
+            key: ControlKey(Vec::new()),
+            parent: None,
+            role: ControlRole::ListItem,
+            name: name.into(),
+            value: None,
+            automation_id: String::new(),
+            bounds: MonitorBounds {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            },
+            enabled: true,
+            focused: false,
+            password: false,
+            checked: None,
+            expanded: None,
+            verbs: Vec::new(),
+            origin: ControlOrigin::Tree,
+        }
+    }
+
+    /// The keys one read gives the rows of a list.
+    fn row_keys(names: &[&str]) -> Vec<ControlKey> {
         let list = ControlKey(vec![42, 7]);
-        let first = placed_key(Some(&list), 0);
-        assert_eq!(first, placed_key(Some(&list), 0));
-        let others = [
-            placed_key(Some(&list), 1),
-            placed_key(Some(&ControlKey(vec![42, 8])), 0),
-            placed_key(Some(&first), 0),
-            placed_key(None, 0),
-            list,
-        ];
-        assert!(!others.contains(&first));
+        let mut places = Places::default();
+        names
+            .iter()
+            .map(|name| places.key(Some(&list), &row(name)))
+            .collect()
+    }
+
+    #[test]
+    fn reading_twice_gives_the_same_keys() {
+        assert_eq!(row_keys(&["A", "B", "B"]), row_keys(&["A", "B", "B"]));
+    }
+
+    #[test]
+    fn an_inserted_row_and_scrolling_hand_no_key_over() {
+        let before = row_keys(&["A", "B", "C"]);
+        assert_eq!(row_keys(&["New", "A", "B", "C"])[1..], before[..]);
+        // Scrolled by one: A left the screen, D came in.
+        let after = row_keys(&["B", "C", "D"]);
+        assert_eq!(after[..2], before[1..]);
+        assert!(!before.contains(&after[2]));
+    }
+
+    #[test]
+    fn equal_siblings_get_different_keys() {
+        let keys = row_keys(&["Delete", "Delete", "Delete"]);
+        assert!(keys[0] != keys[1] && keys[1] != keys[2] && keys[0] != keys[2]);
+    }
+
+    #[test]
+    fn kind_id_name_and_parent_all_tell_keys_apart() {
+        let key = |parent: Option<&ControlKey>, change: fn(&mut ControlNode)| {
+            let mut node = row("A");
+            change(&mut node);
+            Places::default().key(parent, &node)
+        };
+        let list = ControlKey(vec![42, 7]);
+        let first = key(Some(&list), |_| {});
+        for other in [
+            key(Some(&list), |node| node.role = ControlRole::Button),
+            key(Some(&list), |node| node.automation_id = "a".into()),
+            key(Some(&list), |node| node.name = "B".into()),
+            key(Some(&ControlKey(vec![42, 8])), |_| {}),
+            key(Some(&first), |_| {}),
+            key(None, |_| {}),
+            window_key(std::ptr::null_mut()),
+        ] {
+            assert_ne!(other, first);
+        }
+        // No system identity holds this marker.
+        assert!(first.0.contains(&i32::MIN));
+    }
+
+    #[test]
+    fn children_of_an_unreadable_control_do_not_clash_with_its_siblings() {
+        // Both groups end up below the same list, one of them through a control
+        // that could not be read.
+        let list = ControlKey(vec![42, 7]);
+        let mut places = Places::default();
+        let mut keys = HashSet::new();
+        for name in ["A", "B", "A", "B"] {
+            assert!(keys.insert(places.key(Some(&list), &row(name))));
+        }
+    }
+
+    #[test]
+    fn a_placed_key_fits_only_the_control_it_was_made_for() {
+        let list = ControlKey(vec![42, 7]);
+        let key = Places::default().key(Some(&list), &row("A"));
+        assert!(fits(&key, &row("A")));
+        assert!(!fits(&key, &row("C")));
+        assert!(!fits(&list, &row("A")));
+        assert!(fits(&window_key(std::ptr::null_mut()), &row("A")));
     }
 
     #[test]
