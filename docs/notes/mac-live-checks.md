@@ -10,9 +10,17 @@ Nothing here prints or stores names, values or window titles. Do not add any to 
 
 1. Xcode command line tools: `xcode-select -p`. If that fails, `xcode-select --install`.
 2. Rust: `rustc --version`. If that fails, install it from <https://rustup.rs>.
-3. Two permissions for the **program the commands run in** (Terminal, iTerm, VS Code, or the Claude app), not for the probe itself: System Settings, Privacy & Security, **Accessibility**, and **Screen & System Audio Recording** (called Screen Recording before macOS 15). Only the person at the Mac can switch these on. Quit that program and open it again afterwards.
-4. Be on the branch this file is on, and make the branch for the answers from it: `git switch -c mac-live/answers`.
-5. Check: `cargo run --locked --manifest-path tools/mac-spike/Cargo.toml -- controls 1`. Both answers must be `yes`. If not, go back to step 3.
+3. Start from the branch `mac-live/probe`, and make the branch for the answers from it:
+
+   ```bash
+   git fetch origin
+   git switch --no-track -c mac-live/answers origin/mac-live/probe
+   ```
+
+4. Two permissions for the **program the commands run in** (Terminal, iTerm, VS Code, or the Claude app), not for the probe itself: System Settings, Privacy & Security, **Accessibility**, and **Screen & System Audio Recording** (called Screen Recording before macOS 15). Only the person at the Mac can switch these on.
+   - **First write down which of the two are off now.** They are switched off again at the end.
+   - Then quit that program and open it again. This ends a Claude Code session that runs in it. To go on with the same session: in a terminal, go to the repository's folder and run `claude --continue`; in the Claude app, open the session from the list.
+5. Check: `cargo run --locked --manifest-path tools/mac-spike/Cargo.toml -- controls 1`. Both answers must be `yes`. If not, go back to step 4.
 
 ## Part 1: the probe
 
@@ -23,11 +31,16 @@ For a Claude Code session: the person does not see the probe's instructions whil
 | Command | What the person does |
 |---|---|
 | `P 1 2 4 5 7 9` | Before: open TextEdit with a new empty document, a Finder window, System Settings, and Chrome with any web page. During (about three minutes): hands off. Small windows open and close by themselves. |
-| `P 3` | Within two minutes: quit Chrome with Cmd+Q and open it again with any web page. When that is reported, or after two minutes: the same with an Electron app, such as VS Code, Slack or Discord, but **not the one this session runs in**. If the app shows no page by itself, the probe sets its accessibility switch, which lasts until the app quits. |
+| `P 3` | **Before: save your work in Chrome and in the other app.** Within two minutes: quit Chrome with Cmd+Q and open it again with any web page. When that is reported, or after two minutes: the same with an Electron app, such as VS Code, Slack or Discord, but **not the one this session runs in**. If the app shows no page by itself within ten seconds, the probe sets its accessibility switch, which lasts until the app quits. Leave each app alone for 25 seconds after it opens. |
 | `P 6` | First hands off for about 20 seconds. Then, with the Chrome page visible: right-click an empty part of the page and leave the menu open for 30 seconds. |
 | `P 8` | Three things, in this order. 0 to 25 s: a password prompt opens; click **Cancel** and type nothing. 25 to 50 s: a question about controlling System Events may open; click **Don't Allow**. 50 to 110 s: lock the screen with Ctrl+Cmd+Q, wait five seconds, unlock. |
 
-To do all nine in one go, a person can run `P` in their own terminal and follow the text on the screen (at most 12 minutes).
+To do all nine in one go, a person can run `P` in their own terminal and follow the text on the screen (at most 13 minutes).
+
+Two answers need care:
+
+- Question 8: `no prompt was shown, not answered` means that macOS had an answer from before. Write it down like that; it is not a finding.
+- Question 9 counts only when the **ordinary** cover was NOT passed through. The probe says so in the line `the answer counts`. If that says no, the answer about the click-through cover means nothing.
 
 ### What each answer decides
 
@@ -54,6 +67,16 @@ cargo test --locked -p hamnava-platform-macos live_ci_ -- --ignored --test-threa
 | `live_ci_both_permissions_are_granted` | Both permissions, as above | pass |
 
 More tests come here as the code is written.
+
+## Clean up
+
+Do this at the end, also when the probe was stopped half-way. For a Claude Code session: tell the person each step, because they do not see what the probe prints.
+
+1. Is a password prompt still open? Click **Cancel**. It can stay open after the probe has ended or was killed.
+2. Quit the Electron app from question 3 and open it again. That switches its accessibility switch off.
+3. Look at System Settings, Privacy & Security, **Automation**. After "Don't Allow", the program the commands run in has an entry **System Events** there, switched off. Leave it off, unless that program should control System Events; macOS will not ask again by itself.
+4. Switch off the permissions that were off before the start (step 4 above): **Accessibility** and **Screen & System Audio Recording**. Do this last, after Part 2.
+5. Close the apps that were opened only for this.
 
 ## Answers
 

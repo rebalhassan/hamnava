@@ -31,13 +31,17 @@ jobs:
       - name: build the probe
         run: cargo build --locked --manifest-path tools/mac-spike/Cargo.toml
       - name: open the apps to read
+        # The probe skips an app that is not open, so one that does not open here
+        # must not cost the answers about the others.
         run: |
           touch "$RUNNER_TEMP/empty.txt"
-          open -a TextEdit "$RUNNER_TEMP/empty.txt"
-          open "$RUNNER_TEMP"
-          open -a "System Settings"
+          open -a TextEdit "$RUNNER_TEMP/empty.txt" || true
+          open "$RUNNER_TEMP" || true
+          open -a "System Settings" || true
           sleep 10
       - name: ask the questions
+        # Passes without Accessibility, and says so. Fails when it has Accessibility
+        # and still no question got a full answer.
         timeout-minutes: 10
         run: cargo run --locked --manifest-path tools/mac-spike/Cargo.toml -- controls --unattended
       - name: live tests

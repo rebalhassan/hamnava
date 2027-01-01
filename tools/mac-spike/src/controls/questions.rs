@@ -12,13 +12,15 @@ use core_graphics::access::ScreenCaptureAccess;
 use super::form::{show_if_asked, Cover, Form};
 use super::native::{processes, program, read, windows, Element, Read, TIMEOUT};
 use super::{
-    app_folder, compare, identify, public_role, reads_until_page, same_frame, shared_hashes,
-    system_program, Listed, Plan, QUESTIONS,
+    app_folder, compare, identify, learned_nothing, page_after, public_role, same_frame, settled,
+    shared_hashes, system_program, Listed, Plan, WakeRead, QUESTIONS,
 };
 
-/// How often the app reads a window again while it wakes, and for how long.
+/// How often a window is read again while its app wakes up.
 const AGAIN: Duration = Duration::from_millis(250);
-const WAKE: Duration = Duration::from_secs(2);
+/// How long a waking app is watched, from its first window. The app itself will
+/// wait less; this is to learn how long it would have to.
+const WATCH: Duration = Duration::from_secs(10);
 
 type Answer = Result<(), String>;
 
@@ -35,6 +37,7 @@ pub fn run(arguments: &[String]) -> ExitCode {
         "Prints roles, counts, codes and times only. Presses only what is in its own windows."
     );
     println!("macOS {}, {}", macos_version(), std::env::consts::ARCH);
+    let (mut asked, mut answered) = (0, 0);
     for question in &QUESTIONS {
         if !plan.questions.contains(&question.number) {
             continue;
@@ -50,19 +53,27 @@ pub fn run(arguments: &[String]) -> ExitCode {
             );
             continue;
         }
-        ask(
+        let got = ask(
             number,
             plan.unattended,
             Duration::from_secs(question.seconds),
         );
+        if number != 1 {
+            asked += 1;
+            answered += usize::from(got);
+        }
     }
     println!("\ndone");
+    if learned_nothing(plan.unattended, trusted(), asked, answered) {
+        eprintln!("Accessibility is granted, but no question got a full answer.");
+        return ExitCode::FAILURE;
+    }
     ExitCode::SUCCESS
 }
 
 /// Runs one question on its own thread, so that an app which never answers
-/// cannot hold up the next one.
-fn ask(number: u8, unattended: bool, limit: Duration) {
+/// cannot hold up the next one. True when it got its full answer.
+fn ask(number: u8, unattended: bool, limit: Duration) -> bool {
     let started = Instant::now();
     let deadline = started + limit;
     let (done, answer) = channel();
@@ -80,13 +91,17 @@ fn ask(number: u8, unattended: bool, limit: Duration) {
         });
     });
     // A little longer, for the last call to end by itself.
-    match answer.recv_timeout(limit + Duration::from_secs(5)) {
-        Ok(Ok(())) => {}
-        Ok(Err(why)) => say(number, format!("no full answer: {why}")),
-        Err(RecvTimeoutError::Timeout) => say(number, "no full answer: the time is up"),
-        Err(RecvTimeoutError::Disconnected) => say(number, "no full answer: the probe failed"),
+    let problem = match answer.recv_timeout(limit + Duration::from_secs(5)) {
+        Ok(Ok(())) => None,
+        Ok(Err(why)) => Some(why),
+        Err(RecvTimeoutError::Timeout) => Some("the time is up".into()),
+        Err(RecvTimeoutError::Disconnected) => Some("the probe failed".into()),
+    };
+    if let Some(why) = &problem {
+        say(number, format!("no full answer: {why}"));
     }
     println!("(took {} s)", started.elapsed().as_secs());
+    problem.is_none()
 }
 
 fn say(number: u8, answer: impl std::fmt::Display) {
@@ -227,45 +242,66 @@ fn timing(read: &Read) -> String {
     )
 }
 
+/// The end of the next of `parts` equal parts of the time left, so that a slow
+/// one cannot use up the time of those after it.
+fn share(deadline: Instant, parts: u32) -> Instant {
+    let now = Instant::now();
+    now + deadline.saturating_duration_since(now) / parts.max(1)
+}
+
+/// The apps to read, each with the end of its share of the time.
+fn apps(deadline: Instant) -> impl Iterator<Item = (&'static str, &'static str, Instant)> {
+    (1..=4_u32)
+        .rev()
+        .zip(APPS)
+        .map(move |(left, (name, path_end))| (name, path_end, share(deadline, left)))
+}
+
+const NO_APP: &str = "none of these apps has a window open";
+
 fn read_times(deadline: Instant) -> Answer {
-    for (name, path_end) in APPS {
+    let mut any = false;
+    for (name, path_end, end) in apps(deadline) {
         let Some((app, window)) = open_app(path_end) else {
             say(2, format!("{name}: not open, skipped"));
             continue;
         };
-        let end = || deadline.min(Instant::now() + Duration::from_secs(6));
-        say(
-            2,
-            format!("{name}, window: {}", timing(&read(&window, &[], end()))),
-        );
+        any = true;
+        let first = read(&window, &[], share(end, 3));
+        say(2, format!("{name}, window: {}", timing(&first)));
         std::thread::sleep(Duration::from_secs(1));
-        let again = read(&window, &[], end());
+        let again = read(&window, &[], share(end, 2));
         say(2, format!("{name}, window again: {}", timing(&again)));
         say(2, format!("{name}, roles: {}", roles(&again)));
         match app.element("AXMenuBar") {
             Ok(bar) => say(
                 2,
-                format!("{name}, menu bar: {}", timing(&read(&bar, &[], end()))),
+                format!("{name}, menu bar: {}", timing(&read(&bar, &[], end))),
             ),
             Err(error) => say(2, format!("{name}, menu bar: {}", code(error))),
         }
     }
-    Ok(())
+    if any {
+        Ok(())
+    } else {
+        Err(NO_APP.into())
+    }
 }
 
 fn hashes(deadline: Instant) -> Answer {
-    for (name, path_end) in APPS {
+    let mut any = false;
+    for (name, path_end, end) in apps(deadline) {
         let Some((_, window)) = open_app(path_end) else {
             say(4, format!("{name}: not open, skipped"));
             continue;
         };
-        let end = || deadline.min(Instant::now() + Duration::from_secs(5));
+        any = true;
         // Once to wake it, then twice to compare.
-        read(&window, &[], end());
+        read(&window, &[], share(end, 3));
         std::thread::sleep(Duration::from_secs(1));
-        let first = read(&window, &[], end());
+        let first = read(&window, &[], share(end, 2));
         std::thread::sleep(Duration::from_millis(500));
-        let second = read(&window, &[], end());
+        let second = read(&window, &[], end);
         let compared = compare(&first.controls, &second.controls);
         let kept = first
             .elements
@@ -277,16 +313,25 @@ fn hashes(deadline: Instant) -> Answer {
             4,
             format!(
                 "{name}: {} and {} controls, {} at the same place, of these {} with the same hash; \
-                 {kept} equal elements in the same order; hashes used twice in one read: {}",
+                 {kept} equal elements in the same order; hashes used twice in one read: {}; \
+                 stopped early: {} and {}; without an answer: {} and {}",
                 first.controls.len(),
                 second.controls.len(),
                 compared.matched,
                 compared.same_hash,
                 shared_hashes(&first.controls),
+                yes(first.stopped),
+                yes(second.stopped),
+                first.failed,
+                second.failed,
             ),
         );
     }
-    Ok(())
+    if any {
+        Ok(())
+    } else {
+        Err(NO_APP.into())
+    }
 }
 
 // ---- 3
@@ -300,9 +345,14 @@ fn is_electron(path: &str) -> bool {
 }
 
 fn fresh_starts(deadline: Instant) -> Answer {
-    let half = Instant::now() + deadline.saturating_duration_since(Instant::now()) / 2;
+    println!(">>> Save your work in Chrome and in the other app first.");
     println!(">>> NOW: quit Chrome completely (Cmd+Q), then open it again with any web page.");
-    fresh_start("Chrome", |path| path.ends_with(CHROME), false, half);
+    fresh_start(
+        "Chrome",
+        |path| path.ends_with(CHROME),
+        false,
+        share(deadline, 2),
+    );
     println!(">>> NOW: quit an Electron app completely (VS Code, Slack, Discord, Notion...),");
     println!(
         ">>> then open it again. Any one will do, except the one this runs in. If it shows no"
@@ -315,8 +365,10 @@ fn fresh_starts(deadline: Instant) -> Answer {
 }
 
 fn fresh_start(name: &str, is_it: impl Fn(&str) -> bool, backup: bool, deadline: Instant) {
+    // Leave time to watch it, with the switch and without.
+    let latest = deadline.checked_sub(WATCH * 2).unwrap_or(deadline);
     let before: BTreeSet<_> = running(&is_it).into_iter().collect();
-    let started = wait(deadline, || {
+    let started = wait(latest, || {
         running(&is_it)
             .into_iter()
             .find(|pid| !before.contains(pid))
@@ -325,8 +377,8 @@ fn fresh_start(name: &str, is_it: impl Fn(&str) -> bool, backup: bool, deadline:
         say(3, format!("{name}: no fresh start seen, skipped"));
         return;
     };
-    println!(">>> Seen. Please leave it alone for ten seconds.");
-    let opened = wait(deadline, || {
+    println!(">>> Seen. Please leave it alone for 25 seconds.");
+    let opened = wait(latest, || {
         let _ = app.text("AXRole");
         front_window(&app)
     });
@@ -334,50 +386,63 @@ fn fresh_start(name: &str, is_it: impl Fn(&str) -> bool, backup: bool, deadline:
         say(3, format!("{name}: it opened no window, skipped"));
         return;
     }
-    // The app tries for two seconds. Chrome is watched longer, to learn how
-    // long it would have needed.
-    let watch = if backup { WAKE } else { WAKE * 3 };
-    let reads = reads_to_page(&app, watch);
+    let first_window = Instant::now();
+    let reads = reads_to_page(&app, first_window);
     report_wake(name, "reading roles only", &reads);
-    if backup && reads_until_page(&reads).is_none() {
+    // Only now: set any earlier, the switch would get the credit for a page that
+    // was about to come by itself.
+    if backup && page_after(&reads).is_none() {
         let result = app.turn_on("AXManualAccessibility");
+        let ms = first_window.elapsed().as_millis();
         say(
             3,
-            format!("{name}: AXManualAccessibility set, {}", code(result)),
+            format!(
+                "{name}: AXManualAccessibility set after {ms} ms, {}",
+                code(result)
+            ),
         );
-        report_wake(name, "after that", &reads_to_page(&app, WAKE * 3));
+        report_wake(name, "after that", &reads_to_page(&app, first_window));
     }
 }
 
-/// Reads the front window every 250 ms until a page with content is in it.
-fn reads_to_page(app: &Element, watch: Duration) -> Vec<(usize, bool)> {
-    let started = Instant::now();
+/// Reads the front window every 250 ms, for [`WATCH`] or until the number of its
+/// controls stays the same with a page there.
+fn reads_to_page(app: &Element, first_window: Instant) -> Vec<WakeRead> {
+    let end = Instant::now() + WATCH;
     let mut reads = Vec::new();
-    while started.elapsed() < watch {
+    while Instant::now() < end && !settled(&reads) {
         let next = Instant::now() + AGAIN;
         if let Some(window) = front_window(app) {
-            let read = read(&window, &[], started + watch);
-            reads.push((read.controls.len(), read.page));
-            if read.page {
-                break;
-            }
+            let read = read(&window, &[], end);
+            reads.push(WakeRead {
+                ms: first_window.elapsed().as_millis(),
+                count: read.controls.len(),
+                page: read.page,
+            });
         }
         std::thread::sleep(next.saturating_duration_since(Instant::now()));
     }
     reads
 }
 
-fn report_wake(name: &str, how: &str, reads: &[(usize, bool)]) {
-    let counts: Vec<_> = reads.iter().map(|(count, _)| count.to_string()).collect();
-    let page = reads_until_page(reads).map_or_else(
-        || format!("no page in {} reads", reads.len()),
-        |read| format!("page there at read {read}"),
+fn report_wake(name: &str, how: &str, reads: &[WakeRead]) {
+    let listed: Vec<_> = reads
+        .iter()
+        .map(|read| {
+            let page = if read.page { " with page" } else { "" };
+            format!("{} ms {}{page}", read.ms, read.count)
+        })
+        .collect();
+    let page = page_after(reads).map_or_else(
+        || "no page".into(),
+        |ms| format!("page there after {ms} ms"),
     );
     say(
         3,
         format!(
-            "{name}, {how}: {page}; controls per read, 250 ms apart: {}",
-            counts.join(" ")
+            "{name}, {how}: {page}, settled: {}; time since the first window and controls: {}",
+            yes(settled(reads)),
+            listed.join(", ")
         ),
     );
 }
@@ -453,7 +518,9 @@ fn save_panel(deadline: Instant) -> Answer {
             .count();
         say(
             5,
-            format!("windows of other processes with the same frame: {others}"),
+            format!(
+                "windows of other processes with the same frame, only those on the screen: {others}"
+            ),
         );
     }
     let inside = read(&sheet, &[], deadline);
@@ -480,21 +547,31 @@ fn save_panel(deadline: Instant) -> Answer {
         }
         Err(error) => say(5, format!("the Save button: {}", code(error))),
     }
-    let name = inside
+    // Tags and Search are text fields too, so the first one proves nothing.
+    let named = inside
         .elements
         .iter()
-        .find(|element| element.text("AXRole").as_deref() == Some("AXTextField"));
+        .find(|element| element.text("AXIdentifier").as_deref() == Some("saveAsNameTextField"));
+    let focused = || {
+        let focused = form.app.element("AXFocusedUIElement").ok()?;
+        inside.elements.iter().find(|element| {
+            **element == focused && element.text("AXRole").as_deref() == Some("AXTextField")
+        })
+    };
+    let name = named
+        .map(|field| (field, "its identifier"))
+        .or_else(|| focused().map(|field| (field, "the focus")));
     match name {
-        Some(field) => say(
+        Some((field, way)) => say(
             5,
             format!(
-                "the name field: {}, owned by {}, can be filled directly: {}",
+                "the name field, found by {way}: {}, owned by {}, can be filled directly: {}",
                 kind(field),
                 owner(field),
                 yes(field.settable("AXValue"))
             ),
         ),
-        None => say(5, "the name field: not found"),
+        None => say(5, "the name field: not sure which one it is"),
     }
     let focus = |from: Option<Element>| {
         from.and_then(|from| from.element("AXFocusedUIElement").ok())
@@ -516,9 +593,10 @@ fn save_panel(deadline: Instant) -> Answer {
 
 // ---- 6
 
-/// Every open menu of an app outside its menu bar, and the roles above it.
+/// Every open menu of an app outside its menu bar, and the roles above it. A menu
+/// that a web page made itself is not the app's.
 fn open_menus(app: &Element, deadline: Instant) -> Vec<(String, Element)> {
-    let read = read(app, &["AXMenuBar"], deadline);
+    let read = read(app, &["AXMenuBar", "AXWebArea"], deadline);
     read.paths
         .iter()
         .zip(read.elements)
@@ -588,12 +666,24 @@ fn menus(unattended: bool, deadline: Instant) -> Answer {
         say(6, "Chrome: not open, skipped");
         return Ok(());
     };
+    let before = open_menus(
+        &chrome,
+        deadline.min(Instant::now() + Duration::from_secs(5)),
+    );
+    say(
+        6,
+        format!(
+            "Chrome, menus seen before the right-click: {}",
+            before.len()
+        ),
+    );
     println!(
         ">>> NOW: right-click an empty part of the web page in Chrome and leave the menu open."
     );
     let until = deadline.min(Instant::now() + Duration::from_secs(30));
     let found = wait(until, || {
-        let found = open_menus(&chrome, until);
+        let mut found = open_menus(&chrome, until);
+        found.retain(|(_, menu)| !before.iter().any(|(_, old)| old == menu));
         (!found.is_empty()).then_some(found)
     });
     match found {
@@ -717,13 +807,33 @@ struct Shown {
     focused: bool,
 }
 
+/// What is on the screen before a part of question 8 starts. New for each part,
+/// so that nothing left over from the last one counts.
+struct Baseline {
+    windows: BTreeSet<i64>,
+    front: Option<i32>,
+}
+
+impl Baseline {
+    fn now() -> Self {
+        Self {
+            windows: windows().iter().map(|window| window.number).collect(),
+            front: Element::system()
+                .and_then(|system| system.element("AXFocusedApplication").ok())
+                .and_then(|app| app.pid()),
+        }
+    }
+}
+
+const NOT_SHOWN: &str = "no prompt was shown, not answered";
+
 /// Notes which programs show new windows or take the keyboard.
-fn watch(what: &str, before: &BTreeSet<i64>, front: Option<i32>, until: Instant) {
+fn watch(what: &str, before: &Baseline, until: Instant) {
     let mut shown: BTreeMap<String, Shown> = BTreeMap::new();
     let mut refused = BTreeSet::new();
     while Instant::now() < until {
         for window in windows() {
-            if !before.contains(&window.number) {
+            if !before.windows.contains(&window.number) {
                 let name = program_name(window.pid, &window.owner);
                 let entry = shown.entry(name).or_default();
                 entry.layers.insert(window.layer);
@@ -733,7 +843,7 @@ fn watch(what: &str, before: &BTreeSet<i64>, front: Option<i32>, until: Instant)
         let focused = Element::system().map(|system| system.element("AXFocusedApplication"));
         match focused {
             Some(Ok(app)) => {
-                if let Some(pid) = app.pid().filter(|pid| Some(*pid) != front) {
+                if let Some(pid) = app.pid().filter(|pid| Some(*pid) != before.front) {
                     shown.entry(program_name(pid, "")).or_default().focused = true;
                 }
             }
@@ -745,7 +855,7 @@ fn watch(what: &str, before: &BTreeSet<i64>, front: Option<i32>, until: Instant)
         std::thread::sleep(AGAIN);
     }
     if shown.is_empty() {
-        say(8, format!("{what}: nothing new appeared"));
+        say(8, format!("{what}: {NOT_SHOWN}"));
     }
     for (name, seen) in shown {
         say(
@@ -769,24 +879,32 @@ fn watch(what: &str, before: &BTreeSet<i64>, front: Option<i32>, until: Instant)
     }
 }
 
-fn system_programs(deadline: Instant) -> Answer {
-    let before: BTreeSet<_> = windows().iter().map(|window| window.number).collect();
-    let front = Element::system()
-        .and_then(|system| system.element("AXFocusedApplication").ok())
-        .and_then(|app| app.pid());
-    let watch = |what: &str, seconds: u64| {
-        let until = deadline.min(Instant::now() + Duration::from_secs(seconds));
-        watch(what, &before, front, until);
-    };
+/// Asks for a prompt and watches it, for 25 seconds in any case: the person goes
+/// by the clock.
+fn watch_prompt(what: &str, script: &str, deadline: Instant) -> Answer {
+    let before = Baseline::now();
+    let until = deadline.min(Instant::now() + Duration::from_secs(25));
+    let mut prompt = Prompt::ask(script)?;
+    // Nobody answers this fast: macOS had the answer already.
+    let soon = Instant::now() + Duration::from_secs(1);
+    if wait(soon, || prompt.0.try_wait().ok().flatten()).is_some() {
+        say(8, format!("{what}: {NOT_SHOWN}"));
+        std::thread::sleep(until.saturating_duration_since(Instant::now()));
+    } else {
+        watch(what, &before, until);
+    }
+    Ok(())
+}
 
+fn system_programs(deadline: Instant) -> Answer {
     println!(
         ">>> NOW: a password prompt opens. Look at it, then click Cancel. Do not type a password."
     );
-    {
-        let _prompt =
-            Prompt::ask("do shell script \"/usr/bin/true\" with administrator privileges")?;
-        watch("password prompt", 25);
-    }
+    watch_prompt(
+        "password prompt",
+        "do shell script \"/usr/bin/true\" with administrator privileges",
+        deadline,
+    )?;
     println!(
         ">>> NOW: a question about controlling \"System Events\" may open. Look at it, then click"
     );
@@ -794,12 +912,16 @@ fn system_programs(deadline: Instant) -> Answer {
         ">>> Don't Allow. (To change that later: System Settings, Privacy & Security, Automation.)"
     );
     println!(">>> If none opens, you have answered it before; that is fine.");
-    {
-        let _prompt = Prompt::ask("tell application \"System Events\" to get UI elements enabled")?;
-        watch("permission prompt", 25);
-    }
+    watch_prompt(
+        "permission prompt",
+        "tell application \"System Events\" to get UI elements enabled",
+        deadline,
+    )?;
+    let before = Baseline::now();
     println!(">>> NOW: lock the screen with Ctrl+Cmd+Q, wait five seconds, and unlock it again.");
-    watch("lock screen", 60);
+    let until = deadline.min(Instant::now() + Duration::from_secs(60));
+    watch("lock screen", &before, until);
+    println!(">>> Is a password prompt still open? Cancel it.");
     Ok(())
 }
 
@@ -818,6 +940,8 @@ fn point() -> Answer {
         let started = Instant::now();
         let found = system.at(x, y);
         let ms = started.elapsed().as_millis();
+        let covered = cover
+            .is_some_and(|cover| matches!(&found, Ok(element) if element.pid() == Some(cover.pid)));
         let found = match found {
             Ok(element) => {
                 let owner = match element.pid() {
@@ -831,6 +955,7 @@ fn point() -> Answer {
             Err(error) => code(error),
         };
         say(9, format!("{what}: {found}, in {ms} ms"));
+        covered
     };
     look("no cover", None);
     for (what, click_through) in [("click-through cover", true), ("ordinary cover", false)] {
@@ -844,7 +969,16 @@ fn point() -> Answer {
         })
         .ok_or("the cover did not open")?;
         std::thread::sleep(Duration::from_millis(500));
-        look(&format!("{what} on layer {layer}"), Some(&cover));
+        let covered = look(&format!("{what} on layer {layer}"), Some(&cover));
+        if !click_through {
+            // A look that misses every cover says nothing about click-through.
+            let counts = if covered {
+                "yes, the ordinary cover was NOT passed through"
+            } else {
+                "no, the ordinary cover was not found either"
+            };
+            say(9, format!("the answer counts: {counts}"));
+        }
     }
     Ok(())
 }

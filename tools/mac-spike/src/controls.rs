@@ -51,7 +51,7 @@ const QUESTIONS: [Question; 9] = [
         title: "How soon after its start does an app show its page?",
         todo: "You restart two apps. The probe says when.",
         person: true,
-        seconds: 240,
+        seconds: 300,
     },
     Question {
         number: 4,
@@ -255,10 +255,39 @@ fn shared_hashes(read: &[Seen]) -> usize {
     read.len() - hashes.len()
 }
 
-/// Which read, counted from 1, was the first with a page in it. Each read is its
-/// number of controls and whether the page was there.
-fn reads_until_page(reads: &[(usize, bool)]) -> Option<usize> {
-    reads.iter().position(|(_, page)| *page).map(|n| n + 1)
+/// One read of an app that wakes up.
+struct WakeRead {
+    /// When it ended, counted from the app's first window.
+    ms: u128,
+    count: usize,
+    /// Whether a web page with something in it was there.
+    page: bool,
+}
+
+/// When the page was there for the first time.
+fn page_after(reads: &[WakeRead]) -> Option<u128> {
+    reads.iter().find(|read| read.page).map(|read| read.ms)
+}
+
+/// Whether the last reads all had the page and the same number of controls. A
+/// page grows for a while after it is first there.
+fn settled(reads: &[WakeRead]) -> bool {
+    /// Four reads are three pauses of 250 ms.
+    const SAME: usize = 4;
+    reads.last().is_some_and(|last| {
+        reads.len() >= SAME
+            && reads
+                .iter()
+                .rev()
+                .take(SAME)
+                .all(|read| read.page && read.count == last.count)
+    })
+}
+
+/// Whether a run that nobody watches has to fail: it was allowed to ask, and not
+/// one question got an answer. Question 1 is not counted.
+fn learned_nothing(unattended: bool, trusted: bool, asked: usize, answered: usize) -> bool {
+    unattended && trusted && asked > 0 && answered == 0
 }
 
 #[cfg(test)]
@@ -389,12 +418,40 @@ mod tests {
         assert_eq!(shared_hashes(&first), 1);
     }
 
+    fn wake(reads: &[(usize, bool)]) -> Vec<WakeRead> {
+        (0..)
+            .zip(reads)
+            .map(|(n, &(count, page))| WakeRead {
+                ms: n * 250,
+                count,
+                page,
+            })
+            .collect()
+    }
+
     #[test]
-    fn a_page_is_counted_from_the_first_read() {
-        assert_eq!(
-            reads_until_page(&[(3, false), (3, false), (90, true)]),
-            Some(3)
-        );
-        assert_eq!(reads_until_page(&[(3, false)]), None);
+    fn a_page_is_there_from_the_first_read_that_has_it() {
+        let reads = wake(&[(3, false), (3, false), (90, true), (95, true)]);
+        assert_eq!(page_after(&reads), Some(500));
+        assert_eq!(page_after(&wake(&[(3, false)])), None);
+    }
+
+    #[test]
+    fn a_page_has_settled_once_its_count_stays() {
+        let (asleep, page) = ((3, false), (90, true));
+        assert!(!settled(&wake(&[asleep; 6])), "asleep, not settled");
+        assert!(!settled(&wake(&[page; 3])), "too few reads");
+        assert!(!settled(&wake(&[page, page, page, (91, true)])));
+        assert!(!settled(&wake(&[(90, false), page, page, page])));
+        assert!(settled(&wake(&[asleep, page, page, page, page])));
+    }
+
+    #[test]
+    fn a_run_without_a_person_fails_only_when_it_learned_nothing() {
+        assert!(learned_nothing(true, true, 5, 0));
+        assert!(!learned_nothing(true, true, 5, 1));
+        assert!(!learned_nothing(true, true, 0, 0), "only question 1 asked");
+        assert!(!learned_nothing(true, false, 5, 0), "no permission");
+        assert!(!learned_nothing(false, true, 5, 0), "a person reads it");
     }
 }
