@@ -32,7 +32,8 @@ pub(super) struct Facts<S> {
     pub(super) identifier: Option<String>,
     pub(super) frame: Option<Frame>,
     pub(super) enabled: bool,
-    pub(super) focused: bool,
+    /// Whether it has the keyboard. `None` when it could not say.
+    pub(super) focused: Option<bool>,
     pub(super) selected: Option<bool>,
     /// Open or closed, whichever attribute says so.
     pub(super) expanded: Option<bool>,
@@ -43,6 +44,8 @@ pub(super) struct Facts<S> {
     /// The rows of a table that are on the screen.
     pub(super) visible_rows: Vec<S>,
     pub(super) children: Vec<S>,
+    /// Whether it has children that it could not list.
+    pub(super) lost: bool,
 }
 
 /// What one call tells about a part of a menu bar.
@@ -57,6 +60,8 @@ pub(super) struct Entry<S> {
     pub(super) key: Option<String>,
     pub(super) modifiers: Option<i32>,
     pub(super) children: Vec<S>,
+    /// Whether it has children that it could not list.
+    pub(super) lost: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -70,6 +75,9 @@ pub(super) trait Source: Clone + PartialEq {
     /// `None` when it does not answer.
     fn facts(&self) -> Option<Facts<Self>>;
     fn entry(&self) -> Option<Entry<Self>>;
+    /// What is in an element that gave no facts. `None` when that cannot be had,
+    /// or when the element may be a password field.
+    fn children(&self) -> Option<Vec<Self>>;
     /// Only ever called for what is known to be no password field.
     fn value(&self) -> Option<Value>;
     /// The text of a label, if it is one.
@@ -101,7 +109,11 @@ pub(super) enum Place {
     /// The open list of entries of the menu with this path.
     Menu { above: String },
     /// A menu's title, or an entry below the menus with this path.
-    Entry { above: Option<String> },
+    Entry {
+        above: Option<String>,
+        /// Whether it is on the screen, which an entry of a closed menu is not.
+        shown: bool,
+    },
 }
 
 /// One control, with what the walk needs to go on.
@@ -111,7 +123,13 @@ pub(super) struct Described<S> {
     pub(super) raw_role: String,
     frame: Option<Frame>,
     children: Vec<S>,
+    /// Whether it has children that it could not list.
+    lost: bool,
 }
+
+/// An element gave no answer, so something may be missing from the read.
+#[derive(Debug)]
+struct Silent;
 
 fn capped(text: String) -> String {
     match text.char_indices().nth(MAX_TEXT) {
@@ -141,19 +159,24 @@ fn shown_text(node: &ControlNode) -> Option<&str> {
 /// Describes one control as a read does, its name included. `None` when it does
 /// not answer, or is one that Hamnava leaves out.
 pub(super) fn describe<S: Source>(element: &S, place: &Place, look: &Look) -> Option<Described<S>> {
-    let mut described = describe_alone(element, place, look)?;
+    let mut described = describe_alone(element, place, look).ok().flatten()?;
     if is_row(described.node.role) && described.node.name.is_empty() {
         described.node.name = first_text(&described, place, look).unwrap_or_default();
     }
     Some(described)
 }
 
-fn describe_alone<S: Source>(element: &S, place: &Place, look: &Look) -> Option<Described<S>> {
+/// `Ok(None)` is a control that Hamnava leaves out on purpose.
+fn describe_alone<S: Source>(
+    element: &S,
+    place: &Place,
+    look: &Look,
+) -> Result<Option<Described<S>>, Silent> {
     match place {
-        Place::Tree { parent, .. } => tree_control(element, *parent, look),
-        Place::Entry { above } => menu_entry(element, above.as_deref(), look),
-        Place::MenuBar => menu_part(element, ControlRole::MenuBar, look),
-        Place::Menu { .. } => menu_part(element, ControlRole::Menu, look),
+        Place::Tree { parent, .. } => tree_control(element, *parent, look).map(Some),
+        Place::Entry { above, shown } => menu_entry(element, above.as_deref(), *shown, look),
+        Place::MenuBar => menu_part(element, ControlRole::MenuBar, look).map(Some),
+        Place::Menu { .. } => menu_part(element, ControlRole::Menu, look).map(Some),
     }
 }
 
@@ -168,7 +191,7 @@ fn first_text<S: Source>(row: &Described<S>, place: &Place, look: &Look) -> Opti
     let mut waiting = below(row, place);
     for _ in 0..MAX_ROW {
         let (element, place) = waiting.pop()?;
-        let Some(described) = describe_alone(&element, &place, look) else {
+        let Ok(Some(described)) = describe_alone(&element, &place, look) else {
             continue;
         };
         if let Some(text) = shown_text(&described.node) {
@@ -179,6 +202,13 @@ fn first_text<S: Source>(row: &Described<S>, place: &Place, look: &Look) -> Opti
         }
     }
     None
+}
+
+const fn tree_parent(place: &Place) -> Option<ControlRole> {
+    match place {
+        Place::Tree { parent, .. } => *parent,
+        _ => None,
+    }
 }
 
 /// The place of what is inside a control.
@@ -194,13 +224,14 @@ fn tree_control<S: Source>(
     element: &S,
     parent: Option<ControlRole>,
     look: &Look,
-) -> Option<Described<S>> {
-    let facts = element.facts()?;
+) -> Result<Described<S>, Silent> {
+    let facts = element.facts().ok_or(Silent)?;
     let kind = role(&facts.role, facts.subrole.text(), parent);
     let password = is_password(
         &facts.role,
         &facts.subrole,
-        facts.focused,
+        // A password is being typed somewhere, and it may be here.
+        facts.focused.unwrap_or(true),
         look.secure_input,
     );
     let triangle = facts.role == "AXDisclosureTriangle";
@@ -230,12 +261,13 @@ fn tree_control<S: Source>(
     }
     let opens = offered.contains(&ControlVerb::Expand);
     let table = matches!(kind, ControlRole::Table | ControlRole::Tree);
-    let children = if table && !facts.visible_rows.is_empty() {
-        facts.header.into_iter().chain(facts.visible_rows).collect()
+    let (children, lost) = if table && !facts.visible_rows.is_empty() {
+        let rows = facts.header.into_iter().chain(facts.visible_rows);
+        (rows.collect(), false)
     } else {
-        facts.children
+        (facts.children, facts.lost)
     };
-    Some(Described {
+    Ok(Described {
         node: ControlNode {
             key: ControlKey(Vec::new()),
             parent: None,
@@ -252,7 +284,7 @@ fn tree_control<S: Source>(
             automation_id: capped(facts.identifier.unwrap_or_default()),
             bounds: bounds(&look.displays, facts.frame),
             enabled: facts.enabled,
-            focused: facts.focused,
+            focused: facts.focused.unwrap_or(false),
             password,
             checked: match kind {
                 ControlRole::CheckBox | ControlRole::Radio | ControlRole::Tab => state,
@@ -269,6 +301,7 @@ fn tree_control<S: Source>(
         raw_role: facts.role,
         frame: facts.frame,
         children,
+        lost,
     })
 }
 
@@ -284,10 +317,15 @@ fn on(number: f64) -> Option<bool> {
 
 /// A menu's title, or an entry with its path as the name: "File > Save As…".
 /// That keeps "Save" in a menu apart from a button called "Save".
-fn menu_entry<S: Source>(element: &S, above: Option<&str>, look: &Look) -> Option<Described<S>> {
-    let entry = element.entry()?;
+fn menu_entry<S: Source>(
+    element: &S,
+    above: Option<&str>,
+    shown: bool,
+    look: &Look,
+) -> Result<Option<Described<S>>, Silent> {
+    let entry = element.entry().ok_or(Silent)?;
     if entry.title.trim().is_empty() || quits(entry.key.as_deref(), entry.modifiers) {
-        return None;
+        return Ok(None);
     }
     let is_title = above.is_none();
     let raw_role = if is_title {
@@ -304,28 +342,36 @@ fn menu_entry<S: Source>(element: &S, above: Option<&str>, look: &Look) -> Optio
         |above| format!("{above} > {}", entry.title),
     );
     let mut node = bare(ControlRole::MenuItem, name);
-    node.bounds = bounds(&look.displays, entry.frame);
+    if shown {
+        node.bounds = bounds(&look.displays, entry.frame);
+    }
     node.enabled = entry.enabled;
     node.expanded = is_title.then_some(entry.selected);
     node.verbs = verbs;
-    Some(Described {
+    Ok(Some(Described {
         node,
         raw_role: raw_role.into(),
         frame: entry.frame,
         children: entry.children,
-    })
+        lost: entry.lost,
+    }))
 }
 
 /// The menu bar, or the list of an open menu.
-fn menu_part<S: Source>(element: &S, role: ControlRole, look: &Look) -> Option<Described<S>> {
-    let entry = element.entry()?;
+fn menu_part<S: Source>(
+    element: &S,
+    role: ControlRole,
+    look: &Look,
+) -> Result<Described<S>, Silent> {
+    let entry = element.entry().ok_or(Silent)?;
     let mut node = bare(role, String::new());
     node.bounds = bounds(&look.displays, entry.frame);
-    Some(Described {
+    Ok(Described {
         node,
         raw_role: String::new(),
         frame: entry.frame,
         children: entry.children,
+        lost: entry.lost,
     })
 }
 
@@ -360,9 +406,47 @@ pub(super) struct Found {
     pub(super) nodes: Vec<ControlNode>,
     /// Where each control was, for describing it again.
     pub(super) places: HashMap<ControlKey, Place>,
+    /// Whether something that should be here is missing.
     pub(super) truncated: bool,
+    /// Whether the menus have more entries than [`MENU_NODES`].
+    pub(super) menus_cut: bool,
     /// Whether a web page with something in it is there.
     pub(super) page: bool,
+}
+
+impl Found {
+    /// Whether the read counts as not complete. The contract has one flag for a
+    /// window and its menus, so menus that were cut count too.
+    pub(super) const fn incomplete(&self) -> bool {
+        self.truncated || self.menus_cut
+    }
+}
+
+/// The part of the screen that shows what is in an element with this role and
+/// frame, which itself is shown in `clip`. `None` is everywhere.
+fn clip_inside(role: &str, clip: Option<Frame>, frame: Option<Frame>) -> Option<Frame> {
+    let shown = frame.filter(Frame::has_area);
+    match role {
+        // These lie over the window and may reach outside it.
+        "AXWindow" | "AXSheet" | "AXPopover" | "AXMenu" => frame,
+        "AXScrollArea" => match (clip, shown) {
+            (Some(clip), Some(shown)) => Some(clip.intersect(&shown)),
+            (clip, shown) => clip.or(shown),
+        },
+        // A row that is shown is read whole: its first text names it.
+        "AXRow" => None,
+        _ => clip,
+    }
+}
+
+/// The clip that a whole read has for an element, from the roles and frames of
+/// what it is in, nearest first.
+pub(super) fn clip_from(
+    above: impl DoubleEndedIterator<Item = (String, Option<Frame>)>,
+) -> Option<Frame> {
+    above
+        .rev()
+        .fold(None, |clip, (role, frame)| clip_inside(&role, clip, frame))
 }
 
 /// One read of a window, its pop-ups and its menus.
@@ -372,6 +456,7 @@ pub(super) struct Reading<'read, S> {
     visited: usize,
     /// Where to stop: the menus come last and have a share of their own.
     limit: usize,
+    in_menus: bool,
     found: Found,
 }
 
@@ -382,10 +467,12 @@ impl<'read, S: Source> Reading<'read, S> {
             look,
             visited: 0,
             limit: MAX_NODES - MENU_NODES,
+            in_menus: false,
             found: Found {
                 nodes: Vec::new(),
                 places: HashMap::new(),
                 truncated: false,
+                menus_cut: false,
                 page: false,
             },
         }
@@ -393,12 +480,35 @@ impl<'read, S: Source> Reading<'read, S> {
 
     /// Counts one more element, unless the read has to stop here.
     fn may_visit(&mut self, element: &S) -> bool {
-        if self.visited >= self.limit || element.expired() {
+        if element.expired() {
             self.found.truncated = true;
+            return false;
+        }
+        if self.visited >= self.limit {
+            if self.in_menus {
+                self.found.menus_cut = true;
+            } else {
+                self.found.truncated = true;
+            }
             return false;
         }
         self.visited += 1;
         true
+    }
+
+    /// Notes that something which should be here could not be read.
+    pub(super) fn missed(&mut self) {
+        self.found.truncated = true;
+    }
+
+    /// Describes an element, and notes when something of it is missing.
+    fn seen(&mut self, element: &S, place: &Place) -> Option<Described<S>> {
+        let Ok(described) = describe_alone(element, place, self.look) else {
+            self.missed();
+            return None;
+        };
+        self.found.truncated |= described.as_ref().is_some_and(|described| described.lost);
+        described
     }
 
     /// Keeps a control under its key. `None` when it is there already.
@@ -409,7 +519,10 @@ impl<'read, S: Source> Reading<'read, S> {
         parent: Option<usize>,
         place: Place,
     ) -> Option<usize> {
-        let (pid, hash) = element.identity()?;
+        let Some((pid, hash)) = element.identity() else {
+            self.missed();
+            return None;
+        };
         node.key = self.registry.key(pid, hash, element);
         node.parent = parent;
         if self.found.places.contains_key(&node.key) {
@@ -420,40 +533,39 @@ impl<'read, S: Source> Reading<'read, S> {
         Some(self.found.nodes.len() - 1)
     }
 
-    /// Adds an element and everything in it that `clip` shows.
-    pub(super) fn tree(&mut self, root: S, place: Place, clip: Option<Frame>) {
+    /// Adds an element and everything in it that `clip` shows. False when the
+    /// element itself does not answer.
+    pub(super) fn tree(&mut self, root: S, place: Place, clip: Option<Frame>) -> bool {
         let mut waiting = vec![(root, place, clip, None)];
-        while let Some((element, place, mut clip, parent)) = waiting.pop() {
+        let mut answered = false;
+        while let Some((element, place, clip, parent)) = waiting.pop() {
             if !self.may_visit(&element) {
-                return;
+                return answered;
             }
-            let Some(described) = describe_alone(&element, &place, self.look) else {
+            let Ok(described) = tree_control(&element, tree_parent(&place), self.look) else {
+                self.missed();
+                if !answered {
+                    return false;
+                }
+                // What is in it stays, under the control above it.
+                let children = element.children().unwrap_or_default().into_iter().rev();
+                waiting.extend(children.map(|child| (child, place.clone(), clip, parent)));
                 continue;
             };
+            answered = true;
             let raw = described.raw_role.as_str();
             // Read by [`Self::menus`], which leaves some entries out.
             if raw == "AXMenuBar" {
                 continue;
             }
-            // These lie over the window and may reach outside it.
-            if matches!(raw, "AXWindow" | "AXSheet" | "AXPopover" | "AXMenu") {
-                clip = described.frame;
-            }
-            let shown = described.frame.filter(Frame::has_area);
-            if let (Some(clip), Some(frame)) = (clip, shown) {
+            let inside_clip = clip_inside(raw, clip, described.frame);
+            let over = matches!(raw, "AXWindow" | "AXSheet" | "AXPopover" | "AXMenu");
+            let clip = if over { inside_clip } else { clip };
+            if let (Some(clip), Some(frame)) = (clip, described.frame.filter(Frame::has_area)) {
                 if !clip.intersect(&frame).has_area() {
                     continue;
                 }
             }
-            let clip_inside = match raw {
-                "AXScrollArea" => match (clip, shown) {
-                    (Some(clip), Some(frame)) => Some(clip.intersect(&frame)),
-                    (clip, frame) => clip.or(frame),
-                },
-                // A row that is shown is read whole: its first text names it.
-                "AXRow" => None,
-                _ => clip,
-            };
             self.found.page |= raw == "AXWebArea" && !described.children.is_empty();
             let place_inside = inside(&described, &place);
             // What is inside a password field could spell it out.
@@ -462,12 +574,14 @@ impl<'read, S: Source> Reading<'read, S> {
                 continue;
             };
             if !hidden {
+                self.found.truncated |= described.lost;
                 let children = described.children.into_iter().rev();
                 waiting.extend(
-                    children.map(|child| (child, place_inside.clone(), clip_inside, Some(index))),
+                    children.map(|child| (child, place_inside.clone(), inside_clip, Some(index))),
                 );
             }
         }
+        answered
     }
 
     /// Adds a part of the menu bar, or all of it, with what is in it to two
@@ -475,7 +589,8 @@ impl<'read, S: Source> Reading<'read, S> {
     /// of time, only the menus' titles stay.
     pub(super) fn menus(&mut self, part: &S, place: Place) {
         self.limit = self.visited + MENU_NODES;
-        let Some(described) = describe_alone(part, &place, self.look) else {
+        self.in_menus = true;
+        let Some(described) = self.seen(part, &place) else {
             return;
         };
         let name = described.node.name.clone();
@@ -486,8 +601,10 @@ impl<'read, S: Source> Reading<'read, S> {
         match place {
             Place::MenuBar => self.titles(part, described.children, index),
             Place::Menu { above } => self.entries(part, described.children, &above, index, true, 1),
-            Place::Entry { above } => {
+            Place::Entry { above, .. } => {
                 let level = if above.is_none() { 1 } else { 2 };
+                // Only a menu of the bar counts as open, as in a whole read.
+                let open = open && level == 1;
                 self.lists(part, described.children, &name, index, open, level);
             }
             Place::Tree { .. } => {}
@@ -498,8 +615,11 @@ impl<'read, S: Source> Reading<'read, S> {
         let mut menus = Vec::new();
         // The first is the Apple menu: Shut Down, Log Out and Force Quit.
         for title in titles.into_iter().skip(1) {
-            let place = Place::Entry { above: None };
-            let Some(described) = describe_alone(&title, &place, self.look) else {
+            let place = Place::Entry {
+                above: None,
+                shown: true,
+            };
+            let Some(described) = self.seen(&title, &place) else {
                 continue;
             };
             let (name, open) = (described.node.name.clone(), described.node.expanded);
@@ -511,7 +631,6 @@ impl<'read, S: Source> Reading<'read, S> {
             }
         }
         let titles_end = self.found.nodes.len();
-        let truncated = self.found.truncated;
         for (index, name, open, lists) in menus {
             self.lists(bar, lists, &name, index, open, 1);
         }
@@ -519,7 +638,7 @@ impl<'read, S: Source> Reading<'read, S> {
             for node in self.found.nodes.drain(titles_end..) {
                 self.found.places.remove(&node.key);
             }
-            self.found.truncated = truncated;
+            self.missed();
         }
     }
 
@@ -538,7 +657,7 @@ impl<'read, S: Source> Reading<'read, S> {
             let place = Place::Menu {
                 above: above.to_owned(),
             };
-            let Some(described) = describe_alone(&list, &place, self.look) else {
+            let Some(described) = self.seen(&list, &place) else {
                 continue;
             };
             let parent = if open {
@@ -563,18 +682,20 @@ impl<'read, S: Source> Reading<'read, S> {
         level: u8,
     ) {
         for entry in entries {
-            if clock.expired() || !self.may_visit(&entry) {
+            if clock.expired() {
+                self.missed();
+                return;
+            }
+            if !self.may_visit(&entry) {
                 return;
             }
             let place = Place::Entry {
                 above: Some(above.to_owned()),
+                shown: open,
             };
-            let Some(mut described) = describe_alone(&entry, &place, self.look) else {
+            let Some(described) = self.seen(&entry, &place) else {
                 continue;
             };
-            if !open {
-                described.node.bounds = NOWHERE;
-            }
             let name = described.node.name.clone();
             let added = self.add(&entry, described.node, Some(parent), place);
             if added.is_some() && level < 2 {
@@ -630,6 +751,8 @@ mod tests {
         /// How often its value was asked for.
         asked: Cell<u32>,
         expired: bool,
+        /// What it lists when asked for nothing else.
+        kids: Option<Vec<Fake>>,
     }
 
     impl PartialEq for Fake {
@@ -644,6 +767,9 @@ mod tests {
         }
         fn entry(&self) -> Option<Entry<Self>> {
             self.0.entry.clone()
+        }
+        fn children(&self) -> Option<Vec<Self>> {
+            self.0.kids.clone()
         }
         fn value(&self) -> Option<Value> {
             self.0.asked.set(self.0.asked.get() + 1);
@@ -676,13 +802,14 @@ mod tests {
             identifier: None,
             frame: frame(10.0, 10.0, 20.0, 20.0),
             enabled: true,
-            focused: false,
+            focused: Some(false),
             selected: None,
             expanded: None,
             title_element: None,
             header: None,
             visible_rows: Vec::new(),
             children,
+            lost: false,
         }
     }
 
@@ -695,6 +822,7 @@ mod tests {
             label: None,
             asked: Cell::new(0),
             expired: false,
+            kids: None,
         }
     }
 
@@ -730,6 +858,7 @@ mod tests {
             key: key.map(str::to_owned),
             modifiers: Some(0),
             children,
+            lost: false,
         });
         Fake(Rc::new(item))
     }
@@ -924,6 +1053,101 @@ mod tests {
         assert!(found.truncated && found.nodes.is_empty());
     }
 
+    /// Does not say what it is, and may still list what is in it.
+    fn silent(id: u64, kids: Option<Vec<Fake>>) -> Fake {
+        let mut item = item(id, facts("AXGroup", Vec::new()));
+        item.facts = None;
+        item.kids = kids;
+        Fake(Rc::new(item))
+    }
+
+    #[test]
+    fn a_control_without_an_answer_leaves_the_read_incomplete() {
+        let inside = vec![control(3, "AXButton", "a")];
+        let all = vec![silent(2, Some(inside)), control(4, "AXButton", "b")];
+        let found = read(holder(1, "AXWindow", all));
+        assert!(found.truncated);
+        // What is in it is kept, under the control above it.
+        assert_eq!(names(&found), ["", "a", "b"]);
+        assert_eq!(found.nodes[1].parent, Some(0));
+        assert!(read(holder(1, "AXWindow", vec![silent(2, None)])).truncated);
+    }
+
+    #[test]
+    fn a_list_of_children_that_could_not_be_had_leaves_it_incomplete() {
+        let mut window = facts("AXWindow", vec![control(2, "AXButton", "a")]);
+        assert!(!read(Fake(Rc::new(item(1, window.clone())))).truncated);
+        window.lost = true;
+        assert!(read(Fake(Rc::new(item(1, window)))).truncated);
+    }
+
+    #[test]
+    fn a_window_without_an_answer_is_told_apart_from_an_empty_one() {
+        let mut registry = Registry::default();
+        let look = look();
+        let mut reading = Reading::new(&mut registry, &look);
+        assert!(!reading.tree(silent(1, None), TREE, None));
+        assert!(reading.tree(holder(2, "AXWindow", vec![]), TREE, None));
+    }
+
+    #[test]
+    fn what_is_left_out_on_purpose_is_not_missing() {
+        // The Apple menu, Quit and a separator.
+        let menus = read_menus(&bar(false));
+        assert!(!menus.truncated && !menus.menus_cut);
+    }
+
+    #[test]
+    fn a_menu_entry_without_an_answer_leaves_the_read_incomplete() {
+        let mut odd = Rc::into_inner(menu(9, "Odd", vec![]).0).unwrap();
+        odd.entry = None;
+        let list = menu(6, "", vec![menu(21, "New", vec![]), Fake(Rc::new(odd))]);
+        let bar = menu(
+            1,
+            "",
+            vec![menu(2, "Apple", vec![]), menu(5, "File", vec![list])],
+        );
+        let found = read_menus(&bar);
+        assert_eq!(names(&found), ["", "File", "File > New"]);
+        assert!(found.truncated && !found.menus_cut);
+    }
+
+    #[test]
+    fn a_field_that_may_have_the_focus_is_not_read_under_secure_input() {
+        let field = |focused| {
+            let mut facts = facts("AXTextField", Vec::new());
+            facts.focused = focused;
+            let mut item = item(1, facts);
+            item.value = Some(Value::Text("x".into()));
+            Fake(Rc::new(item))
+        };
+        let mut secure = look();
+        secure.secure_input = true;
+        let (sure, unsure) = (field(Some(false)), field(None));
+        assert!(!describe(&sure, &TREE, &secure).unwrap().node.password);
+        assert!(describe(&unsure, &TREE, &secure).unwrap().node.password);
+        assert_eq!((sure.0.asked.get(), unsure.0.asked.get()), (1, 0));
+        assert!(!describe(&unsure, &TREE, &look()).unwrap().node.password);
+    }
+
+    #[test]
+    fn a_part_is_clipped_like_the_whole() {
+        let window = ("AXWindow".to_owned(), frame(0.0, 0.0, 500.0, 500.0));
+        let area = ("AXScrollArea".to_owned(), frame(0.0, 0.0, 100.0, 100.0));
+        let group = ("AXGroup".to_owned(), frame(0.0, 0.0, 900.0, 900.0));
+        let clip = |above: &[(String, Option<Frame>)]| clip_from(above.iter().cloned());
+        assert_eq!(clip(&[group.clone(), window.clone()]), window.1);
+        let scrolled = [group.clone(), area.clone(), window.clone()];
+        assert_eq!(clip(&scrolled), area.1);
+        // What is in a row is read whole.
+        let row = ("AXRow".to_owned(), frame(0.0, 0.0, 100.0, 20.0));
+        assert_eq!(clip(&[group, row, area, window.clone()]), None);
+        // A sheet lies over the window and has an edge of its own.
+        let sheet = ("AXSheet".to_owned(), frame(600.0, 0.0, 50.0, 50.0));
+        assert_eq!(clip(&[sheet.clone(), window]), sheet.1);
+        assert_eq!(clip(&[]), None);
+    }
+
     #[test]
     fn a_read_stops_at_the_node_limit() {
         let many = (2..MAX_NODES as u64 + 10)
@@ -947,6 +1171,7 @@ mod tests {
         let found = reading.finish();
         assert!(names(&found).contains(&"File > New"));
         assert!(found.truncated, "the window was not read to its end");
+        assert!(!found.menus_cut);
         assert!(found.nodes.len() <= MAX_NODES);
     }
 
@@ -1011,6 +1236,7 @@ mod tests {
         // The same name just before an action.
         let place = Place::Entry {
             above: Some("File".into()),
+            shown: false,
         };
         let again = describe(&menu(21, "New", vec![]), &place, &look()).unwrap();
         assert_eq!(again.node.name, "File > New");
@@ -1043,22 +1269,35 @@ mod tests {
 
     #[test]
     fn a_part_of_the_menus_is_read_like_the_whole() {
-        let whole = read_menus(&bar(true));
-        let mut registry = Registry::default();
         let look = look();
         let part = |registry: &mut Registry<Fake>, element: &Fake, place| {
             let mut reading = Reading::new(registry, &look);
             reading.menus(element, place);
             reading.finish()
         };
-        let file = bar(true).entry().unwrap().children.remove(1);
-        let read = part(&mut registry, &file, Place::Entry { above: None });
-        for node in &read.nodes {
-            let same = whole.nodes.iter().find(|other| other.key == node.key);
-            let same = same.unwrap();
-            assert_eq!((&same.name, same.role), (&node.name, node.role));
-            assert_eq!(whole.places.get(&node.key), read.places.get(&node.key));
+        let mut registry = Registry::default();
+        for open in [true, false] {
+            let whole = read_menus(&bar(open));
+            // Each menu and each entry, as a part of its own.
+            let file = bar(open).entry().unwrap().children.remove(1);
+            let list = file.entry().unwrap().children.remove(0);
+            let mut parts = vec![file];
+            parts.extend(list.entry().unwrap().children);
+            for element in parts {
+                let (pid, hash) = element.identity().unwrap();
+                let key = registry.key(pid, hash, &element);
+                let Some(place) = whole.places.get(&key) else {
+                    continue; // left out
+                };
+                for node in &part(&mut registry, &element, place.clone()).nodes {
+                    let same = whole.nodes.iter().find(|other| other.key == node.key);
+                    let same = same.unwrap();
+                    assert_eq!((&same.name, same.role), (&node.name, node.role));
+                    assert_eq!(same.bounds, node.bounds, "{} {open}", node.name);
+                }
+            }
         }
+        let file = bar(true).entry().unwrap().children.remove(1);
         let list = file.entry().unwrap().children.remove(0);
         let above = Place::Menu {
             above: "File".into(),
@@ -1076,6 +1315,7 @@ mod tests {
         let quit = shortcut(23, "Quit App", vec![], Some("Q"), false);
         let place = Place::Entry {
             above: Some("File".into()),
+            shown: false,
         };
         assert!(describe(&quit, &place, &look()).is_none());
     }
@@ -1086,6 +1326,17 @@ mod tests {
         bar.expired = true;
         let found = read_menus(&Fake(Rc::new(bar)));
         assert_eq!(names(&found), ["", "File", "Edit"]);
-        assert!(!found.truncated);
+        assert!(found.truncated, "the entries are missing");
+    }
+
+    #[test]
+    fn menus_cut_at_their_own_limit_are_told_apart() {
+        let many = (100..MENU_NODES as u64 + 200)
+            .map(|id| menu(id, "New", vec![]))
+            .collect();
+        let file = menu(5, "File", vec![menu(6, "", many)]);
+        let found = read_menus(&menu(1, "", vec![menu(2, "Apple", vec![]), file]));
+        assert!(found.menus_cut && !found.truncated);
+        assert!(found.incomplete());
     }
 }

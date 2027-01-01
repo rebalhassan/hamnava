@@ -215,7 +215,8 @@ pub fn ax_window(
     }
     match matches.pop() {
         Some(only) if matches.is_empty() => Ok(only),
-        _ => Err(unavailable("that window can't be told apart from another")),
+        None => Err(unavailable("the window is gone or minimized")),
+        Some(_) => Err(unavailable("that window can't be told apart from another")),
     }
 }
 

@@ -10,7 +10,7 @@ use hamnava_platform::ControlKey;
 /// comes back, as after scrolling, gets its old key.
 const MOST_UNSEEN: usize = 20_000;
 
-/// The most elements held at all. Above this everything is forgotten, which
+/// The most elements held when a read starts. Above this everything is forgotten, which
 /// costs the controls their keys but never gives a key away. Reads that end
 /// early and never reach [`Registry::keep_only`] would otherwise add up.
 const MOST_KNOWN: usize = 60_000;
@@ -70,9 +70,6 @@ impl<T: PartialEq + Clone> Registry<T> {
     /// question 4 of `docs/notes/mac-live-checks.md` shows that many share one,
     /// this is what has to become faster.
     pub fn key(&mut self, pid: i32, hash: u64, item: &T) -> ControlKey {
-        if self.known >= MOST_KNOWN {
-            self.forget(|_, _| true);
-        }
         let [low, high] = halves(hash);
         let slot = [pid, low, high];
         let items = self.slots.entry(slot).or_default();
@@ -91,6 +88,19 @@ impl<T: PartialEq + Clone> Registry<T> {
             n
         };
         control_key(slot, n)
+    }
+
+    /// Whether no more should be added before [`Registry::make_room`].
+    pub const fn full(&self) -> bool {
+        self.known >= MOST_KNOWN
+    }
+
+    /// Forgets everything when too much is held. Only for the start of a read:
+    /// in the middle, controls already found would lose their elements.
+    pub fn make_room(&mut self) {
+        if self.full() {
+            self.forget(|_, _| true);
+        }
     }
 
     /// The element with this key, if the last read saw it.
@@ -234,10 +244,13 @@ mod tests {
         let mut registry = Registry::default();
         let old = registry.key(PID, 0, &usize::MAX);
         // `keep_only` is never called.
-        for item in 0..2 * MOST_KNOWN {
+        for item in 0..MOST_KNOWN {
             registry.key(PID, item as u64 % 4_000, &item);
-            assert!(registry.known <= MOST_KNOWN);
         }
+        // Not in the middle of a read, whose controls would lose their elements.
+        assert!(registry.full() && registry.get(&old).is_some());
+        registry.make_room();
+        assert!(!registry.full() && registry.get(&old).is_none());
         let held: usize = registry.slots.values().map(Vec::len).sum();
         assert_eq!(held, registry.known);
         // Forgotten, and its key is not given to another element.

@@ -14,10 +14,11 @@ use objc2_app_kit::NSRunningApplication;
 
 use super::act::refusal;
 use super::registry::{exited, Registry};
-use super::roles::{is_chromium, Field, WakeWatch};
-use super::walk::{Entry, Facts, Found, Look, Place, Reading, Source, Value};
+use super::roles::{is_chromium, is_password, Field, WakeWatch};
+use super::walk::{clip_from, Entry, Facts, Found, Look, Place, Reading, Source, Value};
 use super::worker::Caller;
 use crate::ax::{frame, is_own, require_permission, within, Attribute, Element, MESSAGING_TIMEOUT};
+use crate::frame::Frame;
 use crate::geometry::displays;
 use crate::input_safety::secure_input_on;
 use crate::windows_list::{ax_window, on_screen, parse_id, Window};
@@ -105,13 +106,17 @@ impl Source for Element {
             frame: frame(position.value(), size.value()),
             // Only controls say so; a group or a text is never disabled.
             enabled: enabled.flag().unwrap_or(true),
-            focused: focused.flag().unwrap_or(false),
+            focused: match focused {
+                Attribute::Failed => None,
+                _ => Some(focused.flag().unwrap_or(false)),
+            },
             selected: selected.flag(),
             expanded: expanded.flag().or_else(|| disclosing.flag()),
             title_element: self.named_in(title_element),
             header: self.named_in(header),
             visible_rows: self.listed_in(visible_rows),
             children: self.listed_in(children),
+            lost: matches!(children, Attribute::Failed),
         })
     }
 
@@ -131,7 +136,21 @@ impl Source for Element {
             #[allow(clippy::cast_possible_truncation)] // four bits
             modifiers: modifiers.number().map(|bits| bits as i32),
             children: self.listed_in(children),
+            lost: matches!(children, Attribute::Failed),
         })
+    }
+
+    fn children(&self) -> Option<Vec<Self>> {
+        let names = [kAXRoleAttribute, kAXSubroleAttribute, "AXChildren"];
+        let values = self.many(&names).ok()?;
+        let [role, subrole, children] = values.as_slice() else {
+            return None;
+        };
+        // What is inside a password field could spell it out.
+        if is_password(&role.text()?, &field(subrole), true, secure_input_on()) {
+            return None;
+        }
+        Some(self.listed_in(children))
     }
 
     fn value(&self) -> Option<Value> {
@@ -244,6 +263,32 @@ impl Target {
     }
 }
 
+/// How far up the controls around a part are looked at.
+const MAX_ABOVE: usize = 200;
+
+/// Where a whole read would show this control: in the scroll areas and the window
+/// that it is in. Just the window when the app does not say.
+fn clip_around(element: &Element, window: Frame) -> Option<Frame> {
+    let mut above = Vec::new();
+    let mut next = element.element("AXParent").ok().flatten();
+    while let Some(parent) = next {
+        let values = parent.many(&[kAXRoleAttribute, "AXPosition", "AXSize", "AXParent"]);
+        let Ok([role, position, size, parent]) = values.as_deref() else {
+            return Some(window);
+        };
+        let Some(role) = role.text().filter(|_| above.len() < MAX_ABOVE) else {
+            return Some(window);
+        };
+        let done = role == "AXWindow";
+        above.push((role, frame(position.value(), size.value())));
+        if done {
+            return clip_from(above.into_iter());
+        }
+        next = element.named_in(parent);
+    }
+    Some(window)
+}
+
 /// The app's menus that are open now and not part of its menu bar.
 ///
 /// In native windows an open menu is inside the control that opened it, where the
@@ -251,31 +296,43 @@ impl Target {
 ///
 /// ASSUMPTION, the part of question 6 about Chrome: its menu is a child of the app
 /// or also inside the window.
-fn open_menus(app: &Element) -> Vec<Element> {
-    app.elements("AXChildren")
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|child| matches!(child.text(kAXRoleAttribute), Ok(Some(role)) if role == "AXMenu"))
-        .collect()
+///
+/// With them comes whether all could be had.
+fn open_menus(app: &Element) -> (Vec<Element>, bool) {
+    let Ok(mut children) = app.elements("AXChildren") else {
+        return (Vec::new(), false);
+    };
+    let mut all = true;
+    children.retain(|child| {
+        let role = child.text(kAXRoleAttribute);
+        all &= role.is_ok();
+        matches!(role, Ok(Some(role)) if role == "AXMenu")
+    });
+    (children, all)
 }
 
-/// The app's other windows that belong to what the user does now.
-fn side_windows(app: &Element, main: &Element) -> Vec<Element> {
-    app.elements(kAXWindowsAttribute)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|window| {
-            let side = matches!(
-                window.text(kAXSubroleAttribute).ok().flatten().as_deref(),
-                Some("AXDialog" | "AXSystemDialog" | "AXFloatingWindow" | "AXSystemFloatingWindow")
-            );
-            let minimized = || {
-                let value = window.many(&["AXMinimized"]).unwrap_or_default();
-                value.first().and_then(Attribute::flag).unwrap_or(false)
-            };
-            window != main && side && !minimized()
-        })
-        .collect()
+/// The app's other windows that belong to what the user does now, and whether all
+/// could be had.
+fn side_windows(app: &Element, main: &Element) -> (Vec<Element>, bool) {
+    let Ok(mut windows) = app.elements(kAXWindowsAttribute) else {
+        return (Vec::new(), false);
+    };
+    let mut all = true;
+    windows.retain(|window| {
+        if window == main {
+            return false;
+        }
+        let Ok(values) = window.many(&[kAXSubroleAttribute, "AXMinimized"]) else {
+            all = false;
+            return false;
+        };
+        let side = matches!(
+            values.first().and_then(Attribute::text).as_deref(),
+            Some("AXDialog" | "AXSystemDialog" | "AXFloatingWindow" | "AXSystemFloatingWindow")
+        );
+        side && values.get(1).and_then(Attribute::flag) != Some(true)
+    });
+    (windows, all)
 }
 
 /// The window read last. Its live elements are in the registry.
@@ -335,6 +392,7 @@ impl Session {
                 self.started.remove(&pid);
             }
         }
+        self.woken.retain(|(pid, then)| started(*pid) == *then);
     }
 
     /// Notes when the processes in the registry started.
@@ -355,6 +413,7 @@ impl Session {
         require_permission()?;
         let target = Target::open(window_id)?;
         self.forget_exited();
+        self.registry.make_room();
         let process = (target.window.pid, started(target.window.pid));
         let wakes = !self.woken.contains(&process);
         let begun = Instant::now();
@@ -392,11 +451,12 @@ impl Session {
             .keep_only(&found.places.keys().cloned().collect());
         self.note_processes();
         let read_ms = millis(begun);
+        let truncated = found.incomplete();
         tracing::info!(
             controls = found.nodes.len(),
             ms = read_ms,
             woke = wakes,
-            truncated = found.truncated,
+            truncated,
             "window controls read"
         );
         self.known = Some(Known {
@@ -409,7 +469,7 @@ impl Session {
             app: target.window.app,
             nodes: found.nodes,
             read_ms,
-            truncated: found.truncated,
+            truncated,
         })
     }
 
@@ -424,19 +484,25 @@ impl Session {
         let title = window.text(kAXTitleAttribute).ok().flatten();
         let look = look()?;
         let mut reading = Reading::new(&mut self.registry, &look);
-        reading.tree(window.clone(), TREE, None);
-        for menu in open_menus(&app) {
-            reading.tree(menu, TREE, None);
+        if !reading.tree(window.clone(), TREE, None) {
+            return Err(unavailable("the window did not answer"));
         }
-        for other in side_windows(&app, &window) {
-            reading.tree(other, TREE, None);
+        let (menus, all_menus) = open_menus(&app);
+        let (others, all_others) = side_windows(&app, &window);
+        if !(all_menus && all_others) {
+            reading.missed();
+        }
+        for root in menus.into_iter().chain(others) {
+            reading.tree(root, TREE, None);
         }
         // With time of its own, so that a slow window does not cost the menus.
         let bar = app
             .until(within(MENU_TIME), MESSAGING_TIMEOUT)?
             .element(kAXMenuBarAttribute);
-        if let Ok(Some(bar)) = bar {
-            reading.menus(&bar, Place::MenuBar);
+        match bar {
+            Ok(Some(bar)) => reading.menus(&bar, Place::MenuBar),
+            Ok(None) => {}
+            Err(_) => reading.missed(),
         }
         let found = reading.finish();
         if found.nodes.is_empty() {
@@ -455,30 +521,30 @@ impl Session {
         let target = Target::open(window_id)?;
         let started = Instant::now();
         let (element, place) = self.control(window_id, key, within(READ_TIME))?;
-        let look = look()?;
-        let mut read = |clip| {
-            let mut reading = Reading::new(&mut self.registry, &look);
-            if matches!(place, Place::Tree { .. }) {
-                reading.tree(element.clone(), place.clone(), clip);
-            } else {
-                reading.menus(&element, place.clone());
-            }
-            reading.finish()
-        };
-        let mut found = read(Some(target.window.frame));
-        if found.nodes.is_empty() {
-            // It may be in something that reaches outside the window.
-            found = read(None);
+        if self.registry.full() {
+            return Err(unavailable("read the window again first"));
         }
+        let look = look()?;
+        let mut reading = Reading::new(&mut self.registry, &look);
+        if matches!(place, Place::Tree { .. }) {
+            let clip = clip_around(&element, target.window.frame);
+            if !reading.tree(element, place, clip) {
+                return Err(unavailable("that control did not answer"));
+            }
+        } else {
+            reading.menus(&element, place);
+        }
+        let found = reading.finish();
         if found.nodes.is_empty() {
-            return Err(unavailable("that control is gone"));
+            return Err(unavailable("that control is gone or out of view"));
         }
         let read_ms = millis(started);
+        let truncated = found.incomplete();
         tracing::info!(
             controls = found.nodes.len(),
             ms = read_ms,
             woke = false,
-            truncated = found.truncated,
+            truncated,
             "part of a window read"
         );
         self.note_processes();
@@ -491,7 +557,7 @@ impl Session {
             app: target.window.app,
             nodes: found.nodes,
             read_ms,
-            truncated: found.truncated,
+            truncated,
         })
     }
 }
