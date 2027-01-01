@@ -1,5 +1,6 @@
 //! Reads and uses app controls through UI Automation.
 mod act;
+mod point;
 mod read;
 mod worker;
 
@@ -104,6 +105,9 @@ impl ControlSource for WindowsControls {
     async fn recognise_text(&self, window_id: &str) -> Result<Vec<ControlNode>, PlatformError> {
         crate::text::recognise(window_id).await
     }
+    async fn takes_click(&self, window_id: &str, x: i32, y: i32) -> Result<bool, PlatformError> {
+        point::takes_click(window_id, x, y).await
+    }
 }
 
 #[cfg(test)]
@@ -203,7 +207,7 @@ $form.Add_Shown({ $tools.Show($form) })
 ";
 
     /// Ends only the process this test started.
-    struct OwnWindow(std::process::Child);
+    pub(super) struct OwnWindow(pub(super) std::process::Child);
     impl Drop for OwnWindow {
         fn drop(&mut self) {
             let _ = self.0.kill();
@@ -216,10 +220,14 @@ $form.Add_Shown({ $tools.Show($form) })
     }
 
     async fn own_window() -> (OwnWindow, String) {
-        let title = own_title();
+        open_window(FORM, &own_title()).await
+    }
+
+    /// Runs `script`, which shows a window with the title from its environment.
+    pub(super) async fn open_window(script: &str, title: &str) -> (OwnWindow, String) {
         let child = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-STA", "-Command", FORM])
-            .env("HAMNAVA_TEST_TITLE", &title)
+            .args(["-NoProfile", "-STA", "-Command", script])
+            .env("HAMNAVA_TEST_TITLE", title)
             .spawn()
             .unwrap();
         let child = OwnWindow(child);
