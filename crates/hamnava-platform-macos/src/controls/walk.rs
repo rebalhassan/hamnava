@@ -13,6 +13,8 @@ use crate::geometry::Display;
 
 /// The most controls one read visits.
 pub(super) const MAX_NODES: usize = 5_000;
+/// The part of them kept for the menus. `TextEdit` and Finder have some 300 there.
+const MENU_NODES: usize = 1_000;
 /// Characters kept of one name or value: as much as one fill may write.
 const MAX_TEXT: usize = 5_000;
 /// How many elements of a row may be looked at for its name.
@@ -368,6 +370,8 @@ pub(super) struct Reading<'read, S> {
     registry: &'read mut Registry<S>,
     look: &'read Look,
     visited: usize,
+    /// Where to stop: the menus come last and have a share of their own.
+    limit: usize,
     found: Found,
 }
 
@@ -377,6 +381,7 @@ impl<'read, S: Source> Reading<'read, S> {
             registry,
             look,
             visited: 0,
+            limit: MAX_NODES - MENU_NODES,
             found: Found {
                 nodes: Vec::new(),
                 places: HashMap::new(),
@@ -388,7 +393,7 @@ impl<'read, S: Source> Reading<'read, S> {
 
     /// Counts one more element, unless the read has to stop here.
     fn may_visit(&mut self, element: &S) -> bool {
-        if self.visited >= MAX_NODES || element.expired() {
+        if self.visited >= self.limit || element.expired() {
             self.found.truncated = true;
             return false;
         }
@@ -469,6 +474,7 @@ impl<'read, S: Source> Reading<'read, S> {
     /// levels. Menus can be used without being opened first. When `part` runs out
     /// of time, only the menus' titles stay.
     pub(super) fn menus(&mut self, part: &S, place: Place) {
+        self.limit = self.visited + MENU_NODES;
         let Some(described) = describe_alone(part, &place, self.look) else {
             return;
         };
@@ -924,8 +930,24 @@ mod tests {
             .map(|id| control(id, "AXButton", ""))
             .collect();
         let found = read(holder(1, "AXWindow", many));
-        assert_eq!(found.nodes.len(), MAX_NODES);
+        assert_eq!(found.nodes.len(), MAX_NODES - MENU_NODES);
         assert!(found.truncated);
+    }
+
+    #[test]
+    fn a_full_window_leaves_the_menus_their_own_share() {
+        let many = (100..MAX_NODES as u64 + 200)
+            .map(|id| control(id, "AXButton", ""))
+            .collect();
+        let mut registry = Registry::default();
+        let look = look();
+        let mut reading = Reading::new(&mut registry, &look);
+        reading.tree(holder(99, "AXWindow", many), TREE, None);
+        reading.menus(&bar(false), Place::MenuBar);
+        let found = reading.finish();
+        assert!(names(&found).contains(&"File > New"));
+        assert!(found.truncated, "the window was not read to its end");
+        assert!(found.nodes.len() <= MAX_NODES);
     }
 
     #[test]

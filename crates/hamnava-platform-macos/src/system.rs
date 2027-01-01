@@ -395,11 +395,13 @@ mod native {
 
 #[cfg(all(test, target_os = "macos"))]
 mod live {
-    use hamnava_platform::{ActOutcome, SettingsPage, SystemCommand, SystemControl};
+    use hamnava_platform::{ActOutcome, ControlSource, SettingsPage, SystemCommand, SystemControl};
 
     use super::MacSystem;
+    use crate::controls::MacControls;
     use crate::live::{wait, TextEdit};
     use crate::volume;
+    use crate::windows_list::on_screen;
 
     #[tokio::test]
     #[ignore = "live: opens a TextEdit window of its own"]
@@ -433,6 +435,32 @@ mod live {
         let back = volume::set(before);
         assert_eq!(set.unwrap(), ActOutcome::Confirmed);
         assert!(back.unwrap(), "the volume was not put back");
+    }
+
+    #[tokio::test]
+    #[ignore = "live: opens a page of System Settings"]
+    async fn live_ci_reads_a_settings_page() {
+        let open = SystemCommand::OpenSettings(SettingsPage::About);
+        MacSystem.run(open, None).await.unwrap();
+        let window = wait(|| {
+            let windows = on_screen().ok()?;
+            windows
+                .into_iter()
+                .find(|window| window.app == "System Settings")
+        });
+        let window = window.expect("System Settings did not open");
+        let id = format!("{}:{}", window.pid, window.number);
+        let controls = MacControls::new();
+        let first = controls.read(&id).await.unwrap();
+        let second = controls.read(&id).await.unwrap();
+        println!(
+            "{} controls in {} ms, then {} in {} ms",
+            first.nodes.len(),
+            first.read_ms,
+            second.nodes.len(),
+            second.read_ms
+        );
+        assert!(second.nodes.len() > 20 && !second.truncated);
     }
 
     #[tokio::test]

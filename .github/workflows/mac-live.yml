@@ -44,6 +44,9 @@ jobs:
         # and still no question got a full answer.
         timeout-minutes: 10
         run: cargo run --locked --manifest-path tools/mac-spike/Cargo.toml -- controls --unattended
+      - name: tests
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p hamnava-platform-macos
       - name: live tests
         # Also when the probe failed: the two answer different questions.
         if: ${{ !cancelled() }}

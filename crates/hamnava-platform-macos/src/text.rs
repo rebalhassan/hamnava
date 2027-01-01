@@ -322,7 +322,7 @@ mod native {
 
         #[tokio::test]
         #[ignore = "live: opens a TextEdit window of its own"]
-        async fn live_reads_text() {
+        async fn live_ci_reads_text() {
             let window = TextEdit::open_with("Hello\nWorld\n");
             let started = Instant::now();
             let found = recognise(&window.id()).await.unwrap();

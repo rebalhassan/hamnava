@@ -175,9 +175,9 @@ fn foreground_id(deadline: Instant) -> Result<Option<String>, PlatformError> {
 
 /// The Accessibility window behind a listed window of `pid`.
 ///
-/// ASSUMPTION, question 5 of `docs/notes/mac-live-checks.md`: an open Save panel
-/// is matched by its frame like any window, and the app names it as the focused
-/// window when it does not list it.
+/// An open Save panel is a sheet that the app does not list, but names as its
+/// focused window, and it is matched by its frame like any window (question 5 of
+/// `docs/notes/mac-live-checks.md`).
 pub fn ax_window(
     windows: &[Window],
     pid: i32,

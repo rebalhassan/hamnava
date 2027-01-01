@@ -252,9 +252,11 @@ impl Target {
 
 /// The app's menus that are open now and not part of its menu bar.
 ///
-/// ASSUMPTION, question 6 of `docs/notes/mac-live-checks.md`: such a menu is a
-/// child of the app, or of the control it belongs to. The walk finds the second
-/// kind by itself.
+/// In native windows an open menu is inside the control that opened it, where the
+/// walk finds it by itself (question 6 of `docs/notes/mac-live-checks.md`).
+///
+/// ASSUMPTION, the part of question 6 about Chrome: its menu is a child of the app
+/// or also inside the window.
 fn open_menus(app: &Element) -> Vec<Element> {
     app.elements("AXChildren")
         .unwrap_or_default()
