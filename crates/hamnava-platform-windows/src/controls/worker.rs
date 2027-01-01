@@ -18,23 +18,43 @@ type Job<S> = Box<dyn FnOnce(&mut S) + Send>;
 pub(super) enum Failure {
     /// It did not run, or it ran and failed with this reason.
     Refused(PlatformError),
-    /// It had started when the wait ended. What it did is not known.
+    /// The wait ended before the job acted, and now it will not.
+    TimedOut,
+    /// The job was acting when the wait ended. What it did is not known.
     Unfinished,
 }
 
-/// Whoever claims the job first decides: the worker runs it, or the caller
-/// takes it back. Dropping the caller's future takes it back too.
-struct Claim(Arc<AtomicBool>);
+/// What a job knows of its caller. Whoever takes the one claim first decides:
+/// the job acts, or the caller leaves and the job must not act any more.
+#[derive(Default)]
+pub(super) struct Caller(Arc<AtomicBool>);
 
-impl Claim {
-    fn take(&self) -> bool {
+impl Caller {
+    /// Whether the caller has left, for a job that has not begun to act.
+    pub(super) fn gone(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    /// Call this right before the one step that changes something. False means
+    /// that the caller has left: change nothing.
+    pub(super) fn begin_action(&self) -> bool {
         !self.0.swap(true, Ordering::AcqRel)
     }
 }
 
-impl Drop for Claim {
+/// The caller's side. Dropping its future, as a stopped run does, leaves too.
+struct Waiting(Arc<AtomicBool>);
+
+impl Waiting {
+    /// Whether the job had not begun to act.
+    fn leave(&self) -> bool {
+        !self.0.swap(true, Ordering::AcqRel)
+    }
+}
+
+impl Drop for Waiting {
     fn drop(&mut self) {
-        self.take();
+        self.leave();
     }
 }
 
@@ -55,24 +75,24 @@ impl<S: Default + 'static> Worker<S> {
         }
     }
 
-    /// Runs `job` and waits at most `wait` for its result. The job is told
-    /// through its second argument whether the caller has stopped waiting.
+    /// Runs `job` and waits at most `wait` for its result. A job that changes
+    /// something asks its [`Caller`] right before it does.
     pub(super) async fn run<T: Send + 'static>(
         &self,
         wait: Duration,
-        job: impl FnOnce(&mut S, &dyn Fn() -> bool) -> Result<T, PlatformError> + Send + 'static,
+        job: impl FnOnce(&mut S, &Caller) -> Result<T, PlatformError> + Send + 'static,
     ) -> Result<T, Failure> {
         let permit = Arc::clone(&self.free)
             .try_acquire_owned()
             .map_err(|_| Failure::Refused(busy()))?;
         let (reply, answer) = oneshot::channel();
-        let claim = Claim(Arc::new(AtomicBool::new(false)));
-        let claimed = Arc::clone(&claim.0);
+        let caller = Caller::default();
+        let waiting = Waiting(Arc::clone(&caller.0));
         self.submit(Box::new(move |state| {
-            if claimed.swap(true, Ordering::AcqRel) {
+            if caller.gone() {
                 return;
             }
-            let result = job(state, &|| reply.is_closed());
+            let result = job(state, &caller);
             // Free before replying: the caller's next job must not look busy.
             drop(permit);
             let _ = reply.send(result);
@@ -80,9 +100,7 @@ impl<S: Default + 'static> Worker<S> {
         .map_err(Failure::Refused)?;
         match tokio::time::timeout(wait, answer).await {
             Ok(Ok(result)) => result.map_err(Failure::Refused),
-            _ if claim.take() => Err(Failure::Refused(PlatformError::Unavailable(
-                "the controls reader did not start in time; nothing was done".into(),
-            ))),
+            _ if waiting.leave() => Err(Failure::TimedOut),
             _ => Err(Failure::Unfinished),
         }
     }
@@ -162,7 +180,7 @@ mod tests {
             })
             .await;
         // The caller stopped waiting, but the app still has not answered.
-        assert!(matches!(slow, Err(Failure::Unfinished)));
+        assert!(matches!(slow, Err(Failure::TimedOut)));
         let ran = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&ran);
         let second = worker
@@ -184,22 +202,69 @@ mod tests {
         assert_eq!(ran.load(Ordering::SeqCst), 0, "a refused job never runs");
     }
 
+    /// A job that looks things up until its caller has gone, then tries to act.
+    /// Reports whether it was allowed to.
+    fn slow_lookup(
+        report: mpsc::Sender<bool>,
+    ) -> impl FnOnce(&mut (), &Caller) -> Result<(), PlatformError> + Send {
+        move |(), caller| {
+            while !caller.gone() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let _ = report.send(caller.begin_action());
+            Ok(())
+        }
+    }
+
     #[tokio::test]
-    async fn a_job_can_see_that_nobody_waits_any_more() {
+    async fn a_wait_that_ends_before_the_action_prevents_it() {
         let worker = worker();
-        let (report, seen) = mpsc::channel();
+        let (report, acted) = mpsc::channel();
         let result = worker
-            .run(Duration::from_millis(30), move |(), given_up| {
-                let before = given_up();
-                while !given_up() {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                let _ = report.send(before);
+            .run(Duration::from_millis(30), slow_lookup(report))
+            .await;
+        assert!(matches!(result, Err(Failure::TimedOut)));
+        assert!(!acted.recv_timeout(LONG).unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_wait_that_ends_after_the_action_began_is_unfinished() {
+        let worker = worker();
+        let (release, held) = mpsc::channel::<()>();
+        let result = worker
+            .run(Duration::from_millis(200), move |(), caller| {
+                assert!(caller.begin_action());
+                let _ = held.recv();
                 Ok(())
             })
             .await;
         assert!(matches!(result, Err(Failure::Unfinished)));
-        assert!(!seen.recv_timeout(LONG).unwrap());
+        release.send(()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_dropped_caller_prevents_the_action() {
+        let worker = worker();
+        let (report, acted) = mpsc::channel();
+        {
+            let run = worker.run(LONG, slow_lookup(report));
+            // A stopped run drops the future while the job looks things up.
+            assert!(tokio::time::timeout(Duration::from_millis(30), run)
+                .await
+                .is_err());
+        }
+        assert!(!acted.recv_timeout(LONG).unwrap());
+    }
+
+    #[tokio::test]
+    async fn an_action_in_time_is_allowed_once() {
+        let allowed = worker()
+            .run(LONG, |(), caller| {
+                Ok([caller.begin_action(), caller.begin_action()])
+            })
+            .await
+            .unwrap();
+        assert_eq!(allowed, [true, false]);
     }
 
     #[tokio::test]
@@ -212,7 +277,7 @@ mod tests {
             matches!(failed, Err(Failure::Refused(PlatformError::Unavailable(r))) if r == "gone")
         );
         let crashed: Result<(), _> = worker.run(LONG, |(), _| panic!("test crash")).await;
-        assert!(matches!(crashed, Err(Failure::Unfinished)));
+        assert!(matches!(crashed, Err(Failure::TimedOut)));
         while worker.run(LONG, |(), _| Ok(())).await.is_err() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }

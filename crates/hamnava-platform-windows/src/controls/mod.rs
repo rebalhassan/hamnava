@@ -39,12 +39,14 @@ impl WindowsControls {
 fn read_failure(failure: Failure) -> PlatformError {
     match failure {
         Failure::Refused(error) => error,
-        Failure::Unfinished => unavailable("the app did not show its controls in time"),
+        Failure::TimedOut | Failure::Unfinished => {
+            unavailable("the app did not show its controls in time")
+        }
     }
 }
 
-/// An action that had started when the wait ended may still have happened. A
-/// press is then sent, so that nobody presses again.
+/// A wait that ends before the action prevents it. One that ends during it leaves
+/// the result open, and a press then counts as sent, so that nobody presses again.
 fn act_result(
     verb: ControlVerb,
     result: Result<ActOutcome, Failure>,
@@ -52,6 +54,9 @@ fn act_result(
     match result {
         Ok(outcome) => Ok(outcome),
         Err(Failure::Refused(error)) => Err(error),
+        Err(Failure::TimedOut) => Err(unavailable(
+            "the app did not answer in time; nothing was done",
+        )),
         Err(Failure::Unfinished) if verb == ControlVerb::Press => Ok(ActOutcome::Sent),
         Err(Failure::Unfinished) => Err(act::unknown()),
     }
@@ -62,8 +67,8 @@ impl ControlSource for WindowsControls {
     async fn read(&self, window_id: &str) -> Result<WindowControls, PlatformError> {
         let window_id = window_id.to_owned();
         self.worker
-            .run(READ_WAIT, move |session, given_up| {
-                session.read(&window_id, given_up)
+            .run(READ_WAIT, move |session, caller| {
+                session.read(&window_id, caller)
             })
             .await
             .map_err(read_failure)
@@ -90,8 +95,8 @@ impl ControlSource for WindowsControls {
         let (target, text) = (target.clone(), text.map(str::to_owned));
         let result = self
             .worker
-            .run(ACT_WAIT, move |session, given_up| {
-                act::act(session, &target, verb, text.as_deref(), given_up)
+            .run(ACT_WAIT, move |session, caller| {
+                act::act(session, &target, verb, text.as_deref(), caller)
             })
             .await;
         act_result(verb, result)
@@ -411,7 +416,11 @@ $form.Add_Shown({ $tools.Show($form) })
             let error = act_result(verb, Err(Failure::Unfinished)).unwrap_err();
             assert!(error.to_string().contains("unknown"));
         }
-        // A job that never ran sent nothing, a press included.
+        // Before the action nothing was sent, a press included.
+        for verb in [ControlVerb::Press, ControlVerb::Fill] {
+            let error = act_result(verb, Err(Failure::TimedOut)).unwrap_err();
+            assert!(error.to_string().contains("nothing was done"));
+        }
         let refused = Err(Failure::Refused(unavailable("controls are busy")));
         assert!(act_result(ControlVerb::Press, refused).is_err());
     }

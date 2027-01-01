@@ -5,22 +5,26 @@ use hamnava_platform::{ActOutcome, ControlTarget, ControlVerb, PlatformError};
 use windows::{
     core::{Interface, BSTR, HRESULT},
     Win32::{
-        Foundation::{BOOL, RPC_E_TIMEOUT, WIN32_ERROR},
+        Foundation::{BOOL, RPC_E_DISCONNECTED, RPC_E_SERVER_DIED, RPC_E_TIMEOUT, WIN32_ERROR},
         UI::Accessibility::{
             ExpandCollapseState_Collapsed, ExpandCollapseState_Expanded, IUIAutomationElement,
             IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
             IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
             IUIAutomationValuePattern, UIA_ExpandCollapsePatternId, UIA_InvokePatternId,
-            UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId, UIA_E_TIMEOUT,
-            UIA_PATTERN_ID,
+            UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+            UIA_E_ELEMENTNOTAVAILABLE, UIA_E_TIMEOUT, UIA_PATTERN_ID,
         },
     },
 };
 
 use super::read::{describe, failed, fits, unavailable, Seen, Session};
+use super::worker::Caller;
 
 /// `UIA_E_TIMEOUT` as the signed code that errors carry.
 const NO_ANSWER: HRESULT = HRESULT(i32::from_ne_bytes(UIA_E_TIMEOUT.to_ne_bytes()));
+
+/// `UIA_E_ELEMENTNOTAVAILABLE`, in the same way.
+const GONE: HRESULT = HRESULT(i32::from_ne_bytes(UIA_E_ELEMENTNOTAVAILABLE.to_ne_bytes()));
 
 /// The app ended during the call, as when a press closes it.
 const CALL_CUT_OFF: HRESULT = WIN32_ERROR(1726).to_hresult();
@@ -34,7 +38,7 @@ pub(super) fn act(
     target: &ControlTarget,
     verb: ControlVerb,
     text: Option<&str>,
-    given_up: &dyn Fn() -> bool,
+    caller: &Caller,
 ) -> Result<ActOutcome, PlatformError> {
     let (client, element) = session.control(&target.window_id, &target.key)?;
     // SAFETY: live interfaces; the result is the same control with fresh properties.
@@ -51,24 +55,20 @@ pub(super) fn act(
     if !check(&seen, target, verb)? {
         return Ok(ActOutcome::Unsupported);
     }
-    // The caller was told that the result is unknown, or the user stopped the
-    // run: acting this late would surprise them.
-    if given_up() {
-        return Err(unavailable("nobody waits for this action any more"));
-    }
     match verb {
-        ControlVerb::Press => press(&element),
+        ControlVerb::Press => press(&element, caller),
         ControlVerb::Fill => fill(
             &element,
             text.ok_or_else(|| unavailable("no text to fill"))?,
+            caller,
         ),
-        ControlVerb::Toggle => toggle(&element),
-        ControlVerb::Select => select(&element),
-        ControlVerb::Expand => open(&element, true),
-        ControlVerb::Collapse => open(&element, false),
+        ControlVerb::Toggle => toggle(&element, caller),
+        ControlVerb::Select => select(&element, caller),
+        ControlVerb::Expand => open(&element, true, caller),
+        ControlVerb::Collapse => open(&element, false, caller),
         ControlVerb::Focus => {
             // SAFETY: live element; no pointers.
-            sent(unsafe { element.SetFocus() })?;
+            sent(once(caller, || unsafe { element.SetFocus() })?)?;
             Ok(confirm(|| {
                 // SAFETY: read-only property of the same live element.
                 unsafe { element.CurrentHasKeyboardFocus() }.map(BOOL::as_bool)
@@ -117,28 +117,48 @@ fn timed_out(error: &windows::core::Error) -> bool {
     error.code() == RPC_E_TIMEOUT || error.code() == NO_ANSWER
 }
 
+/// Whether the call ended without an answer after it may have arrived.
+fn broke_off(error: &windows::core::Error) -> bool {
+    timed_out(error)
+        || [CALL_CUT_OFF, RPC_E_DISCONNECTED, RPC_E_SERVER_DIED, GONE].contains(&error.code())
+}
+
+/// Makes the one call that changes something, unless the caller has left.
+fn once(
+    caller: &Caller,
+    call: impl FnOnce() -> windows::core::Result<()>,
+) -> Result<windows::core::Result<()>, PlatformError> {
+    if caller.begin_action() {
+        Ok(call())
+    } else {
+        Err(unavailable("nobody waits any more; nothing was done"))
+    }
+}
+
 /// A press the app did not answer was still sent: it may have opened a dialog.
 fn press_outcome(result: windows::core::Result<()>) -> Result<ActOutcome, PlatformError> {
     match result {
         Ok(()) => Ok(ActOutcome::Sent),
         Err(error) if timed_out(&error) || error.code() == CALL_CUT_OFF => Ok(ActOutcome::Sent),
-        Err(error) => Err(failed("the app refused the press", &error)),
+        Err(error) => Err(not_done(&error)),
     }
 }
 
 /// Every action but a press: no answer means that the result is not known.
 fn sent(result: windows::core::Result<()>) -> Result<(), PlatformError> {
-    result.map_err(|error| {
-        if timed_out(&error) {
-            unknown()
-        } else {
-            failed("the app refused the action", &error)
-        }
-    })
+    result.map_err(|error| not_done(&error))
+}
+
+fn not_done(error: &windows::core::Error) -> PlatformError {
+    if broke_off(error) {
+        unknown()
+    } else {
+        failed("the app refused the action", error)
+    }
 }
 
 pub(super) fn unknown() -> PlatformError {
-    unavailable("the app did not answer in time; the result is unknown")
+    unavailable("the app did not answer; the result is unknown")
 }
 
 /// Looks until `done`; what cannot be read back was only sent.
@@ -156,12 +176,12 @@ fn confirm(done: impl Fn() -> windows::core::Result<bool>) -> ActOutcome {
     ActOutcome::Sent
 }
 
-fn press(element: &IUIAutomationElement) -> Result<ActOutcome, PlatformError> {
+fn press(element: &IUIAutomationElement, caller: &Caller) -> Result<ActOutcome, PlatformError> {
     let Some(pattern) = pattern::<IUIAutomationInvokePattern>(element, UIA_InvokePatternId)? else {
         return Ok(ActOutcome::Unsupported);
     };
     // SAFETY: live pattern; called exactly once, whatever it returns.
-    press_outcome(unsafe { pattern.Invoke() })
+    press_outcome(once(caller, || unsafe { pattern.Invoke() })?)
 }
 
 /// Text fields give line breaks back as `\r\n`, `\n` or `\r`.
@@ -170,19 +190,24 @@ fn same_text(one: &str, other: &str) -> bool {
     plain(one) == plain(other)
 }
 
-fn fill(element: &IUIAutomationElement, text: &str) -> Result<ActOutcome, PlatformError> {
+fn fill(
+    element: &IUIAutomationElement,
+    text: &str,
+    caller: &Caller,
+) -> Result<ActOutcome, PlatformError> {
     let Some(pattern) = pattern::<IUIAutomationValuePattern>(element, UIA_ValuePatternId)? else {
         return Ok(ActOutcome::Unsupported);
     };
+    let value = BSTR::from(text);
     // SAFETY: live pattern; the string outlives the call.
-    sent(unsafe { pattern.SetValue(&BSTR::from(text)) })?;
+    sent(once(caller, || unsafe { pattern.SetValue(&value) })?)?;
     Ok(confirm(|| {
         // SAFETY: live pattern of a field just checked to be no password.
         unsafe { pattern.CurrentValue() }.map(|value| same_text(&value.to_string(), text))
     }))
 }
 
-fn toggle(element: &IUIAutomationElement) -> Result<ActOutcome, PlatformError> {
+fn toggle(element: &IUIAutomationElement, caller: &Caller) -> Result<ActOutcome, PlatformError> {
     let Some(pattern) = pattern::<IUIAutomationTogglePattern>(element, UIA_TogglePatternId)? else {
         return Ok(ActOutcome::Unsupported);
     };
@@ -190,28 +215,32 @@ fn toggle(element: &IUIAutomationElement) -> Result<ActOutcome, PlatformError> {
     let before = unsafe { pattern.CurrentToggleState() }
         .map_err(|error| failed("that control cannot be used", &error))?;
     // SAFETY: live pattern; called exactly once.
-    sent(unsafe { pattern.Toggle() })?;
+    sent(once(caller, || unsafe { pattern.Toggle() })?)?;
     Ok(confirm(|| {
         // SAFETY: live pattern; read-only.
         unsafe { pattern.CurrentToggleState() }.map(|state| state != before)
     }))
 }
 
-fn select(element: &IUIAutomationElement) -> Result<ActOutcome, PlatformError> {
+fn select(element: &IUIAutomationElement, caller: &Caller) -> Result<ActOutcome, PlatformError> {
     let Some(pattern) =
         pattern::<IUIAutomationSelectionItemPattern>(element, UIA_SelectionItemPatternId)?
     else {
         return Ok(ActOutcome::Unsupported);
     };
     // SAFETY: live pattern; no pointers.
-    sent(unsafe { pattern.Select() })?;
+    sent(once(caller, || unsafe { pattern.Select() })?)?;
     Ok(confirm(|| {
         // SAFETY: live pattern; read-only.
         unsafe { pattern.CurrentIsSelected() }.map(BOOL::as_bool)
     }))
 }
 
-fn open(element: &IUIAutomationElement, open: bool) -> Result<ActOutcome, PlatformError> {
+fn open(
+    element: &IUIAutomationElement,
+    open: bool,
+    caller: &Caller,
+) -> Result<ActOutcome, PlatformError> {
     let Some(pattern) =
         pattern::<IUIAutomationExpandCollapsePattern>(element, UIA_ExpandCollapsePatternId)?
     else {
@@ -231,13 +260,13 @@ fn open(element: &IUIAutomationElement, open: bool) -> Result<ActOutcome, Platfo
         return Ok(ActOutcome::Confirmed);
     }
     // SAFETY: live pattern; exactly one call is made.
-    sent(unsafe {
+    sent(once(caller, || unsafe {
         if open {
             pattern.Expand()
         } else {
             pattern.Collapse()
         }
-    })?;
+    })?)?;
     Ok(confirm(done))
 }
 
@@ -248,14 +277,27 @@ mod tests {
     use hamnava_platform::{ControlKey, ControlNode, ControlOrigin, ControlRole, MonitorBounds};
     use windows::{
         core::Error,
-        Win32::{
-            Foundation::{E_ACCESSDENIED, E_FAIL},
-            UI::Accessibility::UIA_E_ELEMENTNOTAVAILABLE,
-        },
+        Win32::Foundation::{E_ACCESSDENIED, E_FAIL},
     };
 
     fn code(code: u32) -> Error {
         Error::from_hresult(HRESULT(i32::from_ne_bytes(code.to_ne_bytes())))
+    }
+
+    #[test]
+    fn nothing_is_called_once_the_caller_has_left() {
+        let calls = std::cell::Cell::new(0);
+        let call = |caller: &Caller| {
+            once(caller, || {
+                calls.set(calls.get() + 1);
+                Ok(())
+            })
+        };
+        let caller = Caller::default();
+        assert!(call(&caller).is_ok());
+        let error = call(&caller).unwrap_err();
+        assert!(error.to_string().contains("nothing was done"));
+        assert_eq!(calls.get(), 1);
     }
 
     #[test]
@@ -291,10 +333,29 @@ mod tests {
     }
 
     #[test]
-    fn other_actions_say_when_the_result_is_unknown() {
-        let reason = |result| sent(result).unwrap_err().to_string();
-        assert!(reason(Err(code(UIA_E_TIMEOUT))).contains("unknown"));
-        assert!(!reason(Err(Error::from_hresult(E_FAIL))).contains("unknown"));
+    fn a_call_that_broke_off_has_an_unknown_result() {
+        let broke_off = || {
+            [
+                code(UIA_E_TIMEOUT),
+                code(UIA_E_ELEMENTNOTAVAILABLE),
+                Error::from_hresult(RPC_E_TIMEOUT),
+                Error::from_hresult(CALL_CUT_OFF),
+                Error::from_hresult(RPC_E_DISCONNECTED),
+                Error::from_hresult(RPC_E_SERVER_DIED),
+            ]
+        };
+        for error in broke_off() {
+            let reason = sent(Err(error)).unwrap_err().to_string();
+            assert!(reason.contains("unknown"), "{reason}");
+        }
+        // A press is sent, or its error says the same.
+        for error in broke_off() {
+            if let Err(error) = press_outcome(Err(error)) {
+                assert!(error.to_string().contains("unknown"));
+            }
+        }
+        let refused = sent(Err(Error::from_hresult(E_FAIL))).unwrap_err();
+        assert!(refused.to_string().contains("refused"));
         assert!(sent(Ok(())).is_ok());
     }
 

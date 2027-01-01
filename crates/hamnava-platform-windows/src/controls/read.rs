@@ -31,6 +31,7 @@ use windows_sys::Win32::{
     },
 };
 
+use super::worker::Caller;
 use crate::input_safety::{password_flag, runtime_id, Apartment};
 
 /// The most controls one read visits.
@@ -720,7 +721,7 @@ impl Snapshot {
         }
         tracing::debug!(
             values = read,
-            skipped = valued.len().saturating_sub(read),
+            left_out = valued.len().saturating_sub(read),
             ms = started.elapsed().as_millis(),
             "control values read"
         );
@@ -789,10 +790,13 @@ impl Session {
             .ok_or_else(|| unavailable("that control is gone"))
     }
 
+    /// Reads the window, and wakes it when needed. At most [`MAX_VALUES`] values
+    /// are read, for at most [`VALUE_TIME`]: a control beyond that has no value
+    /// although it may show one. The log counts them.
     pub(super) fn read(
         &mut self,
         window_id: &str,
-        given_up: &dyn Fn() -> bool,
+        caller: &Caller,
     ) -> Result<WindowControls, PlatformError> {
         let target = Target::open(window_id)?;
         let process = (target.pid, target.started);
@@ -802,7 +806,7 @@ impl Session {
         let mut snapshot = client.snapshot(&target)?;
         let woke = !woken && needs_wake(&target.class, count_usable(&snapshot.nodes));
         if woke {
-            snapshot = wake(client, &target, snapshot, given_up)?;
+            snapshot = wake(client, &target, snapshot, caller)?;
         }
         snapshot.read_values(client);
         if woke {
@@ -829,6 +833,7 @@ impl Session {
         Ok(controls(target, nodes, read_ms, truncated))
     }
 
+    /// Reads one control and what is inside it, with the same limits on values.
     pub(super) fn read_part(
         &mut self,
         window_id: &str,
@@ -890,7 +895,7 @@ fn wake(
     client: &Client,
     target: &Target,
     first: Snapshot,
-    given_up: &dyn Fn() -> bool,
+    caller: &Caller,
 ) -> Result<Snapshot, PlatformError> {
     let started = Instant::now();
     let parts = chromium_parts(target.window);
@@ -911,7 +916,7 @@ fn wake(
             break;
         }
         std::thread::sleep(next.saturating_sub(started.elapsed()));
-        if given_up() {
+        if caller.gone() {
             return Err(unavailable("nobody waits for this read any more"));
         }
         // Keep what we have when the app is too busy waking up to answer.
