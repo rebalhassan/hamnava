@@ -717,7 +717,11 @@ impl Actuator {
         &self,
         call: Option<&ToolCall>,
     ) -> Result<Option<crate::agent_safety::KeyboardTarget>, String> {
-        if let (Some(ToolCall::UseControl { .. }), Some(controls)) = (call, &self.controls) {
+        if let (
+            Some(ToolCall::UseControl { .. } | ToolCall::SystemCommand { .. }),
+            Some(controls),
+        ) = (call, &self.controls)
+        {
             controls.expect_front().await;
         }
         if !matches!(
@@ -1885,8 +1889,9 @@ pub async fn drive(
         } else {
             screen_changed |= call.changes_screen();
         }
-        launching = match call {
+        launching = match &call {
             ToolCall::OpenApplication { .. } | ToolCall::OpenUrl { .. } => true,
+            ToolCall::SystemCommand { command, .. } if command == "open_settings" => true,
             ToolCall::Wait { .. } => false,
             _ => launching,
         };
@@ -3231,6 +3236,10 @@ mod tests {
                 fake,
                 foreground: Arc::clone(&self.foreground),
             }))
+        }
+        fn system(&self) -> Option<Box<dyn hamnava_platform::SystemControl>> {
+            let fake = self.options.controls.clone()?;
+            Some(Box::new(controls::FakeSystem(fake)))
         }
         fn requires_input_safety(&self) -> bool {
             self.native.lock().unwrap().is_some()

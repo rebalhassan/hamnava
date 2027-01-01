@@ -6,7 +6,7 @@ use std::{
 
 use hamnava_platform::{
     ActOutcome, ControlKey, ControlNode, ControlRole, ControlSource, ControlTarget, ControlVerb,
-    InputSensitivity, MonitorBounds, WindowControls, WindowSummary,
+    InputSensitivity, MonitorBounds, SystemCommand, SystemControl, WindowControls, WindowSummary,
 };
 
 use super::*;
@@ -160,6 +160,25 @@ impl ControlSource for FakeSource {
             self.foreground.lock().unwrap().clone_from(front);
         }
         let outcome = self.fake.outcomes.lock().unwrap().pop_front();
+        outcome
+            .unwrap_or(Ok(ActOutcome::Sent))
+            .map_err(PlatformError::Unavailable)
+    }
+}
+
+/// Logs `system:Maximize:Some("editor")` and answers like an action.
+pub(super) struct FakeSystem(pub FakeControls);
+
+#[async_trait]
+impl SystemControl for FakeSystem {
+    async fn run(
+        &self,
+        command: SystemCommand,
+        window_id: Option<&str>,
+    ) -> Result<ActOutcome, PlatformError> {
+        let line = format!("system:{command:?}:{window_id:?}");
+        self.0.log.lock().unwrap().push(line);
+        let outcome = self.0.outcomes.lock().unwrap().pop_front();
         outcome
             .unwrap_or(Ok(ActOutcome::Sent))
             .map_err(PlatformError::Unavailable)
@@ -829,4 +848,82 @@ async fn the_card_names_a_control_number() {
         steps,
         ["Fill “File name edit” with “hi”", "Press “Save button”"]
     );
+}
+
+fn system(command: &str, value: Option<&str>) -> (&'static str, serde_json::Value) {
+    (
+        "system_command",
+        json!({"command": command, "value": value}),
+    )
+}
+
+#[tokio::test]
+async fn system_commands_say_how_they_ended() {
+    let fake = FakeControls::of(app())
+        .acting(Ok(ActOutcome::Confirmed))
+        .acting(Ok(ActOutcome::Sent))
+        .acting(Err("the screen could not be read".into()));
+    let run = steps(
+        fake,
+        vec![
+            system("set_volume", Some("30")),
+            system("maximize", None),
+            system("left_half", None),
+        ],
+    )
+    .await;
+    assert_eq!(
+        run.fake.logged("system:"),
+        [
+            "system:SetVolume(30):None",
+            "system:Maximize:Some(\"editor\")",
+            "system:LeftHalf:Some(\"editor\")"
+        ]
+    );
+    assert_eq!(run.outcome(0), "executed: confirmed: set_volume 30");
+    assert_eq!(run.outcome(1), "executed: sent: maximize");
+    assert!(run.outcome(2).contains("Look at the result before"));
+}
+
+#[tokio::test]
+async fn a_window_command_never_changes_a_window_the_user_switched_to() {
+    let mut fake = FakeControls::of(app()).with_window("mail", "mail");
+    fake.front_after_read = Some((2, "mail".into()));
+    let run = steps(
+        fake,
+        vec![use_control("Save", "press"), system("minimize", None)],
+    )
+    .await;
+    assert_eq!(run.fake.logged("system:").len(), 0);
+    assert!(run.outcome(1).contains("Another window is in front"));
+}
+
+#[tokio::test]
+async fn system_commands_stay_off_lock_and_nameless_windows() {
+    for (id, app_name) in [("lock", "LockApp"), ("nameless", "")] {
+        let fake = FakeControls::default().with_window(id, app_name);
+        let run = run_batches(
+            fake,
+            FocusOptions::default(),
+            id,
+            vec![vec![system("maximize", None)], vec![system("mute", None)]],
+        )
+        .await;
+        assert_eq!(run.fake.log.lock().unwrap().len(), 0, "{id}");
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_used_until_the_opened_program_is_in_front() {
+    let run = steps(
+        FakeControls::of(app()),
+        vec![
+            system("open_settings", Some("display")),
+            use_control("Save", "press"),
+        ],
+    )
+    .await;
+    assert_eq!(run.fake.logged("system:").len(), 1);
+    assert_eq!(run.acts().len(), 0);
+    assert!(run.outcome(1).contains("not in front yet"));
 }

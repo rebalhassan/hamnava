@@ -29,7 +29,7 @@ struct Done {
 }
 
 impl Actuator {
-    /// Answers the tools that read, use or wait for controls. `None` for any
+    /// Answers the tools for controls and system commands. `None` for any
     /// other tool.
     pub(in crate::agent_run) async fn perform_control(
         &self,
@@ -64,6 +64,10 @@ impl Actuator {
                 text,
             } => {
                 self.use_control(call, target, *action, text.as_deref())
+                    .await
+            }
+            ToolCall::SystemCommand { command, value } => {
+                self.run_system_command(call, command, value.as_deref())
                     .await
             }
             _ => return None,

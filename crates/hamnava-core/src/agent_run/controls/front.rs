@@ -9,13 +9,11 @@ use super::{
     place::{ids, Place},
     reason, Controls, Seen,
 };
-use crate::agent_safety::{Front, FrontWindow};
+use crate::agent_safety::{Front, FrontWindow, NO_FRONT};
 
 /// The front can be empty for a moment while a window closes.
 const FRONT_LOOKS: u32 = 5;
 pub(super) const FRONT_PAUSE: Duration = Duration::from_millis(100);
-const NO_FRONT: &str =
-    "No window of another program is in front; the screen may be locked. Nothing was done.";
 
 impl Controls {
     /// Before the first step is approved or run: the window in front now is
@@ -101,6 +99,14 @@ impl Controls {
         let seen = self.look_at_front(place, take_focus).await?;
         place.check(&seen.window, &seen.open)?;
         Ok(seen)
+    }
+
+    /// The window in front, for a command that changes the window itself.
+    pub(super) async fn window_to_change(&self) -> Result<String, String> {
+        let mut state = self.state.lock().await;
+        let seen = self.planned_front(&state.place, true).await?;
+        state.place.settle(&seen.window, seen.open);
+        Ok(seen.window.id)
     }
 
     pub(super) async fn open_windows(&self) -> Result<Vec<WindowSummary>, String> {

@@ -75,6 +75,9 @@ pub struct FrontWindow {
     pub app: String,
 }
 
+pub const NO_FRONT: &str =
+    "No window of another program is in front; the screen may be locked. Nothing was done.";
+
 /// What has the front now.
 pub enum Front {
     Window(FrontWindow),
@@ -247,6 +250,15 @@ impl LiveSafety {
         match hamnava_agent::evaluate(&stand_in, &context, &self.policy) {
             PolicyDecision::Blocked { reason, .. } => Err(reason),
             _ => Ok(()),
+        }
+    }
+
+    /// The same for what is in front now, for a command that needs no window.
+    pub(super) async fn may_use_front(&self) -> Result<(), String> {
+        match self.front().await {
+            Front::Window(front) => self.may_use(&front.title, &front.app),
+            Front::Own => Ok(()),
+            Front::Unknown => Err(NO_FRONT.into()),
         }
     }
 
