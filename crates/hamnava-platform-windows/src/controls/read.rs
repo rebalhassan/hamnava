@@ -2,6 +2,7 @@
 use std::{
     collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -21,16 +22,17 @@ use windows::{
     },
 };
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, BOOL, FILETIME, HWND as RawWindow, LPARAM},
+    Foundation::{CloseHandle, BOOL, FILETIME, HWND as RawWindow, LPARAM, RECT as RawRect},
     System::Threading::{
         GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
     },
     UI::WindowsAndMessaging::{
-        EnumChildWindows, EnumWindows, GetClassNameW, GetWindow, GetWindowTextW,
+        EnumChildWindows, EnumWindows, GetClassNameW, GetWindow, GetWindowRect, GetWindowTextW,
         GetWindowThreadProcessId, IsWindowVisible, GW_OWNER,
     },
 };
 
+use super::row::{rows, Row};
 use super::worker::Caller;
 use crate::input_safety::{password_flag, runtime_id, Apartment};
 
@@ -450,6 +452,21 @@ pub(super) fn process_of(window: RawWindow) -> u32 {
     pid
 }
 
+/// The top left corner of a window.
+pub(super) fn corner_of(window: RawWindow) -> Result<(i32, i32), PlatformError> {
+    let mut rect = RawRect {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    // SAFETY: the API validates the handle; rect is writable.
+    if unsafe { GetWindowRect(window, &raw mut rect) } == 0 {
+        return Err(unavailable("the window is gone"));
+    }
+    Ok((rect.left, rect.top))
+}
+
 fn class_of(window: RawWindow) -> String {
     let mut class = [0_u16; 256];
     // SAFETY: the API validates the handle; class holds 256 writable units.
@@ -543,6 +560,10 @@ pub(super) struct Client {
     pub(super) single: IUIAutomationCacheRequest,
     /// One control's value.
     value: IUIAutomationCacheRequest,
+    /// Leads from a control to the ones it is in.
+    walker: IUIAutomationTreeWalker,
+    /// The same, with what apps hide as unimportant.
+    pub(super) raw: IUIAutomationTreeWalker,
     /// Matches only what is no password field.
     no_password: IUIAutomationCondition,
     /// Last, so that COM is left after every interface is gone.
@@ -579,8 +600,12 @@ impl Client {
             )?;
             subtree.SetTreeFilter(&shown)?;
             subtree.SetTreeScope(TreeScope_Subtree)?;
+            single.AddProperty(UIA_FrameworkIdPropertyId)?;
+            single.AddProperty(UIA_NativeWindowHandlePropertyId)?;
             let value = automation.CreateCacheRequest()?;
             value.AddProperty(UIA_ValueValuePropertyId)?;
+            let walker = automation.ControlViewWalker()?;
+            let raw = automation.RawViewWalker()?;
             let no_password = automation
                 .CreatePropertyCondition(UIA_IsPasswordPropertyId, &VARIANT::from(false))?;
             Ok(Self {
@@ -588,6 +613,8 @@ impl Client {
                 subtree,
                 single,
                 value,
+                walker,
+                raw,
                 no_password,
                 _apartment: apartment,
             })
@@ -621,9 +648,43 @@ impl Client {
         Ok(snapshot)
     }
 
+    /// The controls around this one, nearest first, each with its properties. An
+    /// app that does not answer ends it with an error.
+    pub(super) fn above(
+        &self,
+        element: &IUIAutomationElement,
+    ) -> impl Iterator<Item = windows::core::Result<IUIAutomationElement>> + '_ {
+        let up = |element: &IUIAutomationElement| {
+            // SAFETY: live interfaces; the result is a new element with its cache.
+            let parent = unsafe {
+                self.walker
+                    .GetParentElementBuildCache(element, &self.single)
+            };
+            match parent {
+                // Nothing above comes back as an error with a success code.
+                Err(error) if error.code().is_ok() => None,
+                parent => Some(parent),
+            }
+        };
+        std::iter::successors(up(element), move |last| up(last.as_ref().ok()?))
+    }
+
+    /// A control and what is in it now, on the screen, without values.
+    pub(super) fn inside(
+        &self,
+        element: &IUIAutomationElement,
+        key: &ControlKey,
+    ) -> windows::core::Result<Vec<ControlNode>> {
+        // SAFETY: live interfaces; the result is a new element with its cache.
+        let root = unsafe { element.BuildUpdatedCache(&self.subtree)? };
+        let mut part = Snapshot::default();
+        part.add(root, key.clone());
+        Ok(part.nodes)
+    }
+
     /// The text of a control already known to be no password field. The system
     /// checks that again in the same request that fetches the value.
-    fn value(&self, element: &IUIAutomationElement) -> Option<String> {
+    pub(super) fn value(&self, element: &IUIAutomationElement) -> Option<String> {
         // SAFETY: live interfaces; no match is an error and ends here.
         let found = unsafe {
             element.FindFirstBuildCache(TreeScope_Element, &self.no_password, &self.value)
@@ -744,10 +805,35 @@ fn children(element: &IUIAutomationElement) -> Vec<IUIAutomationElement> {
     }
 }
 
+/// A live control and the row it was read in.
+pub(super) struct Held {
+    pub(super) element: IUIAutomationElement,
+    pub(super) row: Option<Row>,
+}
+
 /// The window read last and its live controls.
 struct Known {
     window_id: String,
-    elements: HashMap<ControlKey, IUIAutomationElement>,
+    controls: HashMap<ControlKey, Held>,
+}
+
+/// Puts each live control together with its row.
+fn held(
+    nodes: &[ControlNode],
+    mut elements: HashMap<ControlKey, IUIAutomationElement>,
+    window: (i32, i32),
+    around: Option<&Row>,
+    others: &HashSet<Rc<str>>,
+    cut_off: bool,
+) -> HashMap<ControlKey, Held> {
+    nodes
+        .iter()
+        .zip(rows(nodes, window, around, others, cut_off))
+        .filter_map(|(node, row)| {
+            let element = elements.remove(&node.key)?;
+            Some((node.key.clone(), Held { element, row }))
+        })
+        .collect()
 }
 
 /// What the worker's thread keeps between jobs. The order matters: elements
@@ -777,16 +863,16 @@ impl Session {
         &self,
         window_id: &str,
         key: &ControlKey,
-    ) -> Result<(&Client, &IUIAutomationElement), PlatformError> {
+    ) -> Result<(&Client, &Held), PlatformError> {
         let known = self
             .known
             .as_ref()
             .filter(|known| known.window_id == window_id)
             .ok_or_else(|| unavailable("read the window again first"))?;
         known
-            .elements
+            .controls
             .get(key)
-            .and_then(|element| Some((self.client.as_ref()?, element)))
+            .and_then(|held| Some((self.client.as_ref()?, held)))
             .ok_or_else(|| unavailable("that control is gone"))
     }
 
@@ -794,6 +880,26 @@ impl Session {
     /// are read, for at most [`VALUE_TIME`]: a control beyond that has no value
     /// although it may show one. The log counts them.
     pub(super) fn read(
+        &mut self,
+        window_id: &str,
+        caller: &Caller,
+    ) -> Result<WindowControls, PlatformError> {
+        let read = self.read_all(window_id, caller);
+        if read.is_err() && !caller.gone() {
+            self.forget(window_id);
+        }
+        read
+    }
+
+    /// Drops what is known of a window that is gone or cannot be read.
+    fn forget(&mut self, window_id: &str) {
+        self.known = self
+            .known
+            .take()
+            .filter(|known| known.window_id != window_id);
+    }
+
+    fn read_all(
         &mut self,
         window_id: &str,
         caller: &Caller,
@@ -818,6 +924,12 @@ impl Session {
             truncated,
             ..
         } = snapshot;
+        let corner = corner_of(target.window)?;
+        let controls_read = held(&nodes, elements, corner, None, &HashSet::new(), truncated);
+        self.known = Some(Known {
+            window_id: target.id.clone(),
+            controls: controls_read,
+        });
         let read_ms = millis(started);
         tracing::info!(
             controls = nodes.len(),
@@ -826,11 +938,19 @@ impl Session {
             truncated,
             "window controls read"
         );
-        self.known = Some(Known {
-            window_id: target.id.clone(),
-            elements,
-        });
         Ok(controls(target, nodes, read_ms, truncated))
+    }
+
+    /// What the rows of the known window are called that `part` does not show.
+    fn labels_besides(&self, part: &[ControlNode]) -> HashSet<Rc<str>> {
+        let part: HashSet<&ControlKey> = part.iter().map(|node| &node.key).collect();
+        let known = self.known.iter().flat_map(|known| known.controls.values());
+        known
+            .filter_map(|held| held.row.as_ref())
+            .flat_map(Row::labels)
+            .filter(|(key, _)| !part.contains(key))
+            .map(|(_, label)| label)
+            .collect()
     }
 
     /// Reads one control and what is inside it, with the same limits on values.
@@ -839,11 +959,11 @@ impl Session {
         window_id: &str,
         key: &ControlKey,
     ) -> Result<WindowControls, PlatformError> {
-        let target = Target::open(window_id)?;
+        let target = Target::open(window_id).inspect_err(|_| self.forget(window_id))?;
         let started = Instant::now();
-        let (client, element) = self.control(window_id, key)?;
+        let (client, control) = self.control(window_id, key)?;
         // SAFETY: live interfaces; the result is a new element with its cache.
-        let root = unsafe { element.BuildUpdatedCache(&client.subtree) }
+        let root = unsafe { control.element.BuildUpdatedCache(&client.subtree) }
             .map_err(|error| failed("that control is gone", &error))?;
         let now = describe(&root).map_err(|error| failed("that control is gone", &error))?;
         if now.node.key.0.is_empty() && !fits(key, &now.node) {
@@ -855,6 +975,23 @@ impl Session {
             return Err(unavailable("that control is gone"));
         }
         part.read_values(client);
+        let corner = corner_of(target.window)?;
+        // What was read may belong to another item by now.
+        if let Some(around) = control.row.as_ref().and_then(|row| row.around(key)) {
+            client.same_row(&control.element, key, &around, corner)?;
+        }
+        let others = self.labels_besides(&part.nodes);
+        let controls_read = held(
+            &part.nodes,
+            part.elements,
+            corner,
+            control.row.as_ref(),
+            &others,
+            part.truncated,
+        );
+        if let Some(known) = self.known.as_mut() {
+            known.controls.extend(controls_read);
+        }
         let read_ms = millis(started);
         tracing::info!(
             controls = part.nodes.len(),
@@ -863,9 +1000,6 @@ impl Session {
             truncated = part.truncated,
             "part of a window read"
         );
-        if let Some(known) = self.known.as_mut() {
-            known.elements.extend(part.elements);
-        }
         Ok(controls(target, part.nodes, read_ms, part.truncated))
     }
 }
@@ -1221,5 +1355,27 @@ mod tests {
         for id in ["", "abc", "0", "-1", "4294967294"] {
             assert!(Target::open(id).is_err(), "{id}");
         }
+    }
+
+    #[test]
+    fn a_window_that_is_gone_is_forgotten() {
+        let session = || Session {
+            known: Some(Known {
+                window_id: "0".into(),
+                controls: HashMap::new(),
+            }),
+            ..Session::default()
+        };
+        let key = ControlKey(vec![1]);
+        let mut read = session();
+        assert!(read.read("0", &Caller::default()).is_err());
+        assert!(read.known.is_none());
+        let mut part = session();
+        assert!(part.read_part("0", &key).is_err());
+        assert!(part.known.is_none());
+        // Another window that is gone says nothing about this one.
+        let mut other = session();
+        assert!(other.read("1", &Caller::default()).is_err());
+        assert!(other.known.is_some());
     }
 }
