@@ -26,6 +26,11 @@ accessibility-sys = { version = "0.2", default-features = false }
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSGeometry"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSScreen", "NSWindow"] }
+# Text recognition, and the pictures it reads.
+objc2-vision = { version = "0.3.2", default-features = false, features = ["std"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std"] }
+# The volume of the default sound output.
+objc2-core-audio = { version = "0.3.2", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 proptest.workspace = true

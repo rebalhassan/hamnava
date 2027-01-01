@@ -1,22 +1,25 @@
 //! Safe wrappers over the Accessibility API. The only file with its `unsafe` calls.
 //!
 //! Every call here blocks on another process, so callers run it in
-//! `spawn_blocking` and never carry an [`Element`] out of that closure. Field
-//! contents (`AXValue`) are never requested.
+//! `spawn_blocking` or on the controls thread, and never carry an [`Element`]
+//! out of there. Nothing here asks for a field's contents (`AXValue`) unless the
+//! caller names it.
 use std::time::{Duration, Instant};
 
 use accessibility_sys::{
     kAXChildrenAttribute, kAXDescriptionAttribute, kAXErrorAPIDisabled,
-    kAXErrorAttributeUnsupported, kAXErrorNoValue, kAXErrorSuccess, kAXFocusedApplicationAttribute,
-    kAXPositionAttribute, kAXRaiseAction, kAXRoleAttribute, kAXSizeAttribute, kAXTitleAttribute,
-    kAXValueTypeCGPoint, kAXValueTypeCGSize, AXError, AXUIElementCopyAttributeValue,
+    kAXErrorAttributeUnsupported, kAXErrorFailure, kAXErrorNoValue, kAXErrorSuccess,
+    kAXFocusedApplicationAttribute, kAXPositionAttribute, kAXRaiseAction, kAXRoleAttribute,
+    kAXSizeAttribute, kAXTitleAttribute, kAXValueTypeAXError, kAXValueTypeCGPoint,
+    kAXValueTypeCGSize, AXError, AXUIElementCopyActionNames, AXUIElementCopyAttributeValue,
     AXUIElementCopyElementAtPosition, AXUIElementCopyMultipleAttributeValues,
     AXUIElementCreateApplication, AXUIElementCreateSystemWide, AXUIElementGetPid,
-    AXUIElementGetTypeID, AXUIElementPerformAction, AXUIElementRef, AXUIElementSetAttributeValue,
-    AXUIElementSetMessagingTimeout, AXValueGetTypeID, AXValueGetValue, AXValueRef, AXValueType,
+    AXUIElementGetTypeID, AXUIElementIsAttributeSettable, AXUIElementPerformAction, AXUIElementRef,
+    AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout, AXValueCreate, AXValueGetTypeID,
+    AXValueGetValue, AXValueRef, AXValueType,
 };
 use core_foundation::array::{CFArray, CFArrayRef};
-use core_foundation::base::{CFHash, CFType, CFTypeRef, TCFType};
+use core_foundation::base::{CFHash, CFNullGetTypeID, CFType, CFTypeRef, TCFType};
 use core_foundation::boolean::CFBoolean;
 use core_foundation::string::CFString;
 use hamnava_platform::PlatformError;
@@ -58,6 +61,27 @@ impl Frame {
     }
 }
 
+/// One attribute of a bulk read.
+#[derive(Debug)]
+pub enum Attribute {
+    /// The app gave a value.
+    Present(CFType),
+    /// The app says there is none.
+    Absent,
+    /// The app could not say.
+    Failed,
+}
+
+impl Attribute {
+    /// The value, if there is one.
+    pub const fn value(&self) -> Option<&CFType> {
+        match self {
+            Self::Present(value) => Some(value),
+            Self::Absent | Self::Failed => None,
+        }
+    }
+}
+
 /// What a tree walk reads from one element, in a single round trip.
 pub struct Node {
     pub role: Option<String>,
@@ -95,6 +119,11 @@ fn check(error: AXError) -> Result<(), PlatformError> {
     } else {
         Err(failed(error))
     }
+}
+
+/// Whether an app answers with this code that it has no such value.
+const fn absent(error: AXError) -> bool {
+    error == kAXErrorNoValue || error == kAXErrorAttributeUnsupported
 }
 
 fn unexpected() -> PlatformError {
@@ -192,7 +221,7 @@ impl Element {
         let error = unsafe {
             AXUIElementCopyAttributeValue(self.as_ref(), name.as_concrete_TypeRef(), &raw mut value)
         };
-        if error == kAXErrorNoValue || error == kAXErrorAttributeUnsupported {
+        if absent(error) {
             return Ok(None);
         }
         check(error)?;
@@ -232,25 +261,17 @@ impl Element {
         Ok(frame(position.as_ref(), size.as_ref()))
     }
 
-    /// Everything a tree walk needs, in one call to the app.
-    pub fn node(&self) -> Result<Node, PlatformError> {
+    /// Several attributes in one call to the app: one answer per name, in order.
+    pub fn many(&self, names: &[&str]) -> Result<Vec<Attribute>, PlatformError> {
         self.in_time()?;
-        let names = [
-            kAXRoleAttribute,
-            kAXTitleAttribute,
-            kAXDescriptionAttribute,
-            kAXPositionAttribute,
-            kAXSizeAttribute,
-            kAXChildrenAttribute,
-        ]
-        .map(CFString::new);
-        let names = CFArray::from_CFTypes(&names);
+        let wanted: Vec<_> = names.iter().map(|name| CFString::new(name)).collect();
+        let wanted = CFArray::from_CFTypes(&wanted);
         let mut values: CFArrayRef = std::ptr::null();
         // SAFETY: a live element and array of strings, and a valid place for the result.
         check(unsafe {
             AXUIElementCopyMultipleAttributeValues(
                 self.as_ref(),
-                names.as_concrete_TypeRef(),
+                wanted.as_concrete_TypeRef(),
                 0,
                 &raw mut values,
             )
@@ -260,17 +281,35 @@ impl Element {
         }
         // SAFETY: a successful copy returns a non-null array we now own.
         let values = items(&unsafe { CFArray::wrap_under_create_rule(values) });
-        // One value per name, in order; a missing one is an error object, which
-        // the type checks below turn into `None`.
+        if values.len() != names.len() {
+            return Err(unexpected());
+        }
+        Ok(values.into_iter().map(attribute).collect())
+    }
+
+    /// Everything a tree walk needs, in one call to the app.
+    pub fn node(&self) -> Result<Node, PlatformError> {
+        let values = self.many(&[
+            kAXRoleAttribute,
+            kAXTitleAttribute,
+            kAXDescriptionAttribute,
+            kAXPositionAttribute,
+            kAXSizeAttribute,
+            kAXChildrenAttribute,
+        ])?;
         let [role, title, description, position, size, children] = values.as_slice() else {
             return Err(unexpected());
         };
+        let text_of = |attribute: &Attribute| attribute.value().and_then(text);
         Ok(Node {
-            role: text(role),
-            title: text(title),
-            description: text(description),
-            frame: frame(Some(position), Some(size)),
-            children: elements(children, self.deadline),
+            role: text_of(role),
+            title: text_of(title),
+            description: text_of(description),
+            frame: frame(position.value(), size.value()),
+            children: children
+                .value()
+                .map(|value| elements(value, self.deadline))
+                .unwrap_or_default(),
         })
     }
 
@@ -308,24 +347,162 @@ impl Element {
     /// Asks the app to turn a boolean attribute on.
     pub fn set_true(&self, name: &str) -> Result<(), PlatformError> {
         self.in_time()?;
+        self.set_bool(name, true).map_err(failed)
+    }
+
+    /// Asks the app to turn a boolean attribute on or off.
+    pub fn set_bool(&self, name: &str, on: bool) -> Result<(), AXError> {
+        self.set(name, &CFBoolean::from(on).as_CFType())
+    }
+
+    /// Sends one value. The error is the raw code, or [`NOT_SENT`].
+    fn set(&self, name: &str, value: &CFType) -> Result<(), AXError> {
+        if self.expired() {
+            return Err(NOT_SENT);
+        }
         let name = CFString::new(name);
-        // SAFETY: a live element, string and boolean for the whole call.
-        check(unsafe {
+        // SAFETY: a live element, string and value for the whole call.
+        code(unsafe {
             AXUIElementSetAttributeValue(
                 self.as_ref(),
                 name.as_concrete_TypeRef(),
-                CFBoolean::true_value().as_CFTypeRef(),
+                value.as_CFTypeRef(),
             )
         })
+    }
+
+    /// Does one action, once. The error is the raw code, or [`NOT_SENT`]: some
+    /// codes do not mean that nothing happened, and the caller has to know.
+    pub fn perform(&self, action: &str) -> Result<(), AXError> {
+        if self.expired() {
+            return Err(NOT_SENT);
+        }
+        let action = CFString::new(action);
+        // SAFETY: a live element and string for the whole call.
+        code(unsafe { AXUIElementPerformAction(self.as_ref(), action.as_concrete_TypeRef()) })
     }
 
     /// Asks the app to bring this window in front of its others.
     pub fn raise(&self) -> Result<(), PlatformError> {
         self.in_time()?;
-        let action = CFString::new(kAXRaiseAction);
-        // SAFETY: a live element and string for the whole call.
-        check(unsafe { AXUIElementPerformAction(self.as_ref(), action.as_concrete_TypeRef()) })
+        self.perform(kAXRaiseAction).map_err(failed)
     }
+}
+
+// The control map and the system commands are the callers.
+#[allow(dead_code)]
+impl Element {
+    /// The same element, ready for new calls: they fail after `deadline`, and
+    /// each may wait `timeout` for the app. The timeout also holds for the
+    /// element this was made from, because both are one object to macOS.
+    pub fn until(&self, deadline: Instant, timeout: Duration) -> Result<Self, PlatformError> {
+        let element = Self {
+            raw: self.raw.clone(),
+            deadline,
+        };
+        // SAFETY: a live element, whose type was checked when it was adopted.
+        check(unsafe { AXUIElementSetMessagingTimeout(element.as_ref(), timeout.as_secs_f32()) })?;
+        Ok(element)
+    }
+
+    /// Whether the app lets others change this attribute.
+    pub fn settable(&self, name: &str) -> Result<bool, PlatformError> {
+        self.in_time()?;
+        let name = CFString::new(name);
+        let mut settable = 0;
+        // SAFETY: a live element and string, and a valid place for the result.
+        let error = unsafe {
+            AXUIElementIsAttributeSettable(
+                self.as_ref(),
+                name.as_concrete_TypeRef(),
+                &raw mut settable,
+            )
+        };
+        if absent(error) {
+            return Ok(false);
+        }
+        check(error)?;
+        Ok(settable != 0)
+    }
+
+    /// Asks the app to replace a text attribute.
+    pub fn set_text(&self, name: &str, text: &str) -> Result<(), AXError> {
+        self.set(name, &CFString::new(text).as_CFType())
+    }
+
+    /// Asks the app to move and resize this window. The size goes first and
+    /// last: macOS limits it to the screen the window is on at that moment.
+    pub fn set_frame(&self, frame: Frame) -> Result<(), PlatformError> {
+        self.in_time()?;
+        let position = pack([frame.x, frame.y], kAXValueTypeCGPoint)?;
+        let size = pack([frame.w, frame.h], kAXValueTypeCGSize)?;
+        self.set(kAXSizeAttribute, &size).map_err(failed)?;
+        self.set(kAXPositionAttribute, &position).map_err(failed)?;
+        self.set(kAXSizeAttribute, &size).map_err(failed)
+    }
+
+    /// The names of the actions this element offers.
+    pub fn actions(&self) -> Result<Vec<String>, PlatformError> {
+        self.in_time()?;
+        let mut names: CFArrayRef = std::ptr::null();
+        // SAFETY: a live element and a valid place for the result.
+        let error = unsafe { AXUIElementCopyActionNames(self.as_ref(), &raw mut names) };
+        if absent(error) {
+            return Ok(Vec::new());
+        }
+        check(error)?;
+        if names.is_null() {
+            return Ok(Vec::new());
+        }
+        // SAFETY: a successful copy returns a non-null array we now own.
+        let names = items(&unsafe { CFArray::wrap_under_create_rule(names) });
+        Ok(names.iter().filter_map(text).collect())
+    }
+}
+
+/// What a call returns when its time was up before it began, so nothing was
+/// sent. Never `kAXErrorCannotComplete`, which can follow an action that ran.
+const NOT_SENT: AXError = kAXErrorFailure;
+
+const fn code(error: AXError) -> Result<(), AXError> {
+    if error == kAXErrorSuccess {
+        Ok(())
+    } else {
+        Err(error)
+    }
+}
+
+/// Sorts one value of a bulk read. In place of a value it could not give, macOS
+/// puts an `AXValue` that holds the error code.
+fn attribute(value: CFType) -> Attribute {
+    // SAFETY: takes no arguments and returns a constant.
+    if value.type_of() == unsafe { CFNullGetTypeID() } {
+        return Attribute::Absent;
+    }
+    match error_in(&value) {
+        Some(error) if absent(error) => Attribute::Absent,
+        Some(_) => Attribute::Failed,
+        None => Attribute::Present(value),
+    }
+}
+
+/// The error code in an `AXValue`, if it holds one.
+fn error_in(value: &CFType) -> Option<AXError> {
+    // SAFETY: takes no arguments and returns a constant.
+    if value.type_of() != unsafe { AXValueGetTypeID() } {
+        return None;
+    }
+    let mut error = kAXErrorSuccess;
+    // SAFETY: the type was checked; macOS writes only when the value holds an
+    // error code, which has the size and layout of `error`.
+    let ok = unsafe {
+        AXValueGetValue(
+            value.as_CFTypeRef() as AXValueRef,
+            kAXValueTypeAXError,
+            (&raw mut error).cast(),
+        )
+    };
+    ok.then_some(error)
 }
 
 fn text(value: &CFType) -> Option<String> {
@@ -362,6 +539,19 @@ fn frame(position: Option<&CFType>, size: Option<&CFType>) -> Option<Frame> {
     Some(Frame { x, y, w, h })
 }
 
+/// The reverse of [`pair`].
+fn pack(pair: [f64; 2], kind: AXValueType) -> Result<CFType, PlatformError> {
+    debug_assert!(kind == kAXValueTypeCGPoint || kind == kAXValueTypeCGSize);
+    // SAFETY: both kinds have exactly the size and layout of `pair`, which macOS
+    // copies during the call.
+    let value = unsafe { AXValueCreate(kind, pair.as_ptr().cast()) };
+    if value.is_null() {
+        return Err(unexpected());
+    }
+    // SAFETY: a created, non-null object that we now own.
+    Ok(unsafe { CFType::wrap_under_create_rule(value as CFTypeRef) })
+}
+
 /// Unpacks a `CGPoint` or `CGSize`, both of which are two doubles.
 fn pair(value: &CFType, kind: AXValueType) -> Option<[f64; 2]> {
     debug_assert!(kind == kAXValueTypeCGPoint || kind == kAXValueTypeCGSize);
@@ -385,4 +575,83 @@ fn pair(value: &CFType, kind: AXValueType) -> Option<[f64; 2]> {
 /// A deadline this far from now.
 pub fn within(budget: Duration) -> Instant {
     Instant::now() + budget
+}
+
+#[cfg(test)]
+mod tests {
+    use accessibility_sys::{kAXErrorCannotComplete, kAXErrorInvalidUIElement, kAXPressAction};
+    use core_foundation::base::kCFNull;
+
+    use super::*;
+
+    /// What macOS puts in the place of a value it could not give.
+    fn error_value(error: AXError) -> CFType {
+        // SAFETY: macOS copies the code during the call, and the created object
+        // is ours.
+        unsafe {
+            let value = AXValueCreate(kAXValueTypeAXError, (&raw const error).cast());
+            assert!(!value.is_null());
+            CFType::wrap_under_create_rule(value as CFTypeRef)
+        }
+    }
+
+    #[test]
+    fn a_missing_attribute_is_absent_and_a_failed_one_is_not() {
+        for missing in [kAXErrorNoValue, kAXErrorAttributeUnsupported] {
+            let read = attribute(error_value(missing));
+            assert!(matches!(read, Attribute::Absent), "{missing}");
+        }
+        // SAFETY: a constant object that lives as long as the process.
+        let null = unsafe { CFType::wrap_under_get_rule(kCFNull.cast()) };
+        assert!(matches!(attribute(null), Attribute::Absent));
+        for failure in [
+            kAXErrorCannotComplete,
+            kAXErrorFailure,
+            kAXErrorInvalidUIElement,
+        ] {
+            let read = attribute(error_value(failure));
+            assert!(matches!(read, Attribute::Failed), "{failure}");
+        }
+    }
+
+    #[test]
+    fn a_value_is_present_whatever_its_type() {
+        let name = attribute(CFString::new("").as_CFType());
+        assert_eq!(name.value().and_then(text).as_deref(), Some(""));
+        let off = attribute(CFBoolean::false_value().as_CFType());
+        assert!(matches!(off, Attribute::Present(_)));
+        let place = attribute(pack([1.5, -2.0], kAXValueTypeCGPoint).unwrap());
+        assert!(matches!(place, Attribute::Present(_)));
+    }
+
+    #[test]
+    fn a_packed_frame_reads_back() {
+        let position = pack([-1920.0, 25.5], kAXValueTypeCGPoint).unwrap();
+        let size = pack([800.0, 600.0], kAXValueTypeCGSize).unwrap();
+        let expected = Frame {
+            x: -1920.0,
+            y: 25.5,
+            w: 800.0,
+            h: 600.0,
+        };
+        assert_eq!(frame(Some(&position), Some(&size)), Some(expected));
+        // A size is no position.
+        assert_eq!(frame(Some(&size), Some(&size)), None);
+    }
+
+    #[test]
+    fn nothing_is_sent_once_the_time_is_up() {
+        // Not an element: a call that reached macOS would be a test failure.
+        let late = Element {
+            raw: CFString::new("").as_CFType(),
+            deadline: Instant::now(),
+        };
+        assert_eq!(late.perform(kAXPressAction), Err(NOT_SENT));
+        assert_eq!(late.set_text("AXValue", "x"), Err(NOT_SENT));
+        assert_eq!(late.set_bool("AXFocused", true), Err(NOT_SENT));
+        assert_ne!(NOT_SENT, kAXErrorCannotComplete);
+        assert!(late.many(&[kAXRoleAttribute]).is_err());
+        assert!(late.settable("AXValue").is_err());
+        assert!(late.actions().is_err());
+    }
 }

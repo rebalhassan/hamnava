@@ -22,6 +22,14 @@ mod pointer;
 #[cfg(target_os = "macos")]
 mod windows_list;
 
+// Not offered yet: `controls()` and `system()` still return `None`.
+#[allow(dead_code)]
+mod controls;
+#[allow(dead_code)]
+mod system;
+#[allow(dead_code)]
+mod text;
+
 // Partly gated: off macOS only their tests use the pure half.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod elements;
