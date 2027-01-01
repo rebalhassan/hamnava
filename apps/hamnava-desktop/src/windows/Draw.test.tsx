@@ -215,3 +215,24 @@ it("a pointer glides from the previous pointer to the next spot", async () => {
   // 50% of a 3840 px wide monitor further right: it starts 1920 px to the left.
   expect(glide?.style.getPropertyValue("--from-x")).toBe("-1920px");
 });
+
+// The release CSP blocks inline styles, so the glide must not depend on one.
+it("installs the pointer route without an inline style", async () => {
+  const sheets: string[] = [];
+  vi.stubGlobal("CSSStyleSheet", class { replaceSync(css: string): void { sheets.push(css); } });
+  Object.defineProperty(document, "adoptedStyleSheets", { configurable: true, writable: true, value: [] });
+  try {
+    const shapes = [{ kind: "click", points: [[5000, 5000]], text: "" }];
+    const { container } = render(<Draw />);
+    await send(payload(1, { shapes }));
+    await send(payload(2, { shapes }));
+    expect(container.querySelector("style")).toBeNull();
+    expect(sheets[sheets.length - 1]).toContain("@keyframes draw-route-2");
+    expect(sheets[sheets.length - 1]).toContain("scale(0.82)");
+    expect(document.adoptedStyleSheets).toHaveLength(1);
+  } finally {
+    cleanup();
+    Reflect.deleteProperty(document, "adoptedStyleSheets");
+    vi.unstubAllGlobals();
+  }
+});

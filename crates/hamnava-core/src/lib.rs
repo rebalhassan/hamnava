@@ -49,7 +49,7 @@ pub use event::{
 };
 pub use fsm::{transition, AgentState, InvalidTransition, SessionState, TransitionEvent};
 pub use hamnava_agent::teamwork::WorkerId;
-pub use hamnava_agent::{CanvasMode, CanvasSize};
+pub use hamnava_agent::{CanvasMode, CanvasSize, ShapeKind};
 pub use hamnava_audio::{ModelId, VoiceConfig, VoiceMode};
 pub use prompt::with_conversation;
 pub use reply::{CompletedReply, PointCue, ReplyLifecycle, ReplySegment};

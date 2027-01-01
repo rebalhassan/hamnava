@@ -10,6 +10,7 @@ pub mod files_commands;
 mod mcp_runtime;
 pub mod model_setup;
 pub mod permission_commands;
+pub mod stage_commands;
 pub mod threads;
 pub mod tts_commands;
 pub mod voice_commands;

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { toast } from "sonner";
 import {
   getConfig,
@@ -18,6 +19,7 @@ import {
 } from "../bridge/coreCommands";
 import {
   BrainIcon,
+  CheckIcon,
   FolderIcon,
   MessagesSquareIcon,
   KeyboardIcon,
@@ -48,7 +50,11 @@ import { PrivacySection } from "./settings/PrivacySection";
 import { PromptSection } from "./settings/PromptSection";
 import { ProviderSection } from "./settings/ProviderSection";
 import { VoiceSection } from "./settings/VoiceSection";
-import { markWelcomed, Welcome, welcomed } from "./settings/Welcome";
+import { Guide, type ModelCheck } from "./settings/Guide";
+import { checkModel } from "./settings/checkModel";
+import { creditsDisable } from "../bridge/accountCommands";
+import { stageOpen } from "../bridge/stageCommands";
+import { loadProgress, markWelcomed, PAGE, saveProgress, START, welcomed, type Finished, type Progress, type Stop } from "../guide/progress";
 import type { AppConfig } from "../types/core";
 
 /** One Explorer-style nav pane holds every page, grouped (design/DESIGN-SYSTEM.md). */
@@ -126,11 +132,19 @@ export function Settings(): JSX.Element {
   const [hotkeys, setHotkeys] = useState<Hotkeys | null>(null);
   const [voice, setVoice] = useState<VoiceStatus | null>(null);
   const [setupPending, setSetupPending] = useState(false);
-  const [showWelcome, setShowWelcome] = useState(() => !welcomed());
-  const dismissWelcome = (): void => {
-    markWelcomed();
-    setShowWelcome(false);
-  };
+  const [guide, setGuide] = useState<Progress | null>(() => (welcomed() ? null : loadProgress()));
+  const [modelCheck, setModelCheck] = useState<ModelCheck>({ state: "idle" });
+  // Counts up on every check and step, so a slow answer never lands on a later step.
+  const checkRun = useRef(0);
+  // With nothing saved yet this window starts hidden, to leave the screen to the Duet.
+  useEffect(() => {
+    if (!welcomed()) return;
+    try {
+      void getCurrentWindow().show().catch(() => undefined);
+    } catch {
+      // Not running inside Tauri.
+    }
+  }, []);
   const setupGuard = useRef(false);
   const [view, setView] = useState<View>(() => locationTarget().view);
   const [section, setSection] = useState<SectionId>(
@@ -326,6 +340,12 @@ export function Settings(): JSX.Element {
       toast.success("Saved");
       setHotkeys(await hotkeyStatus());
       await refreshVoice();
+      if (guide?.stop === "key" || guide?.stop === "local") {
+        const run = ++checkRun.current;
+        setModelCheck({ state: "checking" });
+        const result = await checkModel(saved);
+        if (run === checkRun.current) setModelCheck(result);
+      }
     } catch (err) {
       const text =
         errorText(err) ?? "Couldn't save. Is the system keychain unlocked?";
@@ -369,6 +389,48 @@ export function Settings(): JSX.Element {
     }
   };
 
+  const goTo = (stop: Stop, finished?: Finished): void => {
+    if (!guide) return;
+    const next = {
+      stop,
+      finished: finished && !guide.finished.includes(finished) ? [...guide.finished, finished] : guide.finished,
+    };
+    saveProgress(next);
+    setGuide(next);
+    checkRun.current += 1;
+    setModelCheck({ state: "idle" });
+    const page = PAGE[stop];
+    if (page) openPage(page);
+  };
+  const chooseWay = (way: "credits" | "key" | "local"): void => {
+    if (way !== "credits") {
+      // Starter credits would go on answering instead of the chosen provider.
+      if (config?.provider.credits_enabled) void creditsDisable().then(syncCredits).catch(() => undefined);
+      if (way === "local") patchProvider({ active: "ollama" });
+      else if (active === "ollama") patchProvider({ active: "anthropic" });
+    }
+    goTo(way);
+  };
+  const finishGuide = (): void => {
+    markWelcomed();
+    setGuide(null);
+  };
+  const replay = (): void => {
+    stageOpen()
+      .then((opened) => {
+        if (!opened) return;
+        // Once the stage covers this window; before that the pet would point through it.
+        const begin = (): void => {
+          checkRun.current += 1;
+          setModelCheck({ state: "idle" });
+          setGuide(START);
+          openPage("provider");
+        };
+        window.addEventListener("blur", begin, { once: true });
+      })
+      .catch(() => toast.error("Could not play the welcome."));
+  };
+
   return (
     <Tabs
       orientation="vertical"
@@ -402,6 +464,7 @@ export function Settings(): JSX.Element {
                   <Icon className="size-3" aria-hidden />
                 </span>
                 {label}
+                {guide?.finished.some((done) => done === id) && <CheckIcon className="ml-auto size-3.5 text-success" aria-hidden />}
               </TabsTrigger>
             </div>
           ))}
@@ -417,6 +480,26 @@ export function Settings(): JSX.Element {
           </div>
         ) : (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            {guide && config && (
+              <Guide
+                progress={guide}
+                page={page}
+                credits={config.provider.credits_enabled}
+                unsaved={
+                  guide.stop === "local"
+                    ? config.provider.ollama.model !== loaded.current?.provider.ollama.model
+                    : apiKey.trim().length > 0
+                }
+                check={modelCheck}
+                voice={voice}
+                hotkeys={hotkeys}
+                onGo={goTo}
+                onChoose={chooseWay}
+                onDownload={(model) => void setup(() => voiceModelDownload(model))}
+                onDecline={() => void setup(voiceSetupDecline)}
+                onFinish={finishGuide}
+              />
+            )}
             <div className="min-h-0 flex-1 overflow-y-auto px-8 py-7">
               <div key={section} className="w-full max-w-[640px] animate-[fade-in_140ms_ease-out]">
                 {!config ? (
@@ -430,16 +513,6 @@ export function Settings(): JSX.Element {
                 ) : section === "provider" ? (
                   <>
                     <PermissionsSection />
-                    {showWelcome && (
-                      <Welcome
-                        hotkeys={hotkeys}
-                        voice={voice}
-                        onDownload={(model) => void setup(() => voiceModelDownload(model))}
-                        onCancel={() => void setup(voiceModelDownloadCancel)}
-                        onDecline={() => void setup(voiceSetupDecline)}
-                        onDismiss={dismissWelcome}
-                      />
-                    )}
                     <AccountSettings onChange={syncCredits} />
                     <ProviderSection
                       config={config}
@@ -456,6 +529,7 @@ export function Settings(): JSX.Element {
                     config={config}
                     hotkeys={hotkeys}
                     onChange={setLocalConfig}
+                    onReplay={replay}
                   />
                 ) : section === "privacy" ? (
                   <PrivacySection />
@@ -517,6 +591,7 @@ export function Settings(): JSX.Element {
               </p>
               <Button
                 type="button"
+                data-guide="save"
                 disabled={saving || !config}
                 onClick={() => void onSave()}
               >

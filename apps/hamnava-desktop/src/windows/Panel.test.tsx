@@ -421,3 +421,35 @@ it("keeps the pet on screen with green bars under it while dictating", async () 
   await act(async () => event("dictation-status", { generation: 1, status: "idle" }));
   expect(document.querySelector(".sound-bars")).toBeNull();
 });
+
+it("opens the Duet on a first launch, and only setup once it has played", async () => {
+  const called = (name: string) => ipc.invoke.mock.calls.filter(([each]) => each === name).length;
+  const native = ipc.invoke.getMockImplementation();
+  let opened = true;
+  ipc.invoke.mockImplementation(async (name: string, args?: unknown) =>
+    name === "stage_open" ? opened : native?.(name, args));
+  localStorage.removeItem("hamnava.welcomed");
+  localStorage.removeItem("hamnava.duet");
+  await mount();
+  expect(called("stage_open")).toBe(1);
+  expect(called("open_settings")).toBe(0);
+  cleanup();
+
+  // No stage on this system: straight to setup.
+  opened = false;
+  await mount();
+  await waitFor(() => expect(called("open_settings")).toBe(1));
+  cleanup();
+
+  localStorage.setItem("hamnava.duet", "1");
+  await mount();
+  await waitFor(() => expect(called("open_settings")).toBe(2));
+  expect(called("stage_open")).toBe(2);
+  cleanup();
+
+  localStorage.setItem("hamnava.welcomed", "1");
+  await mount();
+  expect(called("open_settings")).toBe(2);
+  expect(called("stage_open")).toBe(2);
+  localStorage.clear();
+});

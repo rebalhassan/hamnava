@@ -24,6 +24,19 @@ function matchingCustomPreset(
   return null;
 }
 
+/** Asks the saved provider for its models, which shows that its key and address work.
+ * Null where the list proves nothing: there is none, or it is open to anyone. */
+export async function fetchSavedModels(config: AppConfig): Promise<string[] | null> {
+  const { active, ollama, openai_compat, custom_api } = config.provider;
+  if (active === "custom_api") {
+    const preset = matchingCustomPreset(custom_api);
+    return preset ? fetchProviderModels(active, custom_api?.endpoint ?? "", customApiPreset(preset)) : null;
+  }
+  if (active === "open_ai_compat" && openai_compat.base_url.includes("openrouter.ai")) return null;
+  const endpoint = active === "ollama" ? ollama.endpoint : active === "open_ai_compat" ? openai_compat.base_url : "";
+  return fetchProviderModels(active, endpoint);
+}
+
 /** Shared discovery and synthetic screenshot verification for provider model pickers. */
 export function useProviderModelSetup(
   config: AppConfig,

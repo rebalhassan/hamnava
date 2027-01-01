@@ -58,7 +58,7 @@ fixed `code` field: `tracing::warn!(code = "short_name", %err, "…")`.
 
 ## The user's choice
 
-On by default, disclosed on the first-run card and switched under Settings →
+On by default, disclosed at the first step of setup and switched under Settings →
 Privacy. Turning it off drops anything unsent and deletes the id; turning it
 back on makes a new one. State lives in `telemetry/` in Hamnava's local data
 directory, not in `config.toml`.

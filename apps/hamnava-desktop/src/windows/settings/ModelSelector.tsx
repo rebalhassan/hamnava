@@ -147,6 +147,7 @@ export function ModelSelector({
     <Field
       label={label}
       htmlFor={id}
+      guide={id}
       hint={
         !ready
           ? "Set up the provider and credentials before fetching models."
