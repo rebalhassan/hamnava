@@ -4,7 +4,7 @@ use crate::tool::{ToolCall, FILE_AND_WEB_TOOLS};
 
 /// Built-in tools an unattended main run may not use: everything that
 /// touches, reads or draws on the screen, and the clipboard.
-const UNATTENDED_DENIED: [&str; 18] = [
+const UNATTENDED_DENIED: [&str; 22] = [
     "observe",
     "move_pointer",
     "click",
@@ -23,6 +23,10 @@ const UNATTENDED_DENIED: [&str; 18] = [
     "canvas",
     "open_canvas",
     "canvas_assets",
+    "find_control",
+    "show_part",
+    "use_control",
+    "wait_for",
 ];
 
 /// Tools only a worker has: the main agent manages workers, it is not one.
@@ -69,6 +73,9 @@ impl AgentRole {
                             | ToolCall::CanvasAssets { .. }
                             | ToolCall::ReadClipboard
                             | ToolCall::WriteClipboard { .. }
+                            | ToolCall::FindControl { .. }
+                            | ToolCall::ShowPart { .. }
+                            | ToolCall::WaitFor { .. }
                     )
             }
             Self::Worker => {
@@ -131,6 +138,10 @@ mod tests {
             "draw",
             "canvas",
             "canvas_assets",
+            "find_control",
+            "show_part",
+            "use_control",
+            "wait_for",
             "ask_user",
             "remember",
             "done",
@@ -155,6 +166,10 @@ mod tests {
             "draw",
             "canvas",
             "read_clipboard",
+            "find_control",
+            "show_part",
+            "use_control",
+            "wait_for",
         ] {
             assert!(!AgentRole::MainUnattended.allows_name(name), "{name}");
         }
@@ -171,5 +186,29 @@ mod tests {
             .collect();
         assert!(names.contains(&"recall".to_string()));
         assert!(!names.contains(&"click".to_string()));
+    }
+
+    #[test]
+    fn only_an_attended_main_run_may_call_the_control_tools() {
+        use crate::tool::{ControlAction, ControlState};
+        for call in [
+            ToolCall::FindControl { query: "a".into() },
+            ToolCall::ShowPart { id: None },
+            ToolCall::UseControl {
+                target: "#1".into(),
+                action: ControlAction::Press,
+                text: None,
+            },
+            ToolCall::WaitFor {
+                target: "#1".into(),
+                state: ControlState::Gone,
+                text: None,
+                timeout_ms: None,
+            },
+        ] {
+            assert!(AgentRole::Main.allows(&call), "{}", call.name());
+            assert!(!AgentRole::MainUnattended.allows(&call), "{}", call.name());
+            assert!(!AgentRole::Worker.allows(&call), "{}", call.name());
+        }
     }
 }

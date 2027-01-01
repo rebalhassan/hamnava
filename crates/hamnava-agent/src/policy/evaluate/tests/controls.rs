@@ -1,0 +1,109 @@
+//! Policy for using the controls of other apps.
+use super::*;
+use crate::tool::{ControlAction, ControlState};
+
+fn use_control(target: &str, action: ControlAction, text: Option<&str>) -> ToolCall {
+    ToolCall::UseControl {
+        target: target.into(),
+        action,
+        text: text.map(Into::into),
+    }
+}
+
+fn rule_of(decision: PolicyDecision) -> Option<String> {
+    match decision {
+        PolicyDecision::Blocked { rule_id, .. } => rule_id,
+        other => panic!("expected Blocked, got {other:?}"),
+    }
+}
+
+fn summary_of(call: &ToolCall, ctx: &PolicyContext) -> String {
+    match evaluate(call, ctx, &file()) {
+        PolicyDecision::Confirm { summary, .. } => summary,
+        other => panic!("expected Confirm, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_secret_is_refused_in_a_fill() {
+    let secret = "sk-ANTAPIKEY1234567890abcdef";
+    let fill = use_control("Key edit", ControlAction::Fill, Some(secret));
+    let mut ctx = base_ctx();
+    for approved in [false, true] {
+        ctx.builtin_auto_approved = approved;
+        assert_eq!(
+            rule_of(evaluate(&fill, &ctx, &file())).as_deref(),
+            Some("block-secret-text")
+        );
+    }
+    let plain = use_control("Name edit", ControlAction::Fill, Some("notes.txt"));
+    assert_eq!(evaluate(&plain, &ctx, &file()), PolicyDecision::Auto);
+}
+
+#[test]
+fn using_a_control_asks_and_looking_does_not() {
+    let ctx = base_ctx();
+    summary_of(&use_control("#1", ControlAction::Press, None), &ctx);
+    for call in [
+        ToolCall::FindControl { query: "a".into() },
+        ToolCall::ShowPart { id: None },
+        ToolCall::WaitFor {
+            target: "#1".into(),
+            state: ControlState::Gone,
+            text: None,
+            timeout_ms: None,
+        },
+    ] {
+        assert_eq!(evaluate(&call, &ctx, &file()), PolicyDecision::Auto);
+    }
+}
+
+#[test]
+fn using_a_control_keeps_the_click_limit_and_the_lock_screen_block() {
+    let press = use_control("#1", ControlAction::Press, None);
+    let mut ctx = base_ctx();
+    ctx.builtin_auto_approved = true;
+    ctx.session_clicks_last_second = 6;
+    assert_eq!(
+        rule_of(evaluate(&press, &ctx, &file())).as_deref(),
+        Some("rate-limit-clicks")
+    );
+    ctx.session_clicks_last_second = 0;
+    ctx.foreground.as_mut().unwrap().title = Some("Screen Lock".into());
+    assert_eq!(
+        rule_of(evaluate(&press, &ctx, &file())).as_deref(),
+        Some("block-privileged-foreground")
+    );
+}
+
+#[test]
+fn the_card_says_what_using_a_control_does() {
+    let ctx = base_ctx();
+    for (target, action, expected) in [
+        ("Save button", ControlAction::Press, "Press Save button"),
+        ("File name", ControlAction::Fill, "Fill File name"),
+        ("#63", ControlAction::Press, "Press a control"),
+        ("Dark\nmode", ControlAction::Toggle, "Toggle Dark mode"),
+    ] {
+        let text = (action == ControlAction::Fill).then_some("private words");
+        assert_eq!(
+            summary_of(&use_control(target, action, text), &ctx),
+            expected
+        );
+    }
+    let long = use_control(&"界".repeat(200), ControlAction::Press, None);
+    assert!(summary_of(&long, &ctx).chars().count() <= 80);
+}
+
+#[test]
+fn the_card_says_it_on_every_path_that_asks() {
+    let press = use_control("Save button", ControlAction::Press, None);
+    // Always allowed in Settings, but this session has no permission yet.
+    let mut ctx = base_ctx();
+    ctx.builtin_auto_approved = true;
+    ctx.builtin_ask_required = true;
+    assert_eq!(summary_of(&press, &ctx), "Press Save button");
+    ctx.builtin_ask_required = false;
+    ctx.pointer_tracking_available = false;
+    assert!(summary_of(&press, &ctx).starts_with("Press Save button"));
+}

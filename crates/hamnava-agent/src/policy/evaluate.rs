@@ -3,7 +3,7 @@ use crate::chord::canonical_chord;
 use crate::error::AgentError;
 use crate::policy::rules::{MatchPredicate, PolicyFile, Rule, RuleAction};
 use crate::policy::{PolicyContext, PolicyDecision, RiskLevel};
-use crate::tool::ToolCall;
+use crate::tool::{ControlAction, ToolCall};
 
 /// Known secret-shaped substrings, mirroring the redaction pattern set
 /// used by `hamnava-memory` (SEC-44 sibling check). Kept local and small
@@ -92,7 +92,11 @@ fn matches_predicate(m: &MatchPredicate, call: &ToolCall, ctx: &PolicyContext) -
         }
     }
     if m.text_matches_secret_pattern == Some(true) {
-        let ToolCall::TypeText { text } = call else {
+        let (ToolCall::TypeText { text }
+        | ToolCall::UseControl {
+            text: Some(text), ..
+        }) = call
+        else {
             return false;
         };
         if !looks_like_secret(text) {
@@ -200,6 +204,42 @@ fn file_default(call: &ToolCall, ctx: &PolicyContext) -> Option<PolicyDecision> 
     Some(decision)
 }
 
+/// Characters of a control's name shown on the permission card.
+const MAX_SUMMARY_NAME: usize = 60;
+
+/// What a call does, in words for the permission card: one short line.
+/// `None` for the tools whose card names the tool.
+fn action_words(call: &ToolCall) -> Option<String> {
+    let ToolCall::UseControl { target, action, .. } = call else {
+        return None;
+    };
+    let verb = match action {
+        ControlAction::Press => "Press",
+        ControlAction::Fill => "Fill",
+        ControlAction::Toggle => "Toggle",
+        ControlAction::Select => "Select",
+        ControlAction::Expand => "Expand",
+        ControlAction::Collapse => "Collapse",
+        ControlAction::Focus => "Focus",
+    };
+    Some(format!("{verb} {}", control_name(target)))
+}
+
+/// A control's name on one short line; a number means nothing to the user.
+fn control_name(target: &str) -> String {
+    let name = target.split_whitespace().collect::<Vec<_>>().join(" ");
+    let number = name.strip_prefix('#');
+    if number.is_some_and(|digits| digits.chars().all(|c| c.is_ascii_digit())) {
+        return "a control".into();
+    }
+    let mut chars = name.chars();
+    let mut short: String = chars.by_ref().take(MAX_SUMMARY_NAME).collect();
+    if chars.next().is_some() {
+        short.push('…');
+    }
+    short
+}
+
 fn default_for_tool(call: &ToolCall, ctx: &PolicyContext, file: &PolicyFile) -> PolicyDecision {
     if let ToolCall::Mcp { server, tool, .. } = call {
         return PolicyDecision::Confirm {
@@ -217,7 +257,7 @@ fn default_for_tool(call: &ToolCall, ctx: &PolicyContext, file: &PolicyFile) -> 
             summary: match call {
                 // Name the chord so the user is never approving blind.
                 ToolCall::PressKeys { chord } => format!("Press {chord}"),
-                _ => format!("Run {}", call.name()),
+                _ => action_words(call).unwrap_or_else(|| format!("Run {}", call.name())),
             },
             risk: RiskLevel::Low,
             rule_id: None,
@@ -285,7 +325,7 @@ pub fn evaluate(call: &ToolCall, ctx: &PolicyContext, file: &PolicyFile) -> Poli
     }
     if ctx.builtin_ask_required && matches!(base, PolicyDecision::Auto) {
         return PolicyDecision::Confirm {
-            summary: format!("Run {}", call.name()),
+            summary: action_words(call).unwrap_or_else(|| format!("Run {}", call.name())),
             risk: RiskLevel::Low,
             rule_id: None,
         };
@@ -297,7 +337,10 @@ pub fn evaluate(call: &ToolCall, ctx: &PolicyContext, file: &PolicyFile) -> Poli
         && matches!(base, PolicyDecision::Auto)
     {
         return PolicyDecision::Confirm {
-            summary: format!("Confirm {} (no pointer tracking available)", call.name()),
+            summary: format!(
+                "{} (no pointer tracking available)",
+                action_words(call).unwrap_or_else(|| format!("Confirm {}", call.name()))
+            ),
             risk: RiskLevel::Medium,
             rule_id: None,
         };
@@ -345,6 +388,7 @@ mod tests {
     use crate::tool::{ClickButton, ClickCount, ToolCall};
     use hamnava_platform::ForegroundWindowInfo;
 
+    mod controls;
     mod stage2_tools;
 
     #[test]

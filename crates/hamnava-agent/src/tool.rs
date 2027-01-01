@@ -9,7 +9,7 @@ use crate::teamwork::{
 };
 
 /// Names of the built-in tools exposed to the planner.
-pub const BUILTIN_TOOL_NAMES: [&str; 41] = [
+pub const BUILTIN_TOOL_NAMES: [&str; 45] = [
     "observe",
     "move_pointer",
     "click",
@@ -51,6 +51,10 @@ pub const BUILTIN_TOOL_NAMES: [&str; 41] = [
     "web_search",
     "fetch_url",
     "download_file",
+    "find_control",
+    "show_part",
+    "use_control",
+    "wait_for",
 ];
 
 /// The file, document and web tools: every role has them.
@@ -87,6 +91,12 @@ pub const MAX_BODY_LEN: usize = 200_000;
 pub const MAX_QUERY_LEN: usize = 300;
 /// Longest web address, in characters.
 pub const MAX_URL_LEN: usize = 2000;
+/// Longest control number, name or query, in characters.
+const MAX_CONTROL_TARGET_LEN: usize = 200;
+/// Longest text one fill puts into a field, or one wait looks for, in characters.
+const MAX_FILL_LEN: usize = 5000;
+const MIN_WAIT_FOR_MS: u32 = 100;
+const MAX_WAIT_FOR_MS: u32 = 10_000;
 
 /// A single validated tool invocation. There is deliberately no shell,
 /// file, or HTTP variant — the type itself is the SEC-30 boundary.
@@ -391,6 +401,78 @@ pub enum ToolCall {
     },
     /// A worker ends its job and hands back what it found.
     Report(WorkerReport),
+    /// Search the controls of the front window.
+    FindControl {
+        /// Words from the control's name or kind.
+        query: String,
+    },
+    /// List the controls inside one part of the front window.
+    ShowPart {
+        /// The part's number, like `#51`; the whole window in outline when absent.
+        #[serde(default)]
+        id: Option<String>,
+    },
+    /// Use one control of the front window without the mouse.
+    UseControl {
+        /// The control's number, like `#63`, or its visible name and kind.
+        target: String,
+        /// What to do to it.
+        action: ControlAction,
+        /// The new text for [`ControlAction::Fill`]; empty clears the field.
+        #[serde(default)]
+        text: Option<String>,
+    },
+    /// Wait until a control of the front window reaches a state.
+    WaitFor {
+        /// The control's number, like `#63`, or its visible name and kind.
+        target: String,
+        /// The state to wait for.
+        state: ControlState,
+        /// The text for [`ControlState::HasText`].
+        #[serde(default)]
+        text: Option<String>,
+        /// Longest wait, `100..=10000` ms; the driver's default when absent.
+        #[serde(default)]
+        timeout_ms: Option<u32>,
+    },
+}
+
+/// What [`ToolCall::UseControl`] does to a control.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlAction {
+    /// Press it, as a click would.
+    Press,
+    /// Replace its text.
+    Fill,
+    /// Switch it on or off.
+    Toggle,
+    /// Choose it.
+    Select,
+    /// Open it.
+    Expand,
+    /// Close it.
+    Collapse,
+    /// Give it the keyboard.
+    Focus,
+}
+
+/// The state [`ToolCall::WaitFor`] waits for.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlState {
+    /// It is there.
+    Appears,
+    /// It is not there any more.
+    Gone,
+    /// It can be used.
+    Enabled,
+    /// It is ticked or chosen.
+    Checked,
+    /// It is not ticked or chosen.
+    Unchecked,
+    /// It holds the given text.
+    HasText,
 }
 
 /// The format [`ToolCall::SaveDocument`] writes.
@@ -694,6 +776,98 @@ fn check_teamwork(call: &ToolCall) -> Result<(), AgentError> {
     }
 }
 
+/// Providers send `"input": {}` for a tool with no parameters, but a unit
+/// variant only parses from an absent or null `input`. `show_part` is the
+/// reverse: its only field is optional, and it parses from an empty object.
+fn normalize_input(raw: &mut serde_json::Value) {
+    let Some(obj) = raw.as_object_mut() else {
+        return;
+    };
+    let input = obj.get("input");
+    if obj.get("name").and_then(serde_json::Value::as_str) == Some("show_part") {
+        if input.map_or(true, serde_json::Value::is_null) {
+            obj.insert("input".into(), serde_json::json!({}));
+        }
+    } else if input
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(serde_json::Map::is_empty)
+    {
+        obj.remove("input");
+    }
+}
+
+/// Providers often send an empty string for an optional field they leave out.
+fn drop_blank(field: &mut Option<String>) {
+    if field.as_ref().is_some_and(|text| text.trim().is_empty()) {
+        *field = None;
+    }
+}
+
+/// Treats blank optional fields of the control tools as absent, then
+/// enforces their limits. The errors are ones the model can plan again on.
+fn check_controls(call: &mut ToolCall) -> Result<(), AgentError> {
+    let required = |what: &str, text: &str| {
+        require_text(what, text)?;
+        cap_text(text, MAX_CONTROL_TARGET_LEN)
+    };
+    match call {
+        ToolCall::FindControl { query } => required("find_control.query", query),
+        ToolCall::ShowPart { id } => {
+            drop_blank(id);
+            id.as_ref()
+                .map_or(Ok(()), |id| cap_text(id, MAX_CONTROL_TARGET_LEN))
+        }
+        ToolCall::UseControl {
+            target,
+            action,
+            text,
+        } => {
+            required("use_control.target", target)?;
+            if *action != ControlAction::Fill {
+                drop_blank(text);
+            }
+            match text {
+                Some(text) if *action == ControlAction::Fill => cap_text(text, MAX_FILL_LEN),
+                Some(_) => Err(AgentError::OutOfBounds(
+                    "use_control.text is only for the action fill".into(),
+                )),
+                None if *action == ControlAction::Fill => Err(AgentError::OutOfBounds(
+                    "use_control with the action fill needs text; an empty text clears the field"
+                        .into(),
+                )),
+                None => Ok(()),
+            }
+        }
+        ToolCall::WaitFor {
+            target,
+            state,
+            text,
+            timeout_ms,
+        } => {
+            required("wait_for.target", target)?;
+            drop_blank(text);
+            match text {
+                Some(text) => cap_text(text, MAX_FILL_LEN)?,
+                None if *state == ControlState::HasText => {
+                    return Err(AgentError::OutOfBounds(
+                        "wait_for with the state has_text needs text".into(),
+                    ));
+                }
+                None => {}
+            }
+            match timeout_ms {
+                Some(ms) if !(MIN_WAIT_FOR_MS..=MAX_WAIT_FOR_MS).contains(ms) => {
+                    Err(AgentError::OutOfBounds(format!(
+                        "wait_for.timeout_ms must be {MIN_WAIT_FOR_MS} to {MAX_WAIT_FOR_MS}, got {ms}"
+                    )))
+                }
+                _ => Ok(()),
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Enforces the size caps on the file, document and web tools.
 fn check_files_and_web(call: &ToolCall) -> Result<(), AgentError> {
     let (paths, bodies, query, url): (
@@ -760,18 +934,8 @@ impl ToolCall {
         {
             return Err(AgentError::InvalidToolCall("unknown tool".into()));
         }
-        // Providers send `"input": {}` for a tool with no parameters, but
-        // a unit variant only parses from an absent or null `input`.
-        if let Some(obj) = raw.as_object_mut() {
-            if obj
-                .get("input")
-                .and_then(serde_json::Value::as_object)
-                .is_some_and(serde_json::Map::is_empty)
-            {
-                obj.remove("input");
-            }
-        }
-        let call: Self =
+        normalize_input(&mut raw);
+        let mut call: Self =
             serde_json::from_value(raw).map_err(|e| AgentError::InvalidToolCall(e.to_string()))?;
         let text = match &call {
             Self::WriteClipboard { text } => Some((text, 5000)),
@@ -782,15 +946,16 @@ impl ToolCall {
             Self::OpenUrl { url } => Some((url, 2048)),
             _ => None,
         };
-        check_canvas(&call)?;
         if let Some((text, max)) = text {
             let actual = text.chars().count();
             if actual > max {
                 return Err(AgentError::TextTooLong { max, actual });
             }
         }
+        check_canvas(&call)?;
         check_teamwork(&call)?;
         check_files_and_web(&call)?;
+        check_controls(&mut call)?;
         let positions = match &call {
             Self::MovePointer { u, v, .. }
             | Self::Click { u, v, .. }
@@ -937,6 +1102,10 @@ impl ToolCall {
             Self::WebSearch { .. } => "web_search",
             Self::FetchUrl { .. } => "fetch_url",
             Self::DownloadFile { .. } => "download_file",
+            Self::FindControl { .. } => "find_control",
+            Self::ShowPart { .. } => "show_part",
+            Self::UseControl { .. } => "use_control",
+            Self::WaitFor { .. } => "wait_for",
         };
         name.into()
     }
@@ -987,6 +1156,7 @@ impl ToolCall {
                 | Self::TrashPath { .. }
                 | Self::SaveDocument { .. }
                 | Self::DownloadFile { .. }
+                | Self::UseControl { .. }
         )
     }
 
@@ -1037,8 +1207,8 @@ impl ToolCall {
     }
 
     /// True for tools whose effect shows on screen, so the next plan
-    /// should see a fresh screenshot. `wait` counts: the screen may have
-    /// changed while it ran.
+    /// should see the screen afresh. `wait` and `wait_for` count: the screen
+    /// may have changed while they ran.
     #[must_use]
     pub const fn changes_screen(&self) -> bool {
         matches!(
@@ -1054,6 +1224,8 @@ impl ToolCall {
                 | Self::FocusWindow { .. }
                 | Self::OpenUrl { .. }
                 | Self::Wait { .. }
+                | Self::UseControl { .. }
+                | Self::WaitFor { .. }
         )
     }
 
@@ -1094,6 +1266,9 @@ impl ToolCall {
                 | Self::WebSearch { .. }
                 | Self::FetchUrl { .. }
                 | Self::DownloadFile { .. }
+                | Self::FindControl { .. }
+                | Self::ShowPart { .. }
+                | Self::WaitFor { .. }
         )
     }
 }
@@ -1104,6 +1279,7 @@ mod tests {
     use crate::teamwork::{ReportStatus, WorkerId, WorkerReport};
     use serde_json::json;
 
+    mod controls;
     mod stage2_tools;
 
     #[test]
@@ -1506,8 +1682,8 @@ mod tests {
 
     #[test]
     fn every_builtin_has_a_schema_and_new_calls_validate() {
-        assert_eq!(BUILTIN_TOOL_NAMES.len(), 41);
-        assert_eq!(crate::schema::builtin_schemas().len(), 41);
+        assert_eq!(BUILTIN_TOOL_NAMES.len(), 45);
+        assert_eq!(crate::schema::builtin_schemas().len(), 45);
         for (name, input) in [
             ("recall", serde_json::json!({"query":"hello"})),
             ("open_url", serde_json::json!({"url":"https://example.org"})),

@@ -8,7 +8,7 @@ use crate::policy::TrustLevel;
 
 const BUNDLED_POLICY: &str = include_str!("../../policy.toml");
 
-const REQUIRED_TOOLS: [&str; 41] = crate::tool::BUILTIN_TOOL_NAMES;
+const REQUIRED_TOOLS: [&str; 45] = crate::tool::BUILTIN_TOOL_NAMES;
 
 /// The parsed `policy.toml`.
 #[derive(Debug, Deserialize)]
@@ -77,7 +77,7 @@ pub struct MatchPredicate {
     pub tool_in: Option<Vec<String>>,
     /// `press_keys` chord is one of these.
     pub chord_in: Option<Vec<String>>,
-    /// `type_text` payload looks like a secret.
+    /// `type_text` payload or `use_control` text looks like a secret.
     pub text_matches_secret_pattern: Option<bool>,
     /// `canvas` code contains one of these.
     pub code_contains: Option<Vec<String>>,

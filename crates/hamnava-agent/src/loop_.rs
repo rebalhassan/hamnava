@@ -1029,6 +1029,8 @@ impl<S: LedgerStore, P: AgentProvider> AgentLoop<S, P> {
                         | ToolCall::SpawnAgent { .. }
                         | ToolCall::ListAgents
                         | ToolCall::Report(_)
+                        | ToolCall::FindControl { .. }
+                        | ToolCall::ShowPart { .. }
                 ) || matches!(
                     call,
                     ToolCall::Click { .. }
@@ -1688,7 +1690,7 @@ mod tests {
     #[test]
     fn every_builtin_has_an_object_schema_and_a_description() {
         let schemas = AgentLoop::<InMemoryStore, ScriptedProvider>::tool_schema();
-        assert_eq!(schemas.len(), 41);
+        assert_eq!(schemas.len(), 45);
         for schema in schemas {
             assert_eq!(schema.input_schema["type"], "object", "{}", schema.name);
         }
@@ -2082,6 +2084,50 @@ mod tests {
         let first = agent.enqueue(vec![wait(), click_on.clone(), wait()]);
         assert_eq!(first, Some(wait()));
         assert_eq!(agent.queue, [click_on, wait()]);
+    }
+
+    #[test]
+    fn a_wait_for_keeps_the_batch_and_a_find_ends_it() {
+        let wait_for = ToolCall::WaitFor {
+            target: "Save as dialog".into(),
+            state: crate::ControlState::Appears,
+            text: None,
+            timeout_ms: None,
+        };
+        let press = press_save();
+        let mut agent = agent(ScriptedProvider::new(Vec::new()), limits());
+        let first = agent.enqueue(vec![press.clone(), wait_for.clone(), press.clone()]);
+        assert_eq!(first.as_ref(), Some(&press));
+        assert_eq!(agent.queue, [wait_for, press.clone()]);
+        for look in [
+            ToolCall::FindControl {
+                query: "save".into(),
+            },
+            ToolCall::ShowPart { id: None },
+        ] {
+            let first = agent.enqueue(vec![look.clone(), press.clone()]);
+            assert_eq!(first, Some(look));
+            assert!(agent.queue.is_empty());
+        }
+    }
+
+    fn press_save() -> ToolCall {
+        ToolCall::UseControl {
+            target: "Save button".into(),
+            action: crate::ControlAction::Press,
+            text: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn using_a_control_is_covered_by_the_computer_use_permission() {
+        let press = press_save();
+        let mut asking = agent(ScriptedProvider::new(vec![press.clone()]), limits());
+        assert!(asking.needs_computer_use(&press));
+        assert!(asking.run_step().await.unwrap().confirm.is_some());
+        let mut granted =
+            agent(ScriptedProvider::new(vec![press.clone()]), limits()).with_computer_use(true);
+        assert_eq!(granted.run_step().await.unwrap().execute, Some(press));
     }
 
     #[tokio::test]
