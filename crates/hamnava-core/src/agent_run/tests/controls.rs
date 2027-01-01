@@ -927,3 +927,112 @@ async fn nothing_is_used_until_the_opened_program_is_in_front() {
     assert_eq!(run.acts().len(), 0);
     assert!(run.outcome(1).contains("not in front yet"));
 }
+
+fn capturing() -> FocusOptions {
+    FocusOptions {
+        has_capturer: true,
+        ..FocusOptions::default()
+    }
+}
+
+#[tokio::test]
+async fn a_readable_window_sends_text_and_no_screenshot() {
+    let changed = with(app(), |nodes| nodes[5].value = Some("a.txt".into()));
+    let fake = FakeControls::of(app())
+        .then("editor", app())
+        .then("editor", changed);
+    let run = run_batches(
+        fake,
+        capturing(),
+        "editor",
+        vec![
+            vec![("find_control", json!({"query": "save"}))],
+            vec![use_control("Save", "press")],
+        ],
+    )
+    .await;
+    let prompt = run.prompt();
+    let (_, view) = prompt.split_once("Screen now:").unwrap();
+    assert!(view.contains("#2 button"), "{view}");
+    assert!(view.contains("Changed: ~ #6 edit"), "{view}");
+    assert!(!prompt.contains("auto_observe"));
+    assert!(run.run.mock.last_request().unwrap().image.is_none());
+}
+
+#[tokio::test]
+async fn a_blind_window_still_sends_a_screenshot() {
+    let few = app().into_iter().take(3).collect();
+    let fake = FakeControls::of(app())
+        .then("editor", app())
+        .then("editor", few);
+    let run = run_batches(
+        fake,
+        capturing(),
+        "editor",
+        vec![
+            vec![("find_control", json!({"query": "save"}))],
+            vec![use_control("Save", "press")],
+        ],
+    )
+    .await;
+    assert!(
+        !run.prompt().contains("Screen now:"),
+        "the old view is gone"
+    );
+    assert!(run.run.mock.last_request().unwrap().image.is_some());
+}
+
+#[tokio::test]
+async fn a_target_that_was_not_found_adds_a_screenshot() {
+    let run = run_batches(
+        FakeControls::of(app()),
+        capturing(),
+        "editor",
+        vec![vec![wait_for("Nowhere", "appears", 100)]],
+    )
+    .await;
+    assert!(run.prompt().contains("Screen now:"));
+    assert!(run.run.mock.last_request().unwrap().image.is_some());
+}
+
+#[tokio::test]
+async fn looking_refreshes_the_view_without_a_screenshot() {
+    let run = run_batches(
+        FakeControls::of(app()),
+        capturing(),
+        "editor",
+        vec![vec![("find_control", json!({"query": "save"}))]],
+    )
+    .await;
+    assert!(run.prompt().contains("Screen now:"));
+    assert!(run.run.mock.last_request().unwrap().image.is_none());
+    assert_eq!(run.fake.logged("read:").len(), 1);
+}
+
+#[tokio::test]
+async fn a_name_without_a_control_is_looked_for_by_sight() {
+    // The next reply is the vision model's answer.
+    let script = vec![
+        batch(vec![use_control("Round knob", "press")]),
+        MockResponse::Events(vec![
+            ChatEvent::TextDelta {
+                text: r#"{"found":true,"u":0.5,"v":0.5}"#.into(),
+            },
+            ChatEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            },
+        ]),
+        call("done", json!({"summary": "finished"})),
+    ];
+    let fake = FakeControls::of(app());
+    let options = FocusOptions {
+        controls: Some(fake.clone()),
+        always_allow_input: true,
+        ..capturing()
+    };
+    let run = drive_desktop(true, true, "editor", options, script).await;
+    assert_eq!(run.events, ["native-click"]);
+    assert_eq!(fake.logged("act:").len(), 0);
+    let outcome = run.summary.rows[0].outcome.as_deref().unwrap();
+    assert!(outcome.contains("sent: clicked where it was seen"));
+}

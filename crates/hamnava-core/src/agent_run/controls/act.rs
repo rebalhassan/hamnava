@@ -42,7 +42,10 @@ impl Actuator {
                 Err(reason) => Err(reason.into()),
             },
             ToolCall::ShowPart { id } => match controls {
-                Ok(controls) => controls.part(id.as_deref(), &self.request).await,
+                Ok(controls) => {
+                    let request = crate::prompt::current_request(&self.request);
+                    controls.part(id.as_deref(), request).await
+                }
                 Err(reason) => Err(reason.into()),
             },
             ToolCall::WaitFor {

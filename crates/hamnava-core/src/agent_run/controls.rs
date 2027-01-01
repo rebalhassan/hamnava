@@ -63,7 +63,6 @@ pub(super) struct Controls {
     missed: AtomicBool,
 }
 
-#[derive(Default)]
 struct State {
     map: ControlMap,
     place: Place,
@@ -72,6 +71,14 @@ struct State {
 }
 
 impl State {
+    fn new() -> Self {
+        Self {
+            map: ControlMap::new(),
+            place: Place::Start,
+            gone: HashMap::new(),
+        }
+    }
+
     fn remember_gone(&mut self, diff: &Diff) {
         if self.gone.len() > MAX_GONE {
             self.gone.clear();
@@ -120,7 +127,7 @@ impl Controls {
             source: platform.controls()?,
             platform,
             safety,
-            state: Mutex::default(),
+            state: Mutex::new(State::new()),
             notes: std::sync::Mutex::default(),
             missed: AtomicBool::new(false),
         })
@@ -204,6 +211,34 @@ impl Controls {
                 return Ok(());
             }
         }
+    }
+
+    /// The window in front for the next plan, read until it is at rest.
+    /// `None` when it cannot be read well, may not be read, or is Hamnava's
+    /// to leave alone; a screenshot has to do then.
+    pub(super) async fn screen_now(&self, request: &str) -> Option<String> {
+        let mut state = self.state.lock().await;
+        let seen = self.look_at_front(&state.place, false).await.ok()?;
+        // The agent is about to see this window, so its next steps mean it.
+        state.place.settle(&seen.window, seen.open);
+        self.settle(&mut state, &seen.window.id, None).await.ok()?;
+        tracing::debug!(
+            target: "hamnava_agent::controls",
+            blind = state.map.blind(),
+            unreadable_area = state.map.unreadable_area().is_some(),
+            "looked at the window in front"
+        );
+        view(&mut state.map, request)
+    }
+
+    /// The same from what was just read.
+    pub(super) async fn view(&self, request: &str) -> Option<String> {
+        view(&mut self.state.lock().await.map, request)
+    }
+
+    /// Whether a target was not found since this was last asked.
+    pub(super) fn take_missed(&self) -> bool {
+        self.missed.swap(false, Ordering::Relaxed)
     }
 
     /// Answers `find_control`.
@@ -401,6 +436,11 @@ impl Controls {
         }
         false
     }
+}
+
+fn view(map: &mut ControlMap, request: &str) -> Option<String> {
+    let changes = map.take_changes();
+    (!map.blind()).then(|| map.screen_now(&changes, request))
 }
 
 /// Takes in a full read of `window_id`. Returns whether nothing had changed.

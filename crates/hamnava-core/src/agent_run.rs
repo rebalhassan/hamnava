@@ -1615,7 +1615,8 @@ pub async fn drive(
     // A follow-up ("label this") is matched with the open canvas's title;
     // an unrelated request is matched alone.
     // Earlier exchanges would match cards for topics that are over.
-    let search_request = crate::prompt::current_request(&request).to_owned();
+    let current = crate::prompt::current_request(&request);
+    let search_request = current.to_owned();
     let search = async move {
         if unattended {
             return None;
@@ -1859,6 +1860,14 @@ pub async fn drive(
             "action finished"
         );
         rebaseline(pointer_monitor.as_ref());
+        // A name that was not found is looked for in a picture next.
+        let missed = actuator
+            .controls
+            .as_ref()
+            .is_some_and(controls::Controls::take_missed)
+            || matches!(call, ToolCall::ClickOn { .. });
+        let missed = missed && result.is_err();
+        let read_now = result.is_ok();
         let outcome = match &result {
             Ok(_) => StepOutcome::Success,
             Err(reason) => StepOutcome::Failure {
@@ -1895,7 +1904,8 @@ pub async fn drive(
             ToolCall::Wait { .. } => false,
             _ => launching,
         };
-        // Show the planner what its batch did, saving it an observe round trip.
+        // Show the planner what its batch did, saving it an observe round trip:
+        // the controls in words, or a picture where they cannot be read.
         if screen_changed && after == LoopState::Planning && !agent.batch_continues().await {
             screen_changed = false;
             let started = std::time::Instant::now();
@@ -1904,16 +1914,38 @@ pub async fn drive(
             if std::mem::take(&mut launching) {
                 tokio::time::sleep(LAUNCH_SETTLE).await;
             }
-            match actuator.observe_settled().await {
-                Ok(note) => agent.note_result("auto_observe", &note),
-                Err(error) => tracing::debug!(%error, "no screenshot after the batch"),
+            let view = match &actuator.controls {
+                Some(controls) => controls.screen_now(current).await,
+                None => None,
+            };
+            let is_readable = view.is_some();
+            agent.set_view(view);
+            if is_readable && !missed {
+                // What is left here was taken before the screen changed.
+                if let Ok(mut slot) = actuator.observation.lock() {
+                    *slot = None;
+                }
+            } else {
+                match actuator.observe_settled().await {
+                    Ok(note) => agent.note_result("auto_observe", &note),
+                    Err(error) => tracing::debug!(%error, "no screenshot after the batch"),
+                }
             }
             tracing::info!(
                 target: "hamnava_agent::action",
-                tool = "auto_observe",
+                tool = if is_readable { "screen_now" } else { "auto_observe" },
                 ms = started.elapsed().as_millis(),
                 "action finished"
             );
+        } else if matches!(
+            call,
+            ToolCall::FindControl { .. } | ToolCall::ShowPart { .. }
+        ) {
+            let view = match &actuator.controls {
+                Some(controls) if read_now => controls.view(current).await,
+                _ => None,
+            };
+            agent.set_view(view);
         }
         if !matches!(after, LoopState::Done | LoopState::Paused) {
             driver.go(TransitionEvent::StepComplete).await;

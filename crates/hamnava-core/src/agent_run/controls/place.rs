@@ -20,10 +20,9 @@ const NOT_OPEN: &str =
     "The program that was opened is not in front yet. Nothing was done; use wait_for first.";
 
 /// The window that the next step is meant for.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) enum Place {
     /// Nothing was looked at or used yet.
-    #[default]
     Start,
     /// The agent itself moved to another window.
     Any,
@@ -174,7 +173,7 @@ mod tests {
     }
 
     fn at(id: &str, app: &str, windows: &[&str]) -> Place {
-        let mut place = Place::default();
+        let mut place = Place::Start;
         place.settle(&window(id, app), open(windows));
         place
     }
