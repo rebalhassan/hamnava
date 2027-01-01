@@ -22,6 +22,8 @@ mod main_thread;
 #[cfg(target_os = "macos")]
 mod pointer;
 #[cfg(target_os = "macos")]
+mod process;
+#[cfg(target_os = "macos")]
 mod windows_list;
 
 // Not offered yet: `controls()` and `system()` still return `None`.

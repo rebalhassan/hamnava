@@ -8,7 +8,27 @@
 //! when no window of Hamnava at the point takes clicks.
 use std::collections::HashSet;
 
+use hamnava_platform::PlatformError;
+
 use crate::frame::Frame;
+use crate::geometry::{to_points, Display};
+
+/// A pixel in points. `None` on no display; an error on a pixel that two displays
+/// of different scale share, where a click could go to either.
+fn place(displays: &[Display], x: i32, y: i32) -> Result<Option<(f64, f64)>, PlatformError> {
+    let point = to_points(displays, x, y);
+    let shared = || {
+        displays.iter().any(|display| {
+            display.contains(f64::from(x) / display.scale, f64::from(y) / display.scale)
+        })
+    };
+    if point.is_none() && shared() {
+        return Err(PlatformError::Unavailable(
+            "two displays share that point".into(),
+        ));
+    }
+    Ok(point)
+}
 
 /// A window on the screen.
 struct Spot {
@@ -72,10 +92,10 @@ mod native {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSApplication;
 
-    use super::super::read::{open_window, unavailable};
-    use super::{goes_to, plan, Plan, Spot};
+    use super::super::read::{check_process, open_window, unavailable};
+    use super::{goes_to, place, plan, Plan, Spot};
     use crate::ax::{require_permission, within, Element};
-    use crate::geometry::{displays, to_points};
+    use crate::geometry::displays;
     use crate::main_thread;
     use crate::windows_list::all_on_screen;
 
@@ -101,8 +121,7 @@ mod native {
     fn look(id: &str, x: i32, y: i32) -> Result<bool, PlatformError> {
         require_permission()?;
         let pid = open_window(id)?.pid;
-        // On no display, or on a pixel that two displays share.
-        let Some(point) = to_points(&displays()?, x, y) else {
+        let Some(point) = place(&displays()?, x, y)? else {
             return Ok(false);
         };
         let own = i32::try_from(std::process::id()).unwrap_or_default();
@@ -122,7 +141,12 @@ mod native {
             Plan::Ask(processes) => {
                 let found = Element::system_wide(within(WAIT))?.at(point.0, point.1)?;
                 let at = found.map(|element| element.pid()).transpose()?;
-                Ok(goes_to(at, &processes, pid))
+                let goes = goes_to(at, &processes, pid);
+                // A helper can draw a system prompt inside the app's window.
+                if let Some(helper) = at.filter(|at| goes && *at != pid) {
+                    check_process(helper)?;
+                }
+                Ok(goes)
             }
         }
     }
@@ -193,6 +217,21 @@ mod tests {
         // When nobody can say what the window is, nothing may be asked.
         let unknown = plan(&windows, (50.0, 50.0), OWN, || None);
         assert_eq!(unknown, Plan::Unknown);
+    }
+
+    #[test]
+    fn a_point_that_two_displays_share_is_an_error() {
+        let screen = |id, x, scale| Display {
+            id,
+            origin: (x, 0.0),
+            size: (1000.0, 500.0),
+            scale,
+        };
+        // In pixels the first reaches to 2000, and the second starts at 1000.
+        let displays = [screen(1, 0.0, 2.0), screen(2, 1000.0, 1.0)];
+        assert_eq!(place(&displays, 200, 100).unwrap(), Some((100.0, 50.0)));
+        assert_eq!(place(&displays, -5, 100).unwrap(), None);
+        assert!(place(&displays, 1500, 100).is_err());
     }
 
     #[test]

@@ -127,13 +127,9 @@ impl<T: PartialEq + Clone> Registry<T> {
         }
     }
 
-    /// The processes that have elements here, and whether the last read saw one.
-    pub fn processes(&self) -> HashMap<i32, bool> {
-        let mut processes = HashMap::new();
-        for ([pid, ..], items) in &self.slots {
-            *processes.entry(*pid).or_insert(false) |= items.iter().any(|known| known.seen);
-        }
-        processes
+    /// The processes that have elements here.
+    pub fn processes(&self) -> HashSet<i32> {
+        self.slots.keys().map(|[pid, ..]| *pid).collect()
     }
 
     /// Forgets all elements of a process that is gone. Another one can get its
@@ -156,16 +152,15 @@ impl<T: PartialEq + Clone> Registry<T> {
     }
 }
 
-/// Whether a process that had elements is gone, from when it started, then and
-/// now. Only apps have a start time. Any other, such as the helper that shows a
-/// Save panel, counts as there for as long as its elements are seen.
-pub fn exited(then: Option<u64>, now: Option<u64>, seen: bool) -> bool {
-    then != now || (now.is_none() && !seen)
+/// Whether a process that had elements may be gone, from when it started, then and
+/// now. Without a start time nobody can tell, so it counts as gone.
+pub fn exited(then: Option<u64>, now: Option<u64>) -> bool {
+    then != now || now.is_none()
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashSet;
 
     use hamnava_platform::ControlKey;
     use proptest::prelude::*;
@@ -265,10 +260,7 @@ mod tests {
         let old = registry.key(PID, 5, &"save");
         let other = registry.key(PID + 1, 5, &"save");
         registry.keep_only(&HashSet::from([old.clone()]));
-        assert_eq!(
-            registry.processes(),
-            HashMap::from([(PID, true), (PID + 1, false)])
-        );
+        assert_eq!(registry.processes(), HashSet::from([PID, PID + 1]));
         registry.forget_process(PID);
         assert_eq!(registry.get(&old), None);
         assert_eq!(registry.known, 1);
@@ -279,16 +271,11 @@ mod tests {
 
     #[test]
     fn a_process_is_gone_when_its_number_has_a_new_start() {
-        assert!(exited(Some(1), Some(2), true), "another app has the number");
-        assert!(!exited(Some(1), Some(1), false));
-        assert!(
-            exited(None, Some(1), true),
-            "a helper's number went to an app"
-        );
-        // No app, as the helper that shows a Save panel: there while it is seen.
-        assert!(exited(None, None, false));
-        assert!(!exited(None, None, true));
-        assert!(exited(Some(1), None, true), "the app is gone");
+        assert!(exited(Some(1), Some(2)), "another has the number");
+        assert!(!exited(Some(1), Some(1)));
+        assert!(exited(Some(1), None), "it ended");
+        // Of another user: a reused number would not be noticed.
+        assert!(exited(None, None));
     }
 
     #[test]

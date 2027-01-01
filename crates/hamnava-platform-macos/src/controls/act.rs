@@ -23,10 +23,18 @@ pub(super) fn refusal<'name>(
 ) -> Option<&'static str> {
     if own {
         Some("Hamnava does not use its own controls")
-    } else if names.into_iter().any(is_system_prompt) {
-        Some("Hamnava does not use system prompts")
     } else {
-        None
+        let mut names = names
+            .into_iter()
+            .filter(|name| !name.trim().is_empty())
+            .peekable();
+        if names.peek().is_none() {
+            Some("macOS does not say which program that is")
+        } else if names.any(is_system_prompt) {
+            Some("Hamnava does not use system prompts")
+        } else {
+            None
+        }
     }
 }
 
@@ -553,6 +561,13 @@ mod tests {
         assert!(refusal(false, ["loginwindow", "Login"]).is_some());
         assert_eq!(refusal(false, ["TextEdit", "TextEdit"]), None);
         assert!(refusal(true, []).is_some());
+    }
+
+    #[test]
+    fn a_process_without_any_name_is_refused() {
+        assert!(refusal(false, []).is_some());
+        assert!(refusal(false, ["", " "]).is_some());
+        assert_eq!(refusal(false, ["", "TextEdit"]), None);
     }
 
     #[test]

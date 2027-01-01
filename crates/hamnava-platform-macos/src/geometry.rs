@@ -27,7 +27,7 @@ pub struct Display {
 
 impl Display {
     /// Whether the point is on this display; the right and bottom edges are not.
-    fn contains(&self, x: f64, y: f64) -> bool {
+    pub(crate) fn contains(&self, x: f64, y: f64) -> bool {
         x >= self.origin.0
             && y >= self.origin.1
             && x < self.origin.0 + self.size.0

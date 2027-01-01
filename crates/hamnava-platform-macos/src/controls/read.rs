@@ -21,7 +21,8 @@ use crate::ax::{frame, is_own, require_permission, within, Attribute, Element, M
 use crate::frame::Frame;
 use crate::geometry::displays;
 use crate::input_safety::secure_input_on;
-use crate::windows_list::{all_on_screen, ax_window, on_screen, parse_id, Window};
+use crate::process::{self, started};
+use crate::windows_list::{all_anywhere, all_on_screen, ax_window, on_screen, parse_id, Window};
 
 /// The longest one read of a window may take, the menu bar not included.
 const READ_TIME: Duration = Duration::from_millis(1500);
@@ -200,8 +201,6 @@ impl Source for Element {
 #[derive(Default)]
 struct App {
     chromium: bool,
-    /// The file name of its program.
-    program: String,
 }
 
 impl App {
@@ -223,22 +222,8 @@ impl App {
         let id = app.bundleIdentifier().map(|id| id.to_string());
         Self {
             chromium: electron || is_chromium(id.as_deref().unwrap_or_default()),
-            program: app
-                .executableURL()
-                .and_then(|url| url.lastPathComponent())
-                .map(|name| name.to_string())
-                .unwrap_or_default(),
         }
     }
-}
-
-/// When an app started, because process ids are used again. `None` for a program
-/// that is no app.
-fn started(pid: i32) -> Option<u64> {
-    autoreleasepool(|_| {
-        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
-        Some(app.launchDate()?.timeIntervalSince1970().to_bits())
-    })
 }
 
 /// Whether the process is one of a browser or of an app built on one.
@@ -246,28 +231,24 @@ pub(super) fn runs_chromium(pid: i32) -> bool {
     App::of(pid).chromium
 }
 
-/// Refuses Hamnava itself and the programs that show system prompts. Their path
-/// can be hidden from us, but the list of windows then has their name.
-fn refuse(pid: i32, windows: &[Window]) -> Result<(), PlatformError> {
-    let program = App::of(pid).program;
+/// Refuses Hamnava itself, the programs that show system prompts, and a process
+/// that nobody can name. Windows off the screen count too: they say whose the
+/// process is.
+pub(super) fn check_process(pid: i32) -> Result<(), PlatformError> {
+    let program = process::program(pid).unwrap_or_default();
+    let windows = all_anywhere()?;
     let listed = windows.iter().filter(|window| window.pid == pid);
     let names = listed.map(|window| window.app.as_str());
     refusal(is_own(pid), names.chain([program.as_str()]))
         .map_or(Ok(()), |why| Err(unavailable(why)))
 }
 
-/// Refuses a process as [`open_window`] does.
-pub(super) fn check_process(pid: i32) -> Result<(), PlatformError> {
-    refuse(pid, &all_on_screen()?)
-}
-
 /// The window with this id, if it is on the screen and Hamnava may use it. Every
 /// way to a window goes through here.
 pub fn open_window(id: &str) -> Result<Window, PlatformError> {
     let (pid, number) = parse_id(id).ok_or_else(|| unavailable("invalid window identifier"))?;
-    let windows = all_on_screen()?;
-    refuse(pid, &windows)?;
-    windows
+    check_process(pid)?;
+    all_on_screen()?
         .into_iter()
         .find(|window| window.layer == 0 && window.pid == pid && window.number == number)
         .ok_or_else(|| unavailable("the window is gone or minimized"))
@@ -409,9 +390,9 @@ impl Session {
 
     /// Lets go of everything that belongs to processes that have ended.
     fn forget_exited(&mut self) {
-        for (pid, seen) in self.registry.processes() {
+        for pid in self.registry.processes() {
             let then = self.started.get(&pid).copied().flatten();
-            if exited(then, started(pid), seen) {
+            if exited(then, started(pid)) {
                 self.registry.forget_process(pid);
                 self.started.remove(&pid);
             }
@@ -422,8 +403,8 @@ impl Session {
     /// Notes when the processes in the registry started.
     fn note_processes(&mut self) {
         let processes = self.registry.processes();
-        self.started.retain(|pid, _| processes.contains_key(pid));
-        for pid in processes.into_keys() {
+        self.started.retain(|pid, _| processes.contains(pid));
+        for pid in processes {
             self.started.entry(pid).or_insert_with(|| started(pid));
         }
     }

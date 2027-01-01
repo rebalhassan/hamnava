@@ -19,8 +19,8 @@ use core_foundation::string::{CFString, CFStringRef};
 use core_graphics::geometry::CGRect;
 use core_graphics::window::{
     copy_window_info, kCGNullWindowID, kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer,
-    kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly, kCGWindowName,
-    kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID, CGWindowListOption,
+    kCGWindowListExcludeDesktopElements, kCGWindowListOptionAll, kCGWindowListOptionOnScreenOnly,
+    kCGWindowName, kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID, CGWindowListOption,
 };
 use hamnava_platform::{
     InputSafetySnapshot, MonitorBounds, PlatformError, WindowManager, WindowSummary,
@@ -77,9 +77,8 @@ pub fn all_on_screen() -> Result<Vec<Window>, PlatformError> {
 }
 
 /// Every window there is, minimized ones and those of other Spaces too.
-#[cfg(test)]
 pub fn all_anywhere() -> Result<Vec<Window>, PlatformError> {
-    windows_with(core_graphics::window::kCGWindowListOptionAll)
+    windows_with(kCGWindowListOptionAll)
 }
 
 fn windows_with(options: CGWindowListOption) -> Result<Vec<Window>, PlatformError> {
