@@ -760,6 +760,78 @@ impl<S: LedgerStore, P: AgentProvider> AgentLoop<S, P> {
         !self.queue.is_empty()
     }
 
+    /// The calls planned after the current one, in order, for a permission
+    /// card to list. Waits until a streaming plan has ended, and queues its
+    /// calls, which then run as usual. Nothing is run, and the run's state
+    /// stays the same: how the stream ended is judged when the queue is empty.
+    ///
+    /// It may be dropped while it waits, for example by a timeout. What
+    /// arrived by then stays queued: see [`Self::queued`].
+    ///
+    /// # Examples
+    /// ```
+    /// # async fn example<S: hamnava_agent::ledger::LedgerStore, P: hamnava_agent::AgentProvider>(run: &mut hamnava_agent::AgentLoop<S, P>) {
+    /// let limit = std::time::Duration::from_secs(3);
+    /// let complete = tokio::time::timeout(limit, run.planned_ahead()).await.is_ok();
+    /// let steps = run.queued();
+    /// # let _ = (complete, steps);
+    /// # }
+    /// ```
+    pub async fn planned_ahead(&mut self) -> Vec<ToolCall> {
+        while let Some(stream) = self.incoming.as_mut() {
+            let Some(call) = stream.next().await else {
+                // Left in place: `next_streamed` still has to report a rejection
+                // and run the stuck check once these calls have run.
+                break;
+            };
+            self.plan_drives |= call.controls_computer();
+            if let Some(call) = self.admit(call) {
+                self.queue.push_back(call);
+            } else {
+                self.note_dropped();
+                // An ended stream in its place keeps the stuck check for later
+                // and lets no further call in.
+                let (_, ended) = tokio::sync::mpsc::channel(1);
+                self.incoming = Some(PlanStream::new(ended, None));
+            }
+        }
+        if self.incoming.is_some() {
+            // Logged now, so the time the user takes to answer does not count.
+            self.log_stream_end();
+        }
+        self.queued()
+    }
+
+    /// The calls of the current plan that have arrived and not yet run, in order.
+    ///
+    /// # Examples
+    /// ```
+    /// # fn example<S: hamnava_agent::ledger::LedgerStore, P: hamnava_agent::AgentProvider>(run: &hamnava_agent::AgentLoop<S, P>) {
+    /// let _steps = run.queued();
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn queued(&self) -> Vec<ToolCall> {
+        self.queue.iter().cloned().collect()
+    }
+
+    /// Tells the model that its streamed plan was cut after the last admitted call.
+    fn note_dropped(&mut self) {
+        let last = self
+            .batch
+            .last()
+            .map_or_else(String::new, |c| c.name().into_owned());
+        self.ledger_tail
+            .push(format!("dropped the planned actions after {last}"));
+    }
+
+    /// Logs a streamed plan once, when its reply has ended.
+    fn log_stream_end(&mut self) {
+        if let Some((started, first_ms)) = self.plan_timing.take() {
+            log_plan(self.batch.len(), first_ms, started.elapsed().as_millis());
+        }
+    }
+
     /// Forgets the rest of the current plan, queued or still streaming.
     fn drop_batch(&mut self) {
         self.queue.clear();
@@ -775,12 +847,7 @@ impl<S: LedgerStore, P: AgentProvider> AgentLoop<S, P> {
             if let Some(call) = self.admit(call) {
                 return Some(call);
             }
-            let last = self
-                .batch
-                .last()
-                .map_or_else(String::new, |c| c.name().into_owned());
-            self.ledger_tail
-                .push(format!("dropped the planned actions after {last}"));
+            self.note_dropped();
         } else if let Some(error) = stream.rejection() {
             // A later call of the reply was invalid: the model must hear why, or it sends it again.
             let reason = format!("planned call rejected: {error}");
@@ -788,9 +855,7 @@ impl<S: LedgerStore, P: AgentProvider> AgentLoop<S, P> {
             self.last_failure = Some(reason);
         }
         self.incoming = None;
-        if let Some((started, first_ms)) = self.plan_timing.take() {
-            log_plan(self.batch.len(), first_ms, started.elapsed().as_millis());
-        }
+        self.log_stream_end();
         // shortcut: a repeated streamed plan is caught after its calls ran, one plan later than a whole one.
         let batch = std::mem::take(&mut self.batch);
         if self.is_stuck(batch) {
@@ -2147,6 +2212,149 @@ mod tests {
         assert!(agent.build_prompt().contains(
             "failed: planned call rejected: argument out of bounds: canvas code is 5200 characters"
         ));
+    }
+
+    fn typing() -> ToolCall {
+        ToolCall::TypeText { text: "hi".into() }
+    }
+
+    /// A run whose streamed plan starts with a call that waits for the user.
+    async fn awaiting_confirm() -> (
+        AgentLoop<InMemoryStore, ScriptedProvider>,
+        tokio::sync::mpsc::Sender<ToolCall>,
+    ) {
+        let (plan, rest) = streamed(typing());
+        let mut agent = agent(then_finish(plan), limits());
+        assert_eq!(
+            agent.run_step().await.unwrap().state,
+            AgentState::AwaitingConfirm
+        );
+        (agent, rest)
+    }
+
+    #[tokio::test]
+    async fn planned_ahead_keeps_order_and_state() {
+        let (mut agent, rest) = awaiting_confirm().await;
+        let steps = vec![wait(), press_save(), ToolCall::ListWindows];
+        for step in &steps {
+            rest.send(step.clone()).await.unwrap();
+        }
+        drop(rest);
+        assert_eq!(agent.planned_ahead().await, steps);
+        assert_eq!(agent.planned_ahead().await, steps, "asking again is safe");
+        assert_eq!(agent.state(), AgentState::AwaitingConfirm);
+        assert_eq!(agent.pending_call(), Some(&typing()));
+        assert!(agent.plan_drives());
+
+        agent.grant_computer_use();
+        assert_eq!(agent.resolve_confirm(true).unwrap().execute, Some(typing()));
+        agent.record_outcome(Ok(String::new())).unwrap();
+        for step in steps {
+            assert!(agent.batch_continues().await);
+            assert_eq!(tick(&mut agent).await.execute, Some(step));
+        }
+        assert!(!agent.batch_continues().await);
+        assert_eq!(agent.provider.plans_left(), 1, "one plan gave every step");
+    }
+
+    #[tokio::test]
+    async fn planned_ahead_lists_the_queue_of_a_whole_plan() {
+        let provider = ScriptedProvider::batches(vec![vec![typing(), wait(), press_save()]]);
+        let mut agent = agent(provider, limits());
+        agent.run_step().await.unwrap();
+        assert_eq!(agent.planned_ahead().await, [wait(), press_save()]);
+    }
+
+    #[tokio::test]
+    async fn a_refused_call_closes_the_stream() {
+        let (mut agent, rest) = awaiting_confirm().await;
+        for step in [wait(), click(), wait()] {
+            rest.send(step).await.unwrap();
+        }
+        assert_eq!(agent.planned_ahead().await, [wait()]);
+        assert!(rest.is_closed(), "no later call can slip in");
+        assert!(agent
+            .build_prompt()
+            .contains("dropped the planned actions after wait"));
+        agent.resolve_confirm(true).unwrap();
+        agent.record_outcome(Ok(String::new())).unwrap();
+        assert_eq!(tick(&mut agent).await.execute, Some(wait()));
+        assert!(!agent.batch_continues().await);
+        assert_eq!(tick(&mut agent).await.state, AgentState::Done);
+    }
+
+    #[tokio::test]
+    async fn a_rejection_is_still_told_to_the_model_after_planning_ahead() {
+        let (rest, planned) = tokio::sync::mpsc::channel::<ToolCall>(4);
+        let (reject, rejected) = tokio::sync::oneshot::channel();
+        let stream = PlanStream::new(planned, None).with_rejection(rejected);
+        let plan = PlannedCall::Stream(typing(), String::new(), stream);
+        let mut agent = agent(then_finish(plan), limits());
+        agent.run_step().await.unwrap();
+        rest.send(wait()).await.unwrap();
+        reject.send("text too long".to_owned()).unwrap();
+        drop(rest);
+        assert_eq!(agent.planned_ahead().await, [wait()]);
+        agent.resolve_confirm(true).unwrap();
+        agent.record_outcome(Ok(String::new())).unwrap();
+        assert_eq!(tick(&mut agent).await.execute, Some(wait()));
+        assert!(!agent.batch_continues().await);
+        assert!(agent
+            .build_prompt()
+            .contains("failed: planned call rejected: text too long"));
+    }
+
+    #[tokio::test]
+    async fn a_denial_drops_the_steps_planned_ahead() {
+        let (mut agent, rest) = awaiting_confirm().await;
+        rest.send(wait()).await.unwrap();
+        drop(rest);
+        assert_eq!(agent.planned_ahead().await, [wait()]);
+        agent.resolve_confirm(false).unwrap();
+        assert_eq!(agent.planned_ahead().await, Vec::new());
+        assert_eq!(
+            tick(&mut agent).await.state,
+            AgentState::Done,
+            "a new plan, not the dropped wait"
+        );
+    }
+
+    #[tokio::test]
+    async fn giving_up_on_a_slow_stream_keeps_what_arrived() {
+        let (mut agent, rest) = awaiting_confirm().await;
+        rest.send(wait()).await.unwrap();
+        let limit = std::time::Duration::from_millis(20);
+        assert!(tokio::time::timeout(limit, agent.planned_ahead())
+            .await
+            .is_err());
+        assert_eq!(agent.queued(), [wait()]);
+        rest.send(press_save()).await.unwrap();
+        drop(rest);
+        assert_eq!(agent.planned_ahead().await, [wait(), press_save()]);
+    }
+
+    #[tokio::test]
+    async fn a_repeated_plan_is_still_caught_after_planning_ahead() {
+        let script = (0..=MAX_SAME_PLAN + 1).map(|_| {
+            let (plan, rest) = streamed(typing());
+            rest.try_send(wait()).unwrap();
+            plan
+        });
+        let provider = ScriptedProvider {
+            script: Mutex::new(script.collect()),
+        };
+        let mut agent = agent(provider, limits());
+        let mut plans = 0;
+        while agent.run_step().await.unwrap().state == AgentState::AwaitingConfirm {
+            plans += 1;
+            assert_eq!(agent.planned_ahead().await, [wait()]);
+            assert_eq!(agent.state(), AgentState::AwaitingConfirm);
+            agent.resolve_confirm(true).unwrap();
+            agent.record_outcome(Ok(String::new())).unwrap();
+            tick(&mut agent).await;
+        }
+        assert_eq!(agent.stop_reason().as_deref(), Some("repeated_actions"));
+        assert_eq!(plans, MAX_SAME_PLAN + 1);
     }
 
     #[test]
