@@ -48,6 +48,8 @@ pub(super) struct FakeControls {
     looks: Arc<AtomicUsize>,
     /// The window in front once the system was asked what is at a point.
     pub front_after_hit: Option<String>,
+    /// The window in front once the pointer moved.
+    front_after_move: Option<String>,
     /// Whether the extra windows are in front of the usual ones.
     pub windows_first: bool,
     /// What the editor holds once a permission card is open.
@@ -59,6 +61,11 @@ pub(super) struct FakeControls {
     arrived: Arc<Mutex<Option<std::time::Instant>>>,
     /// Where the pointer is. Without it the pointer never moves.
     pub hand: Option<Arc<Mutex<(f64, f64)>>>,
+    /// Whether nothing is known about the pointer until the user grabs it.
+    hand_is_new: bool,
+    grabbed: Arc<std::sync::atomic::AtomicBool>,
+    /// The user takes the mouse while the first action is tried.
+    grab_at_act: bool,
     /// The user takes the mouse with that read.
     grab_at_read: Option<usize>,
     /// The same with that look at the windows.
@@ -146,16 +153,24 @@ impl FakeControls {
     }
 
     async fn grab(&self) {
+        self.grabbed.store(true, Ordering::SeqCst);
         if let Some(hand) = &self.hand {
             // Long enough for the pointer to have been seen at rest.
             tokio::time::sleep(Duration::from_millis(120)).await;
-            self.log.lock().unwrap().push("grab".into());
+            let look = self.looks.load(Ordering::SeqCst);
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("grab at look {look}"));
             *hand.lock().unwrap() = (900.0, 900.0);
             tokio::time::sleep(Duration::from_millis(60)).await;
         }
     }
 
-    pub(super) fn moved(&self, u: f64, v: f64) {
+    pub(super) fn moved(&self, u: f64, v: f64, foreground: &Mutex<String>) {
+        if let Some(front) = &self.front_after_move {
+            foreground.lock().unwrap().clone_from(front);
+        }
         self.log.lock().unwrap().push("move".into());
         *self.arrived.lock().unwrap() = Some(std::time::Instant::now());
         if let Some(hand) = &self.hand {
@@ -262,6 +277,9 @@ impl ControlSource for FakeSource {
             "act:{}:{verb:?}:{}:{text:?}",
             target.window_id, target.name
         ));
+        if self.fake.grab_at_act {
+            self.fake.grab().await;
+        }
         self.fake.used(Some(&target.window_id), &self.foreground);
         if let Some(front) = &self.fake.front_after_act {
             self.foreground.lock().unwrap().clone_from(front);
@@ -301,7 +319,23 @@ impl SystemControl for FakeSystem {
 }
 
 /// The user's hand on the mouse, sampled as the real one is.
-pub(super) struct HandPointer(pub Arc<Mutex<(f64, f64)>>);
+pub(super) struct HandPointer {
+    hand: Arc<Mutex<(f64, f64)>>,
+    /// Nothing is sampled before this.
+    known: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl HandPointer {
+    pub(super) fn of(fake: &FakeControls) -> Option<Self> {
+        let hand = fake.hand.clone()?;
+        let known = if fake.hand_is_new {
+            Arc::clone(&fake.grabbed)
+        } else {
+            Arc::new(true.into())
+        };
+        Some(Self { hand, known })
+    }
+}
 
 #[async_trait]
 impl hamnava_platform::PointerTracker for HandPointer {
@@ -309,19 +343,21 @@ impl hamnava_platform::PointerTracker for HandPointer {
         &self,
     ) -> Result<mpsc::Receiver<hamnava_platform::PointerSample>, PlatformError> {
         let (tx, rx) = mpsc::channel(64);
-        let hand = Arc::clone(&self.0);
+        let (hand, known) = (Arc::clone(&self.hand), Arc::clone(&self.known));
         tokio::spawn(async move {
             while !tx.is_closed() {
                 let (x, y) = *hand.lock().unwrap();
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap();
-                let _ = tx.try_send(hamnava_platform::PointerSample {
-                    x,
-                    y,
-                    monitor: 0,
-                    timestamp_ms: u64::try_from(now.as_millis()).unwrap(),
-                });
+                if known.load(Ordering::SeqCst) {
+                    let _ = tx.try_send(hamnava_platform::PointerSample {
+                        x,
+                        y,
+                        monitor: 0,
+                        timestamp_ms: u64::try_from(now.as_millis()).unwrap(),
+                    });
+                }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         });
@@ -503,12 +539,14 @@ async fn a_gone_id_is_refused_with_the_closest_match() {
         "editor",
         vec![
             vec![("find_control", json!({"query": "save"}))],
-            vec![use_control("#2", "press")],
+            vec![use_control("#2", "press"), use_control("Help", "press")],
         ],
     )
     .await;
     assert_eq!(run.acts().len(), 0);
     assert!(run.outcome(1).contains("#2 is not there any more"));
+    // The rest of the plan is not run, and the next one gets a new view.
+    assert!(run.run.summary.rows.len() == 3 && run.prompt().contains("Screen now:"));
     assert!(run.prompt().contains("Most like #2: #7 button"));
 }
 
@@ -1075,9 +1113,10 @@ fn capturing() -> FocusOptions {
 
 #[tokio::test]
 async fn a_readable_window_sends_text_and_no_screenshot() {
+    let empty = with(app(), |nodes| nodes[5].value = Some(String::new()));
     let changed = with(app(), |nodes| nodes[5].value = Some("a.txt".into()));
-    let fake = FakeControls::of(app())
-        .then("editor", app())
+    let fake = FakeControls::of(empty.clone())
+        .then("editor", empty)
         .then("editor", changed);
     let run = run_batches(
         fake,

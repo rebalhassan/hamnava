@@ -307,7 +307,7 @@ impl Actuator {
 
     /// Does `work`, which changes nothing, until the user takes the mouse.
     /// Looking all the time also keeps the samples from piling up.
-    async fn unless_taken<T>(
+    pub(in crate::agent_run) async fn unless_taken<T>(
         &self,
         work: impl std::future::Future<Output = Result<T, String>>,
     ) -> Result<T, String> {

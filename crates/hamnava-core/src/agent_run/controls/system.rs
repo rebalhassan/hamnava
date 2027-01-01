@@ -17,15 +17,19 @@ impl Actuator {
     ) -> Result<String, String> {
         let parsed = SystemCommand::parse(command, value)?;
         let system = self.platform.system().ok_or(NOT_HERE)?;
-        let window = if parsed.needs_window() {
-            let controls = self.controls.as_ref().ok_or(NOT_HERE)?;
-            Some(controls.window_to_change().await?)
-        } else {
-            None
+        let find = async {
+            let window = if parsed.needs_window() {
+                let controls = self.controls.as_ref().ok_or(NOT_HERE)?;
+                Some(controls.window_to_change().await?)
+            } else {
+                None
+            };
+            if let Some(controls) = &self.controls {
+                controls.before(call).await;
+            }
+            Ok(window)
         };
-        if let Some(controls) = &self.controls {
-            controls.before(call).await;
-        }
+        let window = self.unless_taken(find).await?;
         // The guard comes last, right before the command.
         self.check_mouse().await?;
         self.safety.guard_control(call, window.as_deref()).await?;

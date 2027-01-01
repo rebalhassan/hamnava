@@ -446,6 +446,18 @@ async fn the_last_question_before_a_click_is_who_gets_it() {
 }
 
 #[tokio::test]
+async fn a_window_that_comes_up_under_the_pointer_gets_no_click() {
+    // Its program would even take the click.
+    for call in [use_control("Save", "press"), click_on("Cancel")] {
+        let mut fake = with_mail().acting(Ok(ActOutcome::Unsupported));
+        fake.front_after_move = Some("mail".into());
+        let run = steps(fake, vec![call]).await;
+        assert_eq!(run.fake.logged("move").len(), 1);
+        assert_eq!(run.clicks(), 0);
+    }
+}
+
+#[tokio::test]
 async fn a_pet_that_turns_solid_under_the_pointer_gets_no_click() {
     for calls in [use_control("Save", "press"), click_on("Cancel")] {
         let mut fake = FakeControls::of(app()).acting(Ok(ActOutcome::Unsupported));
@@ -473,11 +485,53 @@ async fn taking_the_mouse_stops_a_press_that_was_waiting() {
 }
 
 #[tokio::test]
+async fn taking_the_mouse_early_in_a_wait_is_noticed_too() {
+    // Right after the first step nothing is known about the pointer yet.
+    let mut fake = FakeControls::of(app());
+    fake.hand = Some(Arc::new(Mutex::new((10.0, 10.0))));
+    fake.hand_is_new = true;
+    fake.grab_at_read = Some(3);
+    let run = steps(
+        fake,
+        vec![use_control("Save", "press"), use_control("Cancel", "press")],
+    )
+    .await;
+    assert_eq!(run.fake.logged("grab").len(), 1);
+    assert_eq!(run.acts(), ["act:editor:Press:Save:None"]);
+}
+
+#[tokio::test]
+async fn taking_the_mouse_stops_a_click_that_is_looked_for_or_shown() {
+    let mut fake = FakeControls::of(app());
+    fake.hand = Some(Arc::new(Mutex::new((10.0, 10.0))));
+    fake.hand_is_new = true;
+    fake.grab_at_read = Some(3);
+    let run = steps(fake, vec![use_control("Save", "press"), click_on("Cancel")]).await;
+    assert_eq!(run.fake.logged("grab").len(), 1);
+    assert_eq!(run.clicks(), 0);
+}
+
+#[tokio::test]
+async fn taking_the_mouse_while_an_action_is_tried_stops_the_click() {
+    let later = with(app(), |nodes| nodes.retain(|node| node.name != "Save"));
+    let mut fake = FakeControls::of(later)
+        .then("editor", app())
+        .acting(Ok(ActOutcome::Unsupported));
+    fake.hand = Some(Arc::new(Mutex::new((10.0, 10.0))));
+    fake.grab_at_act = true;
+    let run = steps(fake, vec![use_control("Save", "press")]).await;
+    assert_eq!(run.acts().len(), 1);
+    assert_eq!(run.fake.logged("move"), [] as [String; 0]);
+    assert_eq!(run.clicks(), 0);
+}
+
+#[tokio::test]
 async fn taking_the_mouse_stops_a_window_command() {
     let mut runs = tokio::task::JoinSet::new();
     for look in 1..=24 {
         let mut fake = FakeControls::of(app());
         fake.hand = Some(Arc::new(Mutex::new((10.0, 10.0))));
+        fake.hand_is_new = true;
         fake.grab_at_look = Some(look);
         let calls = vec![vec![system("maximize", None)]];
         runs.spawn(run_batches(fake, FocusOptions::default(), "editor", calls));
@@ -494,8 +548,8 @@ async fn taking_the_mouse_stops_a_window_command() {
     assert!(ran_after <= GRABS_BEFORE_OR_AT_THE_LAST_LOOK, "{ran_after}");
 }
 
-/// Four looks come before the run drives anything, where taking the mouse is
-/// no interference. During the last look of all it comes too late.
+/// Four looks come before the step itself, when nothing is known about the
+/// pointer here. During the last look of all it comes too late.
 const GRABS_BEFORE_OR_AT_THE_LAST_LOOK: usize = 5;
 
 // What a result says.
@@ -573,6 +627,30 @@ async fn an_incomplete_read_of_the_window_behind_proves_nothing_gone() {
     )
     .await;
     assert!(!run.outcome(1).contains("confirmed"), "{}", run.outcome(1));
+}
+
+#[tokio::test]
+async fn a_number_lost_in_an_incomplete_read_is_not_gone() {
+    let mut dialog = app();
+    dialog[0].role = ControlRole::Dialog;
+    let fewer = with(app(), |nodes| nodes.retain(|node| node.name != "Save"));
+    let mut fake = FakeControls::of(app())
+        .then_read("editor", Ok(truncated(fewer)))
+        .then("dialog", dialog);
+    fake.front_after_act = Some("dialog".into());
+    fake.opens = Some("dialog".into());
+    let run = run_batches(
+        fake,
+        FocusOptions::default(),
+        "editor",
+        vec![
+            vec![find("save")],
+            vec![use_control("Cancel", "press"), wait_for("#2", "gone", 200)],
+        ],
+    )
+    .await;
+    assert_eq!(run.acts().len(), 1);
+    assert!(!run.outcome(2).contains("confirmed"), "{}", run.outcome(2));
 }
 
 #[tokio::test]

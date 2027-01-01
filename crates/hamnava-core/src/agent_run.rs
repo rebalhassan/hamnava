@@ -813,11 +813,13 @@ impl Actuator {
         } = call
         {
             let control = self
-                .locate_control(description, *button, *count, target.as_ref())
+                .unless_taken(self.locate_control(description, *button, *count, target.as_ref()))
                 .await?;
+            let search = self.locate(description, *button, *count);
             resolved = match control {
                 Some(click) => click,
-                None => self.locate(description, *button, *count).await?,
+                None if self.controls.is_some() => self.unless_taken(search).await?,
+                None => search.await?,
             };
             &resolved
         } else {
@@ -827,7 +829,11 @@ impl Actuator {
             (call, &self.controls, is_click_on)
         {
             let window = target.ok_or("target window control is unavailable")?;
-            self.show_motion(call).await;
+            self.unless_taken(async {
+                self.show_motion(call).await;
+                Ok(())
+            })
+            .await?;
             self.click_in(call, &window.window_id).await?;
             return Ok(clicked_at(*u, *v, monitor));
         }
@@ -3298,7 +3304,7 @@ mod tests {
         }
         async fn move_pointer(&self, u: f64, v: f64, _monitor: u32) -> Result<(), PlatformError> {
             if let Some(fake) = &self.options.controls {
-                fake.moved(u, v);
+                fake.moved(u, v, &self.foreground);
             }
             Ok(())
         }
@@ -3373,13 +3379,9 @@ mod tests {
             Some(Box::new(self.clone()))
         }
         fn pointer(&self) -> Option<Box<dyn hamnava_platform::PointerTracker>> {
-            if let Some(hand) = self
-                .options
-                .controls
-                .as_ref()
-                .and_then(|fake| fake.hand.clone())
-            {
-                return Some(Box::new(controls::HandPointer(hand)));
+            let fake = self.options.controls.as_ref();
+            if let Some(hand) = fake.and_then(controls::HandPointer::of) {
+                return Some(Box::new(hand));
             }
             self.options
                 .always_allow_input
