@@ -1,0 +1,46 @@
+name: mac-live
+# Live checks on GitHub's Mac. Not a required check: it tells what works there.
+# A manual start needs this file on the default branch; until then, push to a
+# mac-live/ branch.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "mac-live/**"
+      # Answers from a person's Mac: a document, nothing to run.
+      - "!mac-live/answers"
+permissions:
+  contents: read
+concurrency:
+  group: mac-live-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+jobs:
+  live:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable (rolling ref, re-verify SHA on bump)
+        with:
+          toolchain: stable
+      - name: build the probe
+        run: cargo build --locked --manifest-path tools/mac-spike/Cargo.toml
+      - name: open the apps to read
+        run: |
+          touch "$RUNNER_TEMP/empty.txt"
+          open -a TextEdit "$RUNNER_TEMP/empty.txt"
+          open "$RUNNER_TEMP"
+          open -a "System Settings"
+          sleep 10
+      - name: ask the questions
+        timeout-minutes: 10
+        run: cargo run --locked --manifest-path tools/mac-spike/Cargo.toml -- controls --unattended
+      - name: live tests
+        # Also when the probe failed: the two answer different questions.
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p hamnava-platform-macos live_ci_ -- --ignored --test-threads=1 --nocapture

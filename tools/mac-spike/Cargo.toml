@@ -18,3 +18,8 @@ dispatch2 = "0.3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 global-hotkey = "0.11.0"
 accessibility-sys = "0.2.0"
+# The windows that `controls` opens itself.
+block2 = { version = "0.6", default-features = false, features = ["alloc"] }
+objc2 = { version = "0.6", default-features = false, features = ["std"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSAccessibility", "NSAccessibilityProtocols", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSGraphics", "NSMenu", "NSMenuItem", "NSPanel", "NSPopUpButton", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSTextField", "NSView", "NSWindow"] }
