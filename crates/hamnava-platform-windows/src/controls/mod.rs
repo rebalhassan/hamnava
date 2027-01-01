@@ -29,7 +29,7 @@ impl WindowsControls {
     /// Starts nothing yet: the thread comes with the first read.
     pub fn new() -> Self {
         Self {
-            worker: Worker::new(),
+            worker: Worker::new("controls"),
         }
     }
 }

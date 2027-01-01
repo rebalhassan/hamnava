@@ -263,30 +263,32 @@ impl Target {
     }
 }
 
+const OUT_OF_VIEW: &str = "that control is gone or out of view";
+
 /// How far up the controls around a part are looked at.
 const MAX_ABOVE: usize = 200;
 
 /// Where a whole read would show this control: in the scroll areas and the window
 /// that it is in. Just the window when the app does not say.
-fn clip_around(element: &Element, window: Frame) -> Option<Frame> {
+fn clip_around(element: &Element, window: Frame) -> Result<Option<Frame>, PlatformError> {
     let mut above = Vec::new();
     let mut next = element.element("AXParent").ok().flatten();
     while let Some(parent) = next {
         let values = parent.many(&[kAXRoleAttribute, "AXPosition", "AXSize", "AXParent"]);
         let Ok([role, position, size, parent]) = values.as_deref() else {
-            return Some(window);
+            return Ok(Some(window));
         };
         let Some(role) = role.text().filter(|_| above.len() < MAX_ABOVE) else {
-            return Some(window);
+            return Ok(Some(window));
         };
         let done = role == "AXWindow";
         above.push((role, frame(position.value(), size.value())));
         if done {
-            return clip_from(above.into_iter());
+            return clip_from(above.into_iter()).map_err(|_| unavailable(OUT_OF_VIEW));
         }
         next = element.named_in(parent);
     }
-    Some(window)
+    Ok(Some(window))
 }
 
 /// Whether an element is the other one or somewhere in it.
@@ -411,7 +413,7 @@ impl Session {
             return Ok(());
         };
         let (entry, entry_place) = self.control(&window.id(), &row.key, element.deadline())?;
-        let clip = clip_around(&entry, window.frame);
+        let clip = clip_around(&entry, window.frame)?;
         let inside = is_in(element, &entry)?;
         let label = label_of(&mut self.registry, look, entry, entry_place, clip);
         if inside && row.is_still(label.as_deref(), bounds) {
@@ -458,17 +460,25 @@ impl Session {
         let wakes = !self.woken.contains(&process);
         let begun = Instant::now();
         let menu_time = if wakes { FIRST_MENU_TIME } else { MENU_TIME };
-        let (mut found, mut title) = self.snapshot(&target, menu_time)?;
+        let mut last = self.snapshot(&target, menu_time);
         if wakes {
             let mut watch = WakeWatch::new(target.app.chromium);
             let mut switched = false;
             let mut next = begun;
-            while !watch.settled(found.nodes.len(), found.page) && begun.elapsed() < WAKE_TIME {
-                if target.app.chromium
-                    && !found.page
-                    && !switched
-                    && begun.elapsed() >= SWITCH_AFTER
-                {
+            // An app that is just starting may not answer at first. Only a new answer
+            // counts, not an old one that was kept.
+            let mut answered = last.is_ok();
+            loop {
+                if let (true, Ok((found, _))) = (answered, &last) {
+                    if watch.settled(found.nodes.len(), found.page) {
+                        break;
+                    }
+                }
+                if begun.elapsed() >= WAKE_TIME {
+                    break;
+                }
+                let page = last.as_ref().is_ok_and(|(found, _)| found.page);
+                if target.app.chromium && !page && !switched && begun.elapsed() >= SWITCH_AFTER {
                     switched = true;
                     // Apps that do not know it say so, and nothing is lost.
                     let app = Element::application(target.window.pid, within(MESSAGING_TIMEOUT))?;
@@ -480,14 +490,17 @@ impl Session {
                     return Err(unavailable("nobody waits for this read any more"));
                 }
                 // Keep what we have when the app is too busy waking up to answer.
-                if let Ok(again) = self.snapshot(&target, menu_time) {
-                    (found, title) = again;
+                let again = self.snapshot(&target, menu_time);
+                answered = again.is_ok();
+                if answered || last.is_err() {
+                    last = again;
                 }
             }
             if watch.awake() {
                 self.woken.insert(process);
             }
         }
+        let (found, title) = last?;
         self.registry
             .keep_only(&found.places.keys().cloned().collect());
         self.note_processes();
@@ -583,7 +596,7 @@ impl Session {
         let look = look()?;
         let mut reading = Reading::new(&mut self.registry, &look);
         if matches!(place, Place::Tree { .. }) {
-            let clip = clip_around(&element, target.window.frame);
+            let clip = clip_around(&element, target.window.frame)?;
             if !reading.tree(element, place, clip) {
                 return Err(unavailable("that control did not answer"));
             }
@@ -592,7 +605,7 @@ impl Session {
         }
         let found = reading.finish();
         if found.nodes.is_empty() {
-            return Err(unavailable("that control is gone or out of view"));
+            return Err(unavailable(OUT_OF_VIEW));
         }
         let read_ms = millis(started);
         let truncated = found.incomplete();

@@ -237,7 +237,7 @@ mod native {
 
     /// Core Audio has no time limit of its own, so it gets one thread, and while
     /// that is stuck every further change is refused.
-    static SOUND: LazyLock<Worker<()>> = LazyLock::new(Worker::new);
+    static SOUND: LazyLock<Worker<()>> = LazyLock::new(|| Worker::new("sound commands"));
 
     /// The frame to go back to, of the last window only. A minimized window is
     /// not brought back here: by then another window is in front.

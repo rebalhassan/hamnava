@@ -463,31 +463,43 @@ impl Found {
     }
 }
 
+/// The element lies outside the part of the screen that could show it.
+#[derive(Debug)]
+pub(super) struct Hidden;
+
 /// The part of the screen that shows what is in an element with this role and
-/// frame, which itself is shown in `clip`. `None` is everywhere.
-fn clip_inside(role: &str, clip: Option<Frame>, frame: Option<Frame>) -> Option<Frame> {
+/// frame, when `clip` is the part that could show the element. `None` is
+/// everywhere.
+fn clip_inside(
+    role: &str,
+    clip: Option<Frame>,
+    frame: Option<Frame>,
+) -> Result<Option<Frame>, Hidden> {
+    // These lie over the window and may reach outside it.
+    if matches!(role, "AXWindow" | "AXSheet" | "AXPopover" | "AXMenu") {
+        return Ok(frame);
+    }
     let shown = frame.filter(Frame::has_area);
-    match role {
-        // These lie over the window and may reach outside it.
-        "AXWindow" | "AXSheet" | "AXPopover" | "AXMenu" => frame,
-        "AXScrollArea" => match (clip, shown) {
-            (Some(clip), Some(shown)) => Some(clip.intersect(&shown)),
-            (clip, shown) => clip.or(shown),
-        },
+    let both = clip.zip(shown).map(|(clip, shown)| clip.intersect(&shown));
+    if both.is_some_and(|both| !both.has_area()) {
+        return Err(Hidden);
+    }
+    Ok(match role {
+        "AXScrollArea" => both.or(clip).or(shown),
         // A row that is shown is read whole: its first text names it.
         "AXRow" => None,
         _ => clip,
-    }
+    })
 }
 
 /// The clip that a whole read has for an element, from the roles and frames of
 /// what it is in, nearest first.
 pub(super) fn clip_from(
     above: impl DoubleEndedIterator<Item = (String, Option<Frame>)>,
-) -> Option<Frame> {
+) -> Result<Option<Frame>, Hidden> {
     above
         .rev()
-        .fold(None, |clip, (role, frame)| clip_inside(&role, clip, frame))
+        .try_fold(None, |clip, (role, frame)| clip_inside(&role, clip, frame))
 }
 
 /// One read of a window, its pop-ups and its menus.
@@ -599,14 +611,9 @@ impl<'read, S: Source> Reading<'read, S> {
             if raw == "AXMenuBar" {
                 continue;
             }
-            let inside_clip = clip_inside(raw, clip, described.frame);
-            let over = matches!(raw, "AXWindow" | "AXSheet" | "AXPopover" | "AXMenu");
-            let clip = if over { inside_clip } else { clip };
-            if let (Some(clip), Some(frame)) = (clip, described.frame.filter(Frame::has_area)) {
-                if !clip.intersect(&frame).has_area() {
-                    continue;
-                }
-            }
+            let Ok(inside_clip) = clip_inside(raw, clip, described.frame) else {
+                continue;
+            };
             self.found.page |= raw == "AXWebArea" && !described.children.is_empty();
             let place_inside = inside(&described, &place);
             // What is inside a password field could spell it out.
@@ -1258,17 +1265,19 @@ mod tests {
         let window = ("AXWindow".to_owned(), frame(0.0, 0.0, 500.0, 500.0));
         let area = ("AXScrollArea".to_owned(), frame(0.0, 0.0, 100.0, 100.0));
         let group = ("AXGroup".to_owned(), frame(0.0, 0.0, 900.0, 900.0));
-        let clip = |above: &[(String, Option<Frame>)]| clip_from(above.iter().cloned());
-        assert_eq!(clip(&[group.clone(), window.clone()]), window.1);
+        let clip = |above: &[(String, Option<Frame>)]| clip_from(above.iter().cloned()).ok();
+        assert_eq!(clip(&[group.clone(), window.clone()]), Some(window.1));
         let scrolled = [group.clone(), area.clone(), window.clone()];
-        assert_eq!(clip(&scrolled), area.1);
-        // What is in a row is read whole.
-        let row = ("AXRow".to_owned(), frame(0.0, 0.0, 100.0, 20.0));
-        assert_eq!(clip(&[group, row, area, window.clone()]), None);
+        assert_eq!(clip(&scrolled), Some(area.1));
+        // What is in a row is read whole, unless the row was scrolled away.
+        let row = |y| ("AXRow".to_owned(), frame(0.0, y, 100.0, 20.0));
+        let in_row = |y| clip(&[group.clone(), row(y), area.clone(), window.clone()]);
+        assert_eq!(in_row(0.0), Some(None));
+        assert_eq!(in_row(200.0), None);
         // A sheet lies over the window and has an edge of its own.
         let sheet = ("AXSheet".to_owned(), frame(600.0, 0.0, 50.0, 50.0));
-        assert_eq!(clip(&[sheet.clone(), window]), sheet.1);
-        assert_eq!(clip(&[]), None);
+        assert_eq!(clip(&[sheet.clone(), window.clone()]), Some(sheet.1));
+        assert_eq!(clip(&[]), Some(None));
     }
 
     #[test]
