@@ -89,8 +89,9 @@ Copy the counts and times that a test prints, also when it passes.
 | `live_ci_fills_textedit` | nothing | pass |
 | `live_ci_uses_every_kind_of_control` | nothing; it opens a small window of its own | pass |
 | `live_ci_selecting_a_row_lets_go_of_the_other` | nothing; it opens a small window of its own | pass |
-| `live_ci_an_app_notices_a_fill` | nothing; four small windows open, one after the other | pass: then `APPS_NOTICE` in `controls/act.rs` may become true. If it fails, direct filling stays off. Write down its two lines "is noticed" |
+| `live_ci_an_app_notices_a_fill` | nothing; four small windows open, one after the other | pass, as on GitHub's Mac. If it fails, `APPS_NOTICE` in `controls/act.rs` has to become false. Write down its two lines "is noticed" |
 | `live_ci_presses_a_button_in_a_row_only_while_the_row_is_the_same` | nothing; it opens a small window of its own | pass |
+| `live_ci_opens_and_closes_a_triangle` | nothing; it opens a small window of its own | pass |
 | `live_ci_refuses_a_password_field_and_a_disabled_button` | nothing; it opens a small window of its own | pass |
 | `live_ci_menus_belong_to_an_open_sheet` | nothing; it opens a small window of its own and a sheet on it | pass |
 | `live_ci_presses_a_closed_menu_entry` | macOS in English | pass |
@@ -143,6 +144,7 @@ Replace "not run". Copy the `answer N:` lines as they are; put long ones under t
 | `live_ci_selecting_a_row_lets_go_of_the_other` | not run |
 | `live_ci_an_app_notices_a_fill` | not run |
 | `live_ci_presses_a_button_in_a_row_only_while_the_row_is_the_same` | not run |
+| `live_ci_opens_and_closes_a_triangle` | not run |
 | `live_ci_refuses_a_password_field_and_a_disabled_button` | not run |
 | `live_ci_menus_belong_to_an_open_sheet` | not run |
 | `live_ci_presses_a_closed_menu_entry` | not run |

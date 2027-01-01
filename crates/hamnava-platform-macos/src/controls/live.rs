@@ -6,7 +6,7 @@ use hamnava_platform::{
     ActOutcome, ControlNode, ControlRole, ControlSource, ControlTarget, ControlVerb, WindowControls,
 };
 
-use super::act::{measure_fill, APPS_NOTICE};
+use super::act::measure_fill;
 use super::read::Session;
 use super::MacControls;
 use crate::geometry::{displays, rect_to_bounds};
@@ -198,10 +198,7 @@ async fn live_ci_fills_textedit() {
         Some(text),
     )
     .await;
-    assert_eq!(filled, FILLED);
-    if !APPS_NOTICE {
-        return;
-    }
+    assert_eq!(filled, ActOutcome::Confirmed);
     let read = controls.read(&window.id()).await.unwrap();
     let value = read.nodes.iter().find(|node| field(node)).unwrap();
     assert!(value.value.as_deref() == Some(text), "another text");
@@ -222,7 +219,7 @@ async fn live_ci_uses_every_kind_of_control() {
     assert_eq!(chosen, ActOutcome::Confirmed);
     let field = can(ControlRole::Edit, ControlVerb::Fill);
     let filled = act(&controls, &id, &field, ControlVerb::Fill, Some("new")).await;
-    assert_eq!(filled, FILLED);
+    assert_eq!(filled, ActOutcome::Confirmed);
     let focused = act(&controls, &id, &field, ControlVerb::Focus, None).await;
     assert_eq!(focused, ActOutcome::Confirmed);
     // Last, because its open menu keeps the window busy.
@@ -255,13 +252,6 @@ async fn live_ci_selecting_a_row_lets_go_of_the_other() {
     assert_eq!((state("Alpha"), state("Beta")), (Some(false), Some(true)));
 }
 
-/// How a fill ends: fields are left to typing until apps are known to notice one.
-const FILLED: ActOutcome = if APPS_NOTICE {
-    ActOutcome::Confirmed
-} else {
-    ActOutcome::Unsupported
-};
-
 /// Fills the field with this value in a new window, and says whether its app noticed:
 /// whether each of `counts` went up within a second.
 fn notices(value: &str, counts: &[&str], typed: bool) -> bool {
@@ -291,7 +281,7 @@ fn live_ci_an_app_notices_a_fill() {
         println!("{value}: a new value is noticed: {direct}, text typed over: {typed}");
         typed
     });
-    assert_eq!(noticed, [true, true], "keep APPS_NOTICE false");
+    assert_eq!(noticed, [true, true], "set APPS_NOTICE to false");
 }
 
 /// The button "Delete" in the row with this name.
@@ -324,11 +314,35 @@ async fn live_ci_presses_a_button_in_a_row_only_while_the_row_is_the_same() {
     let pressed = act_on(&controls, &first, ControlVerb::Press, None).await;
     assert_eq!(pressed, ActOutcome::Sent);
     assert!(wait(|| (form.count("removed") == 1).then_some(())).is_some());
-    // Both rows now show another item, and the second button looks as before.
+    // The rows now show other items in the same views, and the button is the same.
     let refused = controls.act(&second, ControlVerb::Press, None).await;
     println!("in a changed row: {refused:?}");
-    assert!(refused.is_err());
+    let error = refused.unwrap_err().to_string();
+    assert!(
+        error.contains("list has changed"),
+        "refused for another reason"
+    );
     assert_eq!(form.count("removed"), 1, "the wrong item was used");
+}
+
+#[tokio::test]
+#[ignore = "live: opens a window of its own"]
+async fn live_ci_opens_and_closes_a_triangle() {
+    let form = Form::open_more();
+    let (controls, id) = (MacControls::new(), form.id());
+    let triangle = can(ControlRole::Button, ControlVerb::Collapse);
+    let triangle = target(&controls, &id, triangle).await;
+    // It counts its presses: what is closed already is not pressed.
+    for (verb, presses) in [
+        (ControlVerb::Expand, 1),
+        (ControlVerb::Collapse, 2),
+        (ControlVerb::Collapse, 2),
+    ] {
+        let done = act_on(&controls, &triangle, verb, None).await;
+        assert_eq!(done, ActOutcome::Confirmed);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert_eq!(form.count("used"), presses, "{verb:?}");
+    }
 }
 
 #[tokio::test]

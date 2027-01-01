@@ -105,11 +105,10 @@ fn allowed(
 
 /// Whether apps notice a text that is put over the selected one.
 ///
-/// OPEN QUESTION, measured by `live_ci_an_app_notices_a_fill`. Until that test has
-/// passed on a Mac, every field is left to real typing. A value that is set instead
-/// is not noticed: a text field on GitHub's Mac showed the new text, and its own
-/// handler was not called.
-pub(super) const APPS_NOTICE: bool = false;
+/// Yes, as `live_ci_an_app_notices_a_fill` showed on GitHub's Mac: a text field by its
+/// own handler and its bound value, a text view by its handler. A value that is set
+/// instead is not noticed by a text field. False leaves every field to real typing.
+const APPS_NOTICE: bool = true;
 
 /// What filling needs of a text field. Apps do not notice a new value, so its text
 /// is replaced as by typing.

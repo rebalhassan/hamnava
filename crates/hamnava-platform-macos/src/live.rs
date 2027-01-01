@@ -286,7 +286,11 @@ function run(args) {
                 removed += 1;
                 count();
                 rows = ['Gamma', 'Delta'];
-                items.reloadData;
+                // As a list does that uses its rows again: only the text is new.
+                rows.forEach((name, row) => {
+                    const cell = items.viewAtColumnRowMakeIfNecessary(0, row, false);
+                    cell.subviews.objectAtIndex(0).stringValue = $(name);
+                });
             } },
             'use:': { types: ['void', ['id']], implementation: () => {
                 used += 1;
@@ -349,6 +353,11 @@ function run(args) {
         add($.NSButton.buttonWithTitleTargetAction($('Off'), asker, 'use:'), 340, 135, 100, 30)
             .enabled = false;
         add($.NSButton.buttonWithTitleTargetAction($('Sheet'), asker, 'sheet:'), 450, 135, 100, 30);
+        const triangle = add($.NSButton.buttonWithTitleTargetAction($(''), asker, 'use:'),
+            560, 135, 30, 30);
+        triangle.setButtonType($.NSButtonTypePushOnPushOff);
+        triangle.bezelStyle = $.NSBezelStyleDisclosure;
+        triangle.setAccessibilityLabel($('More'));
         items = $.NSTableView.alloc.initWithFrame($.NSMakeRect(0, 0, 220, 80));
         items.rowHeight = 26;
         for (const name of ['name', 'tools']) {
@@ -401,7 +410,7 @@ impl Form {
 
     /// Opens it with more in it: a bound field "bound", a text view "page", a
     /// password field, a button "Off" that is disabled, a button "Sheet" that opens a
-    /// sheet, a menu "Tools" with "Use", and a table whose rows have a button
+    /// sheet, a disclosure triangle "More", a menu "Tools" with "Use", and a table whose rows have a button
     /// "Delete" in a cell of its own. That button gives both rows other names.
     pub fn open_more() -> Self {
         Self::start(200, 200, false, 0, true)
