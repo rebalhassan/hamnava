@@ -91,8 +91,9 @@ pub struct WindowMap {
     inside: Vec<Inside>,
     /// The nearest part each of `controls` is, or is in.
     parts: Vec<Option<ControlId>>,
-    /// Where in `controls` the first text inside each of them is.
-    first_text: Vec<Option<usize>>,
+    /// Where in `controls` is what names each of them, if it is an entry of a
+    /// list without a name.
+    entry_label: Vec<Option<usize>>,
 }
 
 impl WindowMap {
@@ -108,7 +109,7 @@ impl WindowMap {
             children: HashMap::new(),
             inside: Vec::new(),
             parts: Vec::new(),
-            first_text: Vec::new(),
+            entry_label: Vec::new(),
         };
         map.set_controls(controls);
         map
@@ -143,7 +144,7 @@ impl WindowMap {
         }
         self.parts = parts;
         let outer: Vec<Option<usize>> = self.controls.iter().map(|c| c.node.parent).collect();
-        self.first_text = diff::first_texts(self.controls.iter().map(|c| &c.node), &outer);
+        self.entry_label = diff::entry_labels(self.controls.iter().map(|c| &c.node), &outer);
     }
 
     fn get(&self, id: ControlId) -> Option<&Control> {
@@ -164,11 +165,14 @@ impl WindowMap {
         self.parts.get(*at).copied().flatten()
     }
 
-    /// The first text with something in it inside a control.
-    fn first_text(&self, control: &Control) -> Option<&Control> {
+    /// The text or cell that names an entry of a list without a name, or says
+    /// more than the number that is its name.
+    fn entry_label(&self, control: &Control) -> Option<&Control> {
         let at = self.index.get(&control.id)?;
-        let text = self.first_text.get(*at).copied().flatten()?;
-        self.controls.get(text)
+        let text = self.entry_label.get(*at).copied().flatten()?;
+        let own = clean(&control.node.name);
+        let says_more = |text: &&Control| !diff::has_letter(&own) && clean(&text.node.name) != own;
+        self.controls.get(text).filter(says_more)
     }
 
     /// Everything a control is in, the nearest first.
@@ -357,6 +361,17 @@ fn describe(node: &ControlNode) -> String {
     }
 }
 
+/// The same for an entry of a list that `label` names. An entry with a name of
+/// its own, such as a row number, goes by both: `list item "1" ("Anna")`.
+fn describe_entry(node: &ControlNode, label: &Control) -> String {
+    let (entry, label) = (describe(node), clean(&label.node.name));
+    if clean(&node.name).is_empty() {
+        format!("{entry} \"{label}\"")
+    } else {
+        format!("{entry} (\"{label}\")")
+    }
+}
+
 const fn role_name(role: ControlRole) -> &'static str {
     match role {
         ControlRole::Window => "window",
@@ -433,6 +448,59 @@ pub mod fixtures {
             verbs,
             origin: ControlOrigin::Tree,
         }
+    }
+
+    /// A list view as Win32 reports it: each row has the name of its first
+    /// column, and a text for every column. Cells in brackets are buttons. The
+    /// system keeps every identity in its place.
+    pub fn list_view(rows: &[&[&str]]) -> Vec<ControlNode> {
+        let mut nodes = vec![
+            node(1, None, ControlRole::Window, "App"),
+            node(2, Some(0), ControlRole::List, "People"),
+        ];
+        for (row, cells) in (1..).zip(rows) {
+            let at = nodes.len();
+            nodes.push(node(row * 100, Some(1), ControlRole::ListItem, cells[0]));
+            for (place, cell) in (1..).zip(*cells) {
+                let name = cell.trim_matches(['[', ']']);
+                let role = if name == *cell {
+                    ControlRole::Text
+                } else {
+                    ControlRole::Button
+                };
+                nodes.push(node(row * 100 + place, Some(at), role, name));
+            }
+        }
+        nodes
+    }
+
+    /// A web table as Chromium reports it on Windows: rows without a name and
+    /// cells named from what is in them, all of one kind, and no texts. A cell
+    /// in brackets is a button. The system keeps every identity in its place.
+    pub fn web_table(rows: &[&[&str]]) -> Vec<ControlNode> {
+        let mut nodes = vec![
+            node(1, None, ControlRole::Window, "App"),
+            node(2, Some(0), ControlRole::Table, "People"),
+        ];
+        for (row, cells) in (1..).zip(rows) {
+            let at = nodes.len();
+            nodes.push(node(row * 100, Some(1), ControlRole::ListItem, ""));
+            for (place, cell) in (1..).zip(*cells) {
+                let key = row * 100 + place * 2;
+                let name = cell.trim_matches(['[', ']']);
+                let inside = nodes.len();
+                nodes.push(node(key, Some(at), ControlRole::ListItem, name));
+                if name != *cell {
+                    nodes.push(node(key + 1, Some(inside), ControlRole::Button, name));
+                }
+            }
+        }
+        for node in &mut nodes {
+            if node.role == ControlRole::ListItem {
+                node.verbs.clear();
+            }
+        }
+        nodes
     }
 
     pub fn window(id: &str, nodes: Vec<ControlNode>) -> WindowControls {
