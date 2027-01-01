@@ -12,7 +12,7 @@ use hamnava_platform::{ControlKey, PlatformError, WindowControls};
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSRunningApplication;
 
-use super::registry::Registry;
+use super::registry::{exited, Registry};
 use super::roles::{is_chromium, is_system_prompt, Field, WakeWatch};
 use super::walk::{Entry, Facts, Found, Look, Place, Reading, Source, Value};
 use super::worker::Caller;
@@ -166,8 +166,6 @@ impl Source for Element {
 /// What macOS knows about a running app. Empty for a program that is no app.
 #[derive(Default)]
 struct App {
-    /// When it started, because process ids are used again.
-    started: u64,
     chromium: bool,
     /// The file name of its program.
     program: String,
@@ -191,9 +189,6 @@ impl App {
         });
         let id = app.bundleIdentifier().map(|id| id.to_string());
         Self {
-            started: app
-                .launchDate()
-                .map_or(0, |date| date.timeIntervalSince1970().to_bits()),
             chromium: electron || is_chromium(id.as_deref().unwrap_or_default()),
             program: app
                 .executableURL()
@@ -202,6 +197,15 @@ impl App {
                 .unwrap_or_default(),
         }
     }
+}
+
+/// When an app started, because process ids are used again. `None` for a program
+/// that is no app.
+fn started(pid: i32) -> Option<u64> {
+    autoreleasepool(|_| {
+        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
+        Some(app.launchDate()?.timeIntervalSince1970().to_bits())
+    })
 }
 
 /// Whether the process is one of a browser or of an app built on one.
@@ -289,8 +293,10 @@ struct Known {
 pub(super) struct Session {
     registry: Registry<Element>,
     known: Option<Known>,
-    /// Process id and start time of apps already woken.
-    woken: HashSet<(i32, u64)>,
+    /// When each process with elements in the registry started.
+    started: HashMap<i32, Option<u64>>,
+    /// Apps already woken, with their start: a process id alone can be reused.
+    woken: HashSet<(i32, Option<u64>)>,
 }
 
 const TREE: Place = Place::Tree {
@@ -324,6 +330,26 @@ impl Session {
         Ok((element.until(deadline, MESSAGING_TIMEOUT)?, place.clone()))
     }
 
+    /// Lets go of everything that belongs to processes that have ended.
+    fn forget_exited(&mut self) {
+        for (pid, seen) in self.registry.processes() {
+            let then = self.started.get(&pid).copied().flatten();
+            if exited(then, started(pid), seen) {
+                self.registry.forget_process(pid);
+                self.started.remove(&pid);
+            }
+        }
+    }
+
+    /// Notes when the processes in the registry started.
+    fn note_processes(&mut self) {
+        let processes = self.registry.processes();
+        self.started.retain(|pid, _| processes.contains_key(pid));
+        for pid in processes.into_keys() {
+            self.started.entry(pid).or_insert_with(|| started(pid));
+        }
+    }
+
     /// Reads the window, and wakes its app when this is the first time.
     pub(super) fn read(
         &mut self,
@@ -332,19 +358,20 @@ impl Session {
     ) -> Result<WindowControls, PlatformError> {
         require_permission()?;
         let target = Target::open(window_id)?;
-        let process = (target.window.pid, target.app.started);
+        self.forget_exited();
+        let process = (target.window.pid, started(target.window.pid));
         let wakes = !self.woken.contains(&process);
-        let started = Instant::now();
+        let begun = Instant::now();
         let (mut found, mut title) = self.snapshot(&target)?;
         if wakes {
             let mut watch = WakeWatch::new(target.app.chromium);
             let mut switched = false;
-            let mut next = started;
-            while !watch.settled(found.nodes.len(), found.page) && started.elapsed() < WAKE_TIME {
+            let mut next = begun;
+            while !watch.settled(found.nodes.len(), found.page) && begun.elapsed() < WAKE_TIME {
                 if target.app.chromium
                     && !found.page
                     && !switched
-                    && started.elapsed() >= SWITCH_AFTER
+                    && begun.elapsed() >= SWITCH_AFTER
                 {
                     switched = true;
                     // Apps that do not know it say so, and nothing is lost.
@@ -367,7 +394,8 @@ impl Session {
         }
         self.registry
             .keep_only(&found.places.keys().cloned().collect());
-        let read_ms = millis(started);
+        self.note_processes();
+        let read_ms = millis(begun);
         tracing::info!(
             controls = found.nodes.len(),
             ms = read_ms,
@@ -457,6 +485,7 @@ impl Session {
             truncated = found.truncated,
             "part of a window read"
         );
+        self.note_processes();
         if let Some(known) = self.known.as_mut() {
             known.places.extend(found.places);
         }

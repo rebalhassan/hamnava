@@ -10,6 +10,11 @@ use hamnava_platform::ControlKey;
 /// comes back, as after scrolling, gets its old key.
 const MOST_UNSEEN: usize = 20_000;
 
+/// The most elements held at all. Above this everything is forgotten, which
+/// costs the controls their keys but never gives a key away. Reads that end
+/// early and never reach [`Registry::keep_only`] would otherwise add up.
+const MOST_KNOWN: usize = 60_000;
+
 struct Known<T> {
     n: i32,
     item: T,
@@ -25,6 +30,8 @@ pub struct Registry<T> {
     /// The first `n` no element ever had. It only rises when elements are
     /// forgotten for good, because their own `n` is then no longer known.
     unused: i32,
+    /// How many elements are held.
+    known: usize,
 }
 
 impl<T> Default for Registry<T> {
@@ -32,6 +39,7 @@ impl<T> Default for Registry<T> {
         Self {
             slots: HashMap::new(),
             unused: 0,
+            known: 0,
         }
     }
 }
@@ -57,7 +65,14 @@ fn control_key([pid, low, high]: [i32; 3], n: i32) -> ControlKey {
 
 impl<T: PartialEq + Clone> Registry<T> {
     /// The key of `item`: the one it has, or a new one.
+    ///
+    /// Looks through all elements with this hash, the only place that does. If
+    /// question 4 of `docs/notes/mac-live-checks.md` shows that many share one,
+    /// this is what has to become faster.
     pub fn key(&mut self, pid: i32, hash: u64, item: &T) -> ControlKey {
+        if self.known >= MOST_KNOWN {
+            self.forget(|_, _| true);
+        }
         let [low, high] = halves(hash);
         let slot = [pid, low, high];
         let items = self.slots.entry(slot).or_default();
@@ -72,6 +87,7 @@ impl<T: PartialEq + Clone> Registry<T> {
                 item: item.clone(),
                 seen: true,
             });
+            self.known += 1;
             n
         };
         control_key(slot, n)
@@ -90,27 +106,56 @@ impl<T: PartialEq + Clone> Registry<T> {
     /// Leaves out every element that a full read did not see.
     pub fn keep_only(&mut self, seen: &HashSet<ControlKey>) {
         let mut unseen = 0_usize;
-        let mut highest = -1;
         for (slot, items) in &mut self.slots {
             for known in items {
                 known.seen = seen.contains(&control_key(*slot, known.n));
                 unseen += usize::from(!known.seen);
-                highest = highest.max(known.n);
             }
         }
         if unseen > MOST_UNSEEN {
-            self.unused = self.unused.max(highest.saturating_add(1));
-            self.slots.retain(|_, items| {
-                items.retain(|known| known.seen);
-                !items.is_empty()
-            });
+            self.forget(|_, known| !known.seen);
         }
     }
+
+    /// The processes that have elements here, and whether the last read saw one.
+    pub fn processes(&self) -> HashMap<i32, bool> {
+        let mut processes = HashMap::new();
+        for ([pid, ..], items) in &self.slots {
+            *processes.entry(*pid).or_insert(false) |= items.iter().any(|known| known.seen);
+        }
+        processes
+    }
+
+    /// Forgets all elements of a process that is gone. Another one can get its
+    /// number, and an element of it could then pass for an old one.
+    pub fn forget_process(&mut self, pid: i32) {
+        self.forget(|slot, _| slot[0] == pid);
+    }
+
+    /// Forgets elements for good. Raising `unused` first is what keeps their keys
+    /// from being given out again.
+    fn forget(&mut self, gone: impl Fn(&[i32; 3], &Known<T>) -> bool) {
+        let all = self.slots.values().flatten();
+        let highest = all.map(|known| known.n).max().unwrap_or(-1);
+        self.unused = self.unused.max(highest.saturating_add(1));
+        self.slots.retain(|slot, items| {
+            items.retain(|known| !gone(slot, known));
+            !items.is_empty()
+        });
+        self.known = self.slots.values().map(Vec::len).sum();
+    }
+}
+
+/// Whether a process that had elements is gone, from when it started, then and
+/// now. Only apps have a start time. Any other, such as the helper that shows a
+/// Save panel, counts as there for as long as its elements are seen.
+pub fn exited(then: Option<u64>, now: Option<u64>, seen: bool) -> bool {
+    then != now || (now.is_none() && !seen)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
 
     use hamnava_platform::ControlKey;
     use proptest::prelude::*;
@@ -182,6 +227,55 @@ mod tests {
         for hash in 0..4_000 {
             assert!(!old.contains(&registry.key(PID, hash, &usize::MIN)));
         }
+    }
+
+    #[test]
+    fn reads_that_never_finish_do_not_fill_the_memory() {
+        let mut registry = Registry::default();
+        let old = registry.key(PID, 0, &usize::MAX);
+        // `keep_only` is never called.
+        for item in 0..2 * MOST_KNOWN {
+            registry.key(PID, item as u64 % 4_000, &item);
+            assert!(registry.known <= MOST_KNOWN);
+        }
+        let held: usize = registry.slots.values().map(Vec::len).sum();
+        assert_eq!(held, registry.known);
+        // Forgotten, and its key is not given to another element.
+        for item in 0..4_000 {
+            assert_ne!(registry.key(PID, 0, &(3 * MOST_KNOWN + item)), old);
+        }
+    }
+
+    #[test]
+    fn an_exited_process_is_forgotten_and_its_keys_are_not_used_again() {
+        let mut registry = Registry::default();
+        let old = registry.key(PID, 5, &"save");
+        let other = registry.key(PID + 1, 5, &"save");
+        registry.keep_only(&HashSet::from([old.clone()]));
+        assert_eq!(
+            registry.processes(),
+            HashMap::from([(PID, true), (PID + 1, false)])
+        );
+        registry.forget_process(PID);
+        assert_eq!(registry.get(&old), None);
+        assert_eq!(registry.known, 1);
+        // A new process with the same number, and an element that looks equal.
+        assert_ne!(registry.key(PID, 5, &"save"), old);
+        assert_eq!(registry.key(PID + 1, 5, &"save"), other);
+    }
+
+    #[test]
+    fn a_process_is_gone_when_its_number_has_a_new_start() {
+        assert!(exited(Some(1), Some(2), true), "another app has the number");
+        assert!(!exited(Some(1), Some(1), false));
+        assert!(
+            exited(None, Some(1), true),
+            "a helper's number went to an app"
+        );
+        // No app, as the helper that shows a Save panel: there while it is seen.
+        assert!(exited(None, None, false));
+        assert!(!exited(None, None, true));
+        assert!(exited(Some(1), None, true), "the app is gone");
     }
 
     #[test]
