@@ -280,26 +280,67 @@ fn is_invisible(c: char) -> bool {
         )
 }
 
+/// Zero-width non-joiner and joiner: invisible, but they shape the letters
+/// and emoji on both sides of them.
+const fn is_joiner(c: char) -> bool {
+    matches!(c, '\u{200c}' | '\u{200d}')
+}
+
+/// One word without its invisible characters. A joiner stays only between
+/// two visible characters.
+fn visible_word(word: &str) -> String {
+    let mut shown = String::new();
+    let mut joiner = None;
+    for c in word.chars() {
+        if is_joiner(c) {
+            joiner = Some(c);
+        } else if !is_invisible(c) {
+            if let Some(joiner) = joiner.take().filter(|_| !shown.is_empty()) {
+                shown.push(joiner);
+            }
+            shown.push(c);
+        }
+    }
+    shown
+}
+
+/// Untrusted text, such as a control's name, as the user may see it.
+///
+/// It is on one line, without invisible or direction-changing characters, and
+/// cut with `…` after 60 characters. Empty when nothing in it is visible.
+///
+/// # Examples
+/// ```
+/// use hamnava_agent::visible_name;
+/// assert_eq!(visible_name("Save\n as\u{202e}"), "Save as");
+/// assert_eq!(visible_name("\u{200b}"), "");
+/// ```
+#[must_use]
+pub fn visible_name(text: &str) -> String {
+    let words = text
+        .split_whitespace()
+        .map(visible_word)
+        .filter(|word| !word.is_empty());
+    let name = words.collect::<Vec<_>>().join(" ");
+    let mut chars = name.chars();
+    let short: String = chars.by_ref().take(MAX_SUMMARY_NAME).collect();
+    if chars.next().is_none() {
+        return name;
+    }
+    format!("{}…", short.trim_end_matches(is_joiner))
+}
+
 /// A control's visible name on one short line. A control number like `#63`
 /// means nothing to the user; a bare `7` is a name, as on a calculator.
 fn control_name(target: &str) -> String {
-    let words = target
-        .split_whitespace()
-        .map(|word| word.chars().filter(|c| !is_invisible(*c)).collect())
-        .filter(|word: &String| !word.is_empty());
-    let name = words.collect::<Vec<_>>().join(" ");
+    let name = visible_name(target);
     let is_number = name
         .strip_prefix('#')
         .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()));
     if name.is_empty() || is_number {
         return "a control".into();
     }
-    let mut chars = name.chars();
-    let mut short: String = chars.by_ref().take(MAX_SUMMARY_NAME).collect();
-    if chars.next().is_some() {
-        short.push('…');
-    }
-    short
+    name
 }
 
 fn default_for_tool(call: &ToolCall, ctx: &PolicyContext, file: &PolicyFile) -> PolicyDecision {
@@ -452,6 +493,27 @@ mod tests {
 
     mod controls;
     mod stage2_tools;
+
+    #[test]
+    fn a_visible_name_keeps_a_joiner_only_between_visible_characters() {
+        // A Persian word, a joined emoji, and one whose selector is dropped.
+        let persian = "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}";
+        let emoji = "\u{1f468}\u{200d}\u{1f469}";
+        for (text, expected) in [
+            (persian, persian),
+            (emoji, emoji),
+            (
+                "\u{2764}\u{fe0f}\u{200d}\u{1f525}",
+                "\u{2764}\u{200d}\u{1f525}",
+            ),
+            ("\u{200d}Save\u{200c} as\u{200d}", "Save as"),
+            ("\u{200c}\u{200d}", ""),
+        ] {
+            assert_eq!(visible_name(text), expected, "{text:?}");
+        }
+        let cut = format!("{}\u{200d}bc", "a".repeat(59));
+        assert_eq!(visible_name(&cut), format!("{}…", "a".repeat(59)));
+    }
 
     #[test]
     fn mcp_auto_approval_skips_downgrade_but_never_blocks() {

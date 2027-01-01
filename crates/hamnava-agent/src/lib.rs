@@ -24,6 +24,7 @@ pub use loop_::{
     AgentLoop, AgentLoopLimits, AgentProvider, ConfirmPrompt, PlanStream, PlannedCall,
     PolicyContextSource, StepOutcome, StepReport, ToolSchema,
 };
+pub use policy::evaluate::visible_name;
 pub use policy::{
     evaluate, AgentState, DefaultPolicyEngine, LedgerEntry, PolicyClass, PolicyContext,
     PolicyDecision, PolicyEngine, RiskLevel, TrustLevel, PREAPPROVABLE_TOOLS,

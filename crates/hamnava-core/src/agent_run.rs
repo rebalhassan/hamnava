@@ -30,6 +30,8 @@ use crate::event::{CoreEvent, DrawShape};
 use crate::fsm::{transition, AgentState, SessionState, TransitionEvent};
 use crate::types::{ActionId, RiskLevel, StepOutcome};
 
+mod steps;
+
 /// Extra pause before the screenshot after a batch that launched an app or
 /// page without waiting for it.
 /// How long a canvas call waits for the window to say whether the code ran.
@@ -1694,6 +1696,9 @@ pub async fn drive(
                 let Some(prompt) = report.confirm else { break };
                 // Capture before clicking the card can move foreground to Hamnava.
                 keyboard_target = actuator.confirmation_target(agent.pending_call()).await;
+                // No control map to ask yet, so a control number stays "a control".
+                let steps =
+                    steps::for_card(&mut agent, &prompt.summary, steps::PLAN_WAIT, |_| None).await;
                 driver.go(TransitionEvent::PlanProduced).await;
                 driver.go(TransitionEvent::ObservationComplete).await;
                 let details = crate::agent_tools::mcp::confirm_details(agent.pending_call());
@@ -1708,6 +1713,7 @@ pub async fn drive(
                         details: details.clone(),
                         computer_use: asks_computer_use,
                         worker: None,
+                        steps: steps.into(),
                     })
                     .await;
                 let asked = std::time::Instant::now();
@@ -1951,6 +1957,7 @@ mod motion_tests {
 
 #[cfg(test)]
 mod tests {
+    mod steps;
     mod tools;
 
     use std::sync::Mutex;
