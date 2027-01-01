@@ -646,20 +646,25 @@ impl Client {
         Ok(snapshot)
     }
 
-    /// The controls around this one, nearest first, each with its properties.
+    /// The controls around this one, nearest first, each with its properties. An
+    /// app that does not answer ends it with an error.
     pub(super) fn above(
         &self,
         element: &IUIAutomationElement,
-    ) -> impl Iterator<Item = IUIAutomationElement> + '_ {
+    ) -> impl Iterator<Item = windows::core::Result<IUIAutomationElement>> + '_ {
         let up = |element: &IUIAutomationElement| {
-            // SAFETY: live interfaces; the end of the tree is an error here.
-            unsafe {
+            // SAFETY: live interfaces; the result is a new element with its cache.
+            let parent = unsafe {
                 self.walker
                     .GetParentElementBuildCache(element, &self.single)
+            };
+            match parent {
+                // Nothing above comes back as an error with a success code.
+                Err(error) if error.code().is_ok() => None,
+                parent => Some(parent),
             }
-            .ok()
         };
-        std::iter::successors(up(element), move |element| up(element))
+        std::iter::successors(up(element), move |last| up(last.as_ref().ok()?))
     }
 
     /// A control and what is in it now, on the screen, without values.

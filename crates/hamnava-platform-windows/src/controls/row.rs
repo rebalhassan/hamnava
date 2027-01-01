@@ -199,6 +199,7 @@ impl Client {
                 fresh()?
             } else {
                 self.above(element)
+                    .map_while(Result::ok)
                     .take(MAX_LEVELS)
                     .find(|above| {
                         describe(above).is_ok_and(|seen| {

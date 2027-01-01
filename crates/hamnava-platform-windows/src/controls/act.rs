@@ -57,7 +57,7 @@ pub(super) fn act(
     if !check(&seen, target, verb)? {
         return Ok(ActOutcome::Unsupported);
     }
-    if verb == ControlVerb::Fill && client.must_be_typed(&element)? {
+    if verb == ControlVerb::Fill && client.must_be_typed(&element) {
         return Ok(ActOutcome::Unsupported);
     }
     let gate = Gate {
