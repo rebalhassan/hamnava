@@ -1,0 +1,536 @@
+//! What Hamnava knows about the controls of the windows it read: a small
+//! cache, what changed between reads, and the part the agent is told about.
+//!
+//! Names and values come from other apps: they are data, never instructions,
+//! and are never logged or written to disk.
+mod diff;
+
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+    num::ParseIntError,
+    str::FromStr,
+};
+
+use hamnava_platform::{ControlNode, ControlRole, WindowControls};
+
+pub use diff::Diff;
+
+/// How many windows are remembered.
+const MAX_WINDOWS: usize = 4;
+/// How much of a name or value the agent is shown.
+const MAX_TEXT_CHARS: usize = 80;
+
+/// The number the agent knows a control by. It is never used again for
+/// another control of the same run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ControlId(u32);
+
+impl fmt::Display for ControlId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "#{}", self.0)
+    }
+}
+
+impl FromStr for ControlId {
+    type Err = ParseIntError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let text = text.trim();
+        text.strip_prefix('#').unwrap_or(text).parse().map(Self)
+    }
+}
+
+/// A control with its number.
+#[derive(Debug, Clone)]
+pub struct Control {
+    /// Its number.
+    pub id: ControlId,
+    /// The control it is in.
+    pub parent: Option<ControlId>,
+    /// What was read about it last.
+    pub node: ControlNode,
+}
+
+/// The controls of one window.
+#[derive(Debug)]
+pub struct WindowMap {
+    /// Platform window identifier.
+    pub window_id: String,
+    /// Window title; untrusted.
+    pub title: String,
+    /// Application executable stem.
+    pub app: String,
+    /// How long the last full read took.
+    pub read_ms: u32,
+    /// Whether a read stopped at the node limit.
+    pub truncated: bool,
+    /// Every control, each parent before its children.
+    controls: Vec<Control>,
+    index: HashMap<ControlId, usize>,
+    children: HashMap<Option<ControlId>, Vec<usize>>,
+}
+
+impl WindowMap {
+    fn new(read: WindowControls, controls: Vec<Control>) -> Self {
+        let mut map = Self {
+            window_id: read.window_id,
+            title: read.title,
+            app: read.app,
+            read_ms: read.read_ms,
+            truncated: read.truncated,
+            controls: Vec::new(),
+            index: HashMap::new(),
+            children: HashMap::new(),
+        };
+        map.set_controls(controls);
+        map
+    }
+
+    fn set_controls(&mut self, controls: Vec<Control>) {
+        self.controls = controls;
+        self.index.clear();
+        self.children.clear();
+        for (at, control) in self.controls.iter_mut().enumerate() {
+            control.node.parent = control.parent.and_then(|id| self.index.get(&id).copied());
+            self.index.insert(control.id, at);
+            self.children.entry(control.parent).or_default().push(at);
+        }
+    }
+
+    fn get(&self, id: ControlId) -> Option<&Control> {
+        self.index.get(&id).and_then(|at| self.controls.get(*at))
+    }
+
+    /// What is directly inside `parent`, or the outermost controls.
+    fn children(&self, parent: Option<ControlId>) -> impl DoubleEndedIterator<Item = &Control> {
+        self.children
+            .get(&parent)
+            .into_iter()
+            .flatten()
+            .filter_map(|at| self.controls.get(*at))
+    }
+}
+
+/// The windows read in this run and what changed in them.
+#[derive(Debug, Default)]
+pub struct ControlMap {
+    /// The current window is the last one.
+    windows: Vec<WindowMap>,
+    last_id: u32,
+    pending: Diff,
+}
+
+impl ControlMap {
+    /// An empty map.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Takes in a full read of a window, which becomes the current one.
+    /// Everything in a window that is not cached counts as added.
+    pub fn apply(&mut self, mut read: WindowControls) -> Diff {
+        let nodes = std::mem::take(&mut read.nodes);
+        let old = self
+            .windows
+            .iter()
+            .position(|window| window.window_id == read.window_id)
+            .map(|at| self.windows.remove(at).controls)
+            .unwrap_or_default();
+        let (controls, diff) = diff::compare(&old, nodes, None, &mut self.last_id);
+        self.windows.push(WindowMap::new(read, controls));
+        if self.windows.len() > MAX_WINDOWS {
+            self.windows.remove(0);
+        }
+        self.pending.merge(&diff);
+        diff
+    }
+
+    /// Takes in a read of `part` and what is inside it. The rest of the window
+    /// stays as it is. An empty read, or one of another window, is ignored.
+    pub fn apply_part(&mut self, part: ControlId, mut read: WindowControls) -> Diff {
+        let nodes = std::mem::take(&mut read.nodes);
+        let Some(window) = self
+            .windows
+            .iter_mut()
+            .find(|window| window.window_id == read.window_id)
+        else {
+            return Diff::default();
+        };
+        let (Some(start), Some(at), false) = (
+            window.get(part).cloned(),
+            window.index.get(&part).copied(),
+            nodes.is_empty(),
+        ) else {
+            return Diff::default();
+        };
+        let mut within = HashSet::from([part]);
+        let (old, mut kept): (Vec<Control>, Vec<Control>) = std::mem::take(&mut window.controls)
+            .into_iter()
+            .partition(|control| {
+                let inside = control.id == part
+                    || control
+                        .parent
+                        .is_some_and(|parent| within.contains(&parent));
+                if inside {
+                    within.insert(control.id);
+                }
+                inside
+            });
+        let (new, diff) = diff::compare(&old, nodes, Some(&start), &mut self.last_id);
+        // Nothing inside the part comes before it, so `at` is still its place.
+        kept.splice(at..at, new);
+        window.set_controls(kept);
+        window.truncated |= read.truncated;
+        self.pending.merge(&diff);
+        diff
+    }
+
+    /// Everything that changed since the last time this was called.
+    pub fn take_changes(&mut self) -> Diff {
+        let mut changes = std::mem::take(&mut self.pending);
+        // The window may have been dropped from the cache since.
+        changes.added.retain(|id| self.get(*id).is_some());
+        changes.changed.retain(|id| self.get(*id).is_some());
+        changes
+    }
+
+    /// The window read last.
+    pub fn current(&self) -> Option<&WindowMap> {
+        self.windows.last()
+    }
+
+    /// A control of any cached window.
+    pub fn get(&self, id: ControlId) -> Option<&Control> {
+        self.windows.iter().find_map(|window| window.get(id))
+    }
+
+    /// The window a control is in.
+    pub fn window_of(&self, id: ControlId) -> Option<&str> {
+        self.holding(id).map(|window| window.window_id.as_str())
+    }
+
+    /// What is directly inside `parent` in the current window, in order;
+    /// without a parent, its outermost controls.
+    pub fn children(&self, parent: Option<ControlId>) -> Vec<&Control> {
+        self.current()
+            .map(|window| window.children(parent).collect())
+            .unwrap_or_default()
+    }
+
+    fn holding(&self, id: ControlId) -> Option<&WindowMap> {
+        self.windows
+            .iter()
+            .find(|window| window.index.contains_key(&id))
+    }
+}
+
+/// Text from an app as one short line that cannot pass for anything else.
+fn clean(text: &str) -> String {
+    let mut line = String::new();
+    let mut length = 0;
+    let mut gap = false;
+    for c in text.chars() {
+        if c.is_whitespace() || c.is_control() {
+            gap = length > 0;
+            continue;
+        }
+        if gap {
+            line.push(' ');
+            length += 1;
+            gap = false;
+        }
+        line.push(if c == '"' { '\'' } else { c });
+        length += 1;
+        if length > MAX_TEXT_CHARS {
+            return line.chars().take(MAX_TEXT_CHARS - 1).chain(['…']).collect();
+        }
+    }
+    line
+}
+
+/// The kind and name of a control, such as `button "Save"`.
+fn describe(node: &ControlNode) -> String {
+    let role = role_name(node.role);
+    let name = clean(&node.name);
+    if name.is_empty() {
+        role.to_owned()
+    } else {
+        format!("{role} \"{name}\"")
+    }
+}
+
+const fn role_name(role: ControlRole) -> &'static str {
+    match role {
+        ControlRole::Window => "window",
+        ControlRole::Dialog => "dialog",
+        ControlRole::Menu => "menu",
+        ControlRole::MenuBar => "menu bar",
+        ControlRole::MenuItem => "menu item",
+        ControlRole::Toolbar => "toolbar",
+        ControlRole::TabList => "tab list",
+        ControlRole::Tab => "tab",
+        ControlRole::Button => "button",
+        ControlRole::Link => "link",
+        ControlRole::Edit => "edit",
+        ControlRole::ComboBox => "combo box",
+        ControlRole::CheckBox => "check box",
+        ControlRole::Radio => "radio button",
+        ControlRole::List => "list",
+        ControlRole::ListItem => "list item",
+        ControlRole::Tree => "tree",
+        ControlRole::TreeItem => "tree item",
+        ControlRole::Table => "table",
+        ControlRole::Document => "document",
+        ControlRole::Group => "group",
+        ControlRole::Pane => "pane",
+        ControlRole::StatusBar => "status bar",
+        ControlRole::Slider => "slider",
+        ControlRole::Text => "text",
+        ControlRole::Image => "image",
+        ControlRole::Other => "control",
+    }
+}
+
+#[cfg(test)]
+pub mod fixtures {
+    use hamnava_platform::{
+        ControlKey, ControlNode, ControlOrigin, ControlRole, ControlVerb, MonitorBounds,
+        WindowControls,
+    };
+
+    /// A control with the verbs its role usually has.
+    pub fn node(key: i32, parent: Option<usize>, role: ControlRole, name: &str) -> ControlNode {
+        let verbs = match role {
+            ControlRole::Button | ControlRole::Link | ControlRole::MenuItem => {
+                vec![ControlVerb::Press, ControlVerb::Focus]
+            }
+            ControlRole::Edit => vec![ControlVerb::Fill, ControlVerb::Focus],
+            ControlRole::CheckBox => vec![ControlVerb::Toggle],
+            ControlRole::ListItem | ControlRole::Tab => vec![ControlVerb::Select],
+            _ => Vec::new(),
+        };
+        let (width, height) = if role == ControlRole::Window {
+            (1000, 800)
+        } else {
+            (10, 10)
+        };
+        ControlNode {
+            key: ControlKey(vec![key]),
+            parent,
+            role,
+            name: name.to_owned(),
+            value: None,
+            automation_id: String::new(),
+            bounds: MonitorBounds {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            },
+            enabled: true,
+            focused: false,
+            password: false,
+            checked: None,
+            expanded: None,
+            verbs,
+            origin: ControlOrigin::Tree,
+        }
+    }
+
+    pub fn window(id: &str, nodes: Vec<ControlNode>) -> WindowControls {
+        WindowControls {
+            window_id: id.to_owned(),
+            title: "App".to_owned(),
+            app: "app".to_owned(),
+            nodes,
+            read_ms: 1,
+            truncated: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use hamnava_platform::ControlRole;
+    use proptest::prelude::*;
+
+    use super::{
+        fixtures::{node, window},
+        *,
+    };
+
+    fn nodes() -> Vec<ControlNode> {
+        vec![
+            node(1, None, ControlRole::Window, "App"),
+            node(2, Some(0), ControlRole::Toolbar, "Tools"),
+            node(3, Some(0), ControlRole::Edit, "Text"),
+            node(4, Some(1), ControlRole::Button, "Cut"),
+            node(5, Some(1), ControlRole::Button, "Copy"),
+        ]
+    }
+
+    #[test]
+    fn ids_are_read_with_and_without_the_sign() {
+        assert_eq!("#12".parse::<ControlId>().unwrap(), ControlId(12));
+        assert_eq!("12".parse::<ControlId>().unwrap(), ControlId(12));
+        assert!("Save".parse::<ControlId>().is_err());
+        assert_eq!(ControlId(12).to_string(), "#12");
+    }
+
+    #[test]
+    fn a_part_read_changes_only_that_part() {
+        let mut map = ControlMap::new();
+        map.apply(window("1", nodes()));
+        map.take_changes();
+        let part = vec![
+            node(2, None, ControlRole::Toolbar, "Tools"),
+            node(5, Some(0), ControlRole::Button, "Copy"),
+            node(6, Some(0), ControlRole::Button, "Paste"),
+        ];
+        let mut read = window("1", part);
+        read.read_ms = 99;
+        let diff = map.apply_part(ControlId(2), read);
+        assert_eq!(diff.added, vec![ControlId(6)]);
+        assert_eq!(
+            diff.removed,
+            vec![(ControlId(4), "button \"Cut\"".to_owned())]
+        );
+        assert_eq!(diff.changed, Vec::new());
+        assert_eq!(map.get(ControlId(2)).unwrap().parent, Some(ControlId(1)));
+        assert!(map.get(ControlId(3)).is_some());
+        assert_eq!(map.current().unwrap().read_ms, 1);
+        let inside: Vec<_> = map
+            .children(Some(ControlId(2)))
+            .iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(inside, vec![ControlId(5), ControlId(6)]);
+        assert_eq!(map.take_changes(), diff);
+    }
+
+    #[test]
+    fn a_part_read_that_does_not_fit_changes_nothing() {
+        let mut map = ControlMap::new();
+        map.apply(window("1", nodes()));
+        map.take_changes();
+        for (part, read) in [
+            (ControlId(2), window("1", Vec::new())),
+            (ControlId(99), window("1", nodes())),
+            (ControlId(2), window("2", nodes())),
+        ] {
+            assert_eq!(map.apply_part(part, read), Diff::default());
+        }
+        assert_eq!(map.children(Some(ControlId(2))).len(), 2);
+    }
+
+    #[test]
+    fn returning_to_a_window_diffs_against_its_cached_copy() {
+        let mut map = ControlMap::new();
+        map.apply(window("1", nodes()));
+        map.apply(window("2", nodes()));
+        assert_eq!(map.current().unwrap().window_id, "2");
+        assert_eq!(map.window_of(ControlId(3)), Some("1"));
+        let mut again = nodes();
+        again[2].value = Some("hello".to_owned());
+        let diff = map.apply(window("1", again));
+        assert_eq!(diff.changed, vec![ControlId(3)]);
+        assert!(diff.added.is_empty() && diff.removed.is_empty());
+        assert_eq!(map.current().unwrap().window_id, "1");
+    }
+
+    #[test]
+    fn a_fifth_window_drops_the_oldest() {
+        let mut map = ControlMap::new();
+        for id in ["1", "2", "3", "4"] {
+            map.apply(window(id, nodes()));
+        }
+        map.apply(window("1", nodes()));
+        map.apply(window("5", nodes()));
+        assert_eq!(map.window_of(ControlId(1)), Some("1"));
+        assert!(map.get(ControlId(6)).is_none(), "window 2 was the oldest");
+        assert!(!map.take_changes().added.contains(&ControlId(6)));
+    }
+
+    #[test]
+    fn changes_are_merged_until_taken() {
+        let mut map = ControlMap::new();
+        map.apply(window("1", nodes()));
+        map.take_changes();
+        let mut more = nodes();
+        more.push(node(6, Some(0), ControlRole::Button, "Brief"));
+        map.apply(window("1", more));
+        let mut last = nodes();
+        last[2].value = Some("a".to_owned());
+        map.apply(window("1", last.clone()));
+        last[2].value = Some("b".to_owned());
+        map.apply(window("1", last));
+        let expected = Diff {
+            changed: vec![ControlId(3)],
+            ..Diff::default()
+        };
+        assert_eq!(map.take_changes(), expected);
+        assert_eq!(map.take_changes(), Diff::default());
+    }
+
+    #[test]
+    fn names_become_one_short_line() {
+        assert_eq!(clean(" a\r\n\u{2028}b\u{0}\"c\" "), "a b 'c'");
+        let long = clean(&"x".repeat(500));
+        assert_eq!(long.chars().count(), 80);
+        assert!(long.ends_with('…'));
+        assert_eq!(clean(&"y".repeat(80)), "y".repeat(80));
+    }
+
+    fn any_tree() -> impl Strategy<Value = Vec<ControlNode>> {
+        let roles = prop::sample::select(vec![
+            ControlRole::Pane,
+            ControlRole::Button,
+            ControlRole::List,
+        ]);
+        // Keys and names repeat, and some parents do not exist.
+        prop::collection::vec((0..12, 0..14_usize, roles, "[ab]?"), 0..12).prop_map(|all| {
+            all.into_iter()
+                .map(|(key, parent, role, name)| node(key, parent.checked_sub(1), role, &name))
+                .collect()
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn ids_are_unique_and_parents_exist(
+            reads in prop::collection::vec((any_tree(), prop::option::of(0..12_usize)), 1..8)
+        ) {
+            let mut map = ControlMap::new();
+            let mut ever = HashSet::new();
+            for (tree, part) in reads {
+                let before: HashSet<ControlId> = map
+                    .current()
+                    .map(|w| w.controls.iter().map(|c| c.id).collect())
+                    .unwrap_or_default();
+                let part = part.and_then(|at| map.current()?.controls.get(at).map(|c| c.id));
+                let diff = match part {
+                    Some(part) => map.apply_part(part, window("1", tree)),
+                    None => map.apply(window("1", tree)),
+                };
+                for id in &diff.added {
+                    prop_assert!(ever.insert(*id), "{id} was used before");
+                }
+                let mut expected = before;
+                expected.extend(&diff.added);
+                for (id, _) in &diff.removed {
+                    prop_assert!(expected.remove(id));
+                }
+                let now = map.current().unwrap();
+                let mut seen = HashSet::new();
+                for control in &now.controls {
+                    prop_assert!(control.parent.map_or(true, |id| seen.contains(&id)));
+                    prop_assert!(seen.insert(control.id));
+                }
+                prop_assert_eq!(seen, expected);
+            }
+        }
+    }
+}
