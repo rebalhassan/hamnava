@@ -24,8 +24,11 @@ pub(super) struct Row {
     /// The names of the cells or inner entries between the control and the row,
     /// nearest first.
     within: Vec<String>,
-    /// All the row says, when its label does not tell it from the others.
-    contents: Option<Rc<str>>,
+    /// The names of all cells and texts in the row. A label can belong to the
+    /// place, such as a row number, and stay when the row shows another item.
+    contents: Rc<str>,
+    /// Other rows have the same label, or there is none.
+    shared: bool,
     /// Where the control is in the window, when the label does not tell its row
     /// from the others or is only the control's own text.
     place: Option<MonitorBounds>,
@@ -34,22 +37,48 @@ pub(super) struct Row {
 impl Row {
     /// Whether the row at `row` still shows the same item. `within` and `place`
     /// are those of the control now.
-    fn fits(
+    fn check(
         &self,
         nodes: &[ControlNode],
         row: usize,
         within: &[String],
         place: MonitorBounds,
-    ) -> bool {
+    ) -> Result<(), PlatformError> {
         let mut now = within.iter();
-        label(nodes, row).as_deref() == self.label.as_deref()
-            && self.within.iter().all(|name| now.any(|now| now == name))
-            && self
-                .contents
-                .as_ref()
-                .map_or(true, |before| **before == *contents(nodes, row))
-            && self.place.map_or(true, |before| before == place)
+        if label(nodes, row).as_deref() != self.label.as_deref()
+            || !self.within.iter().all(|name| now.any(|now| now == name))
+            || self.place.is_some_and(|before| before != place)
+        {
+            return Err(different());
+        }
+        let now = contents(nodes, row);
+        let is_same = if self.shared {
+            *now == *self.contents
+        } else {
+            masked(&now) == masked(&self.contents)
+        };
+        if is_same {
+            Ok(())
+        } else {
+            Err(unavailable("the list has changed"))
+        }
     }
+}
+
+/// A text with every run of digits made equal, as in the map, so that a running
+/// time or a count is no other item.
+fn masked(text: &str) -> String {
+    let mut masked = String::with_capacity(text.len());
+    let mut in_number = false;
+    for c in text.chars() {
+        if !c.is_numeric() {
+            masked.push(c);
+        } else if !in_number {
+            masked.push('0');
+        }
+        in_number = c.is_numeric();
+    }
+    masked
 }
 
 fn is_blank(name: &str) -> bool {
@@ -77,14 +106,29 @@ fn inside(nodes: &[ControlNode], at: usize) -> impl Iterator<Item = &ControlNode
 
 /// What a row is called: its name, or the first text in it, the same rule as in
 /// `hamnava-core`'s control map. Without both, the names of its cells: Chromium
-/// keeps the texts in them to itself.
+/// keeps the texts in them to itself. What has no letter, such as a row number,
+/// comes last.
 fn label(nodes: &[ControlNode], row: usize) -> Option<String> {
+    let has_letter = |name: &str| name.chars().any(char::is_alphabetic);
     let own = nodes.get(row).filter(|node| !is_blank(&node.name));
-    let text = || inside(nodes, row).skip(1).find(|node| is_text(node));
-    own.or_else(text).map(|node| node.name.clone()).or_else(|| {
-        let cells = names(nodes, row, |node| node.role == ControlRole::ListItem);
-        (!cells.is_empty()).then_some(cells)
-    })
+    if let Some(own) = own {
+        return Some(own.name.clone());
+    }
+    let mut texts = inside(nodes, row)
+        .skip(1)
+        .filter(|node| is_text(node))
+        .map(|node| &node.name);
+    let first = texts.clone().next();
+    if let Some(text) = texts.find(|text| has_letter(text)) {
+        return Some(text.clone());
+    }
+    let cells = names(nodes, row, |node| node.role == ControlRole::ListItem);
+    if has_letter(&cells) {
+        return Some(cells);
+    }
+    first
+        .cloned()
+        .or_else(|| (!cells.is_empty()).then_some(cells))
 }
 
 /// All that a row says.
@@ -238,7 +282,7 @@ pub(super) fn rows(
             ),
             (At::Outside, around) => (
                 around.map(|around| around.key.clone()),
-                around.map_or(true, |around| around.contents.is_some()),
+                around.map_or(true, |around| around.shared),
             ),
         };
         // One of several equal entries in the row, or in one of them.
@@ -253,15 +297,13 @@ pub(super) fn rows(
                 node.name == **label
                     || inside(nodes, at).any(|node| is_text(node) && node.name == **label)
             });
-        let contents = shared.then(|| {
-            let fresh = || match (row, around) {
-                (At::Node(row), _) => Rc::from(contents(nodes, row)),
-                (At::Outside, around) => around
-                    .and_then(|around| around.contents.clone())
-                    .unwrap_or_default(),
-            };
-            Rc::clone(all.entry(row).or_insert_with(fresh))
+        let contents = all.entry(row).or_insert_with(|| match (row, around) {
+            (At::Node(row), _) => Rc::from(contents(nodes, row)),
+            (At::Outside, around) => around
+                .map(|around| Rc::clone(&around.contents))
+                .unwrap_or_default(),
         });
+        let contents = Rc::clone(contents);
         let mut within: Vec<String> = chain(at, row)
             .filter(|(item, _)| *item != at)
             .map(|(_, name)| name.to_owned())
@@ -274,6 +316,7 @@ pub(super) fn rows(
             label,
             within,
             contents,
+            shared,
             place: (shared || is_twin || is_own).then(|| relative(node.bounds, window)),
         }));
     }
@@ -301,7 +344,7 @@ impl Client {
         let own = describe(&fresh).map_err(unread)?.node;
         let place = relative(own.bounds, window);
         let mut within = Vec::new();
-        let mut found = (row.key == *key).then_some((fresh, own));
+        let mut found = (row.key == *key).then_some(fresh);
         if found.is_none() {
             for (level, above) in self.above(element).enumerate() {
                 if level >= MAX_LEVELS {
@@ -310,7 +353,7 @@ impl Client {
                 let above = above.map_err(unread)?;
                 let node = describe(&above).map_err(unread)?.node;
                 if node.key == row.key || (node.key.0.is_empty() && fits(&row.key, &node)) {
-                    found = Some((above, node));
+                    found = Some(above);
                     break;
                 }
                 if is_item(node.role) {
@@ -318,20 +361,9 @@ impl Client {
                 }
             }
         }
-        let (around, node) = found.ok_or_else(different)?;
-        let now = if is_blank(&node.name) || row.contents.is_some() {
-            self.inside(&around, &row.key).map_err(unread)?
-        } else {
-            vec![ControlNode {
-                parent: None,
-                ..node
-            }]
-        };
-        if row.fits(&now, 0, &within, place) {
-            Ok(())
-        } else {
-            Err(different())
-        }
+        let around = found.ok_or_else(different)?;
+        let now = self.inside(&around, &row.key).map_err(unread)?;
+        row.check(&now, 0, &within, place)
     }
 }
 
@@ -389,7 +421,7 @@ mod tests {
             .map(|outer| now[outer].name.clone())
             .collect();
         let place = relative(now[at].bounds, WINDOW);
-        read.fits(now, row, &within, place)
+        read.check(now, row, &within, place).is_ok()
     }
 
     fn renamed(nodes: &[ControlNode], names: &[(usize, &str)]) -> Vec<ControlNode> {
@@ -436,7 +468,7 @@ mod tests {
         ]);
         assert_eq!(label(read(&nodes)[2].as_ref()), Some("Report"));
         assert!(!same(&nodes, &renamed(&nodes, &[(5, "Plan")]), 2, 1));
-        assert!(same(&nodes, &renamed(&nodes, &[(6, "Now")]), 2, 1));
+        assert!(!same(&nodes, &renamed(&nodes, &[(6, "Now")]), 2, 1));
     }
 
     /// As Chromium shows a table: rows without a name, and cells of the same
@@ -475,6 +507,54 @@ mod tests {
             node.bounds.y -= 40;
         }
         assert!(same(&nodes, &scrolled, 4, 1));
+    }
+
+    #[test]
+    fn a_number_or_a_role_does_not_prove_which_row_it_is() {
+        for first in ["1", "Admin"] {
+            // Cells with texts in them, as most apps show them.
+            let nodes = tree(&[
+                (None, Role::Table, ""),
+                (Some(0), Role::ListItem, ""),
+                (Some(1), Role::Text, first),
+                (Some(1), Role::Text, "Anna, 5 min"),
+                (Some(1), Role::Button, "Delete"),
+                (Some(0), Role::ListItem, ""),
+                (Some(5), Role::Text, "2"),
+                (Some(5), Role::Text, "Ben, 7 min"),
+                (Some(5), Role::Button, "Delete"),
+            ]);
+            assert!(same(&nodes, &nodes, 4, 1));
+            assert!(!same(&nodes, &renamed(&nodes, &[(3, "Ben, 7 min")]), 4, 1));
+            let reused = renamed(&nodes, &[(3, "Ben, 7 min")]);
+            let place = relative(nodes[4].bounds, WINDOW);
+            let row = read(&nodes).swap_remove(4).unwrap();
+            let error = row.check(&reused, 1, &[], place).unwrap_err().to_string();
+            if first == "Admin" {
+                assert!(error.contains("the list has changed"), "{error}");
+            }
+            // A running time is no other item, unless it is the label.
+            let later = renamed(&nodes, &[(3, "Anna, 16 min")]);
+            assert_eq!(same(&nodes, &later, 4, 1), first == "Admin");
+        }
+    }
+
+    #[test]
+    fn a_text_without_a_letter_names_a_row_only_when_nothing_else_does() {
+        let row = |texts: [&str; 2], cell: &str| {
+            let nodes = tree(&[
+                (None, Role::ListItem, ""),
+                (Some(0), Role::Text, texts[0]),
+                (Some(0), Role::Text, texts[1]),
+                (Some(0), Role::ListItem, cell),
+            ]);
+            super::label(&nodes, 0)
+        };
+        assert_eq!(row(["1", "Anna"], "").as_deref(), Some("Anna"));
+        assert_eq!(row(["1", "2"], "Anna").as_deref(), Some("Anna"));
+        assert_eq!(row(["1", "2"], "3").as_deref(), Some("1"));
+        assert_eq!(row(["", ""], "3").as_deref(), Some("3"));
+        assert_eq!(row(["", ""], ""), None);
     }
 
     #[test]

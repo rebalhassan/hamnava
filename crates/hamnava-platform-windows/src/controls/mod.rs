@@ -566,10 +566,10 @@ $form.Width = 700
 <div contenteditable role=textbox aria-multiline=false aria-invalid=false aria-label='editor single'></div>
 <div contenteditable role=textbox aria-multiline=false aria-invalid=false aria-label='editor single full'>old</div>
 <ul><li><span>Anna</span> <button>Delete</button> <button aria-expanded=false>More</button></ul>
-<table border=1><tr><th>Who<th>What<tr><td>Mia<td><button>Erase</button><tr><td>Zoe<td><button>Erase</button></table>
+<table border=1><tr><th>No<th>Who<th>What<tr><td>1<td>Mia<td><button>Erase</button><tr><td>2<td>Zoe<td><button>Erase</button></table>
 <script>const n={};for(const e of document.querySelectorAll('[aria-label]'))e.addEventListener('input',()=>{
 const k=e.getAttribute('aria-label').replaceAll(' ','_');n[k]=(n[k]||0)+1;
-if(k=='area_full'){document.querySelector('span').textContent='Ben';const [a,,b]=document.querySelectorAll('td');a.textContent='Zoe';b.textContent='Mia';}
+if(k=='area_full'){document.querySelector('span').textContent='Ben';const [,a,,,b]=document.querySelectorAll('td');a.textContent='Zoe';b.textContent='Mia';}
 document.title='TITLE'+Object.entries(n).map(([k,v])=>' '+k+'='+v).join('')+' .'})</script>";
 
     /// A browser with a profile of its own, so none of the user's windows is
