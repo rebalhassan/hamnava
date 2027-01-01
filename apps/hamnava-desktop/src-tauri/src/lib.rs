@@ -67,6 +67,8 @@ pub fn run(ipc_trigger: tokio::sync::mpsc::Receiver<()>) -> anyhow::Result<()> {
     let secrets: std::sync::Arc<dyn hamnava_secrets::SecretStore> =
         std::sync::Arc::new(hamnava_secrets::KeyringSecretStore::new());
     let config_path = hamnava_core::config_path();
+    // Nothing has been saved yet, so the Duet opens instead of Settings.
+    let first_launch = !config_path.exists();
     let config = match hamnava_core::load_config(&config_path) {
         Ok(config) => {
             tracing::info!(
@@ -169,6 +171,7 @@ pub fn run(ipc_trigger: tokio::sync::mpsc::Receiver<()>) -> anyhow::Result<()> {
         .manage(captcha::BrowserCheck::default())
         .manage(windows::canvas::CanvasState::default())
         .manage(windows::agents::TabsState::default())
+        .manage(windows::stage::StageState::default())
         .register_uri_scheme_protocol(windows::canvas::CANVAS_SCHEME, |ctx, request| {
             windows::canvas::serve(ctx.app_handle(), ctx.webview_label(), request.uri().path())
         })
@@ -279,6 +282,13 @@ pub fn run(ipc_trigger: tokio::sync::mpsc::Receiver<()>) -> anyhow::Result<()> {
             bridge::commands::pet_snip_clear,
             bridge::commands::snip_commit,
             bridge::commands::snip_cancel,
+            bridge::stage_commands::stage_open,
+            bridge::stage_commands::stage_ready,
+            bridge::stage_commands::stage_listen,
+            bridge::stage_commands::stage_hush,
+            bridge::stage_commands::stage_close,
+            bridge::stage_commands::guide_point,
+            bridge::stage_commands::guide_clear,
             bridge::permission_commands::system_permissions,
             bridge::permission_commands::request_system_permission,
             bridge::permission_commands::open_system_permission_settings,
@@ -418,7 +428,7 @@ pub fn run(ipc_trigger: tokio::sync::mpsc::Receiver<()>) -> anyhow::Result<()> {
             windows::driving::create_driving_window(app.handle())?;
             windows::permission::create_permission_window(app.handle())?;
             windows::snip::create_snip_window(app.handle())?;
-            windows::settings::get_or_create_settings_window(app.handle())?;
+            windows::settings::create_settings_window(app.handle(), !first_launch)?;
             tracing::info!(label = %panel.label(), "panel window created and shown");
             app.state::<std::sync::Arc<speech::NativeVisibility>>()
                 .observe(

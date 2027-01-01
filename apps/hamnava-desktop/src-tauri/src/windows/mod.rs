@@ -17,6 +17,7 @@ pub mod permission;
 pub mod pet_geometry;
 pub mod settings;
 pub mod snip;
+pub mod stage;
 
 /// Makes `window` click-through, skipping a never-shown window on Linux:
 /// tao unwraps its unrealized `GdkWindow` there and aborts the process.
@@ -36,12 +37,13 @@ static SHOWN_IN_CAPTURES: AtomicBool = AtomicBool::new(false);
 
 /// Every overlay the setting applies to. The permission notch is left out: the
 /// agent must never see its own prompt, whatever takes the screenshot.
-const OVERLAYS: [&str; 5] = [
+const OVERLAYS: [&str; 6] = [
     "panel",
     snip::SNIP_LABEL,
     draw::DRAW_LABEL,
     driving::DRIVING_LABEL,
     agents::AGENTS_LABEL,
+    stage::STAGE_LABEL,
 ];
 
 /// How long the system may take to redraw the screen without our overlays.
@@ -98,9 +100,10 @@ pub fn around_own_capture(app: &tauri::AppHandle, phase: hamnava_platform::Captu
 
 /// `WebView2` args for every webview; they must match across windows or later
 /// ones fail to create. Keeps wry's defaults and makes our same-origin pages
-/// share one renderer process instead of one each. Ignored off Windows.
+/// share one renderer process instead of one each. Autoplay lets the pet hum
+/// before anyone has clicked. Ignored off Windows.
 pub const BROWSER_ARGS: &str =
-    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --renderer-process-limit=1";
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --renderer-process-limit=1 --autoplay-policy=no-user-gesture-required";
 
 /// Set once a shell call fails: the extension is gone for this run.
 static SHELL_LOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

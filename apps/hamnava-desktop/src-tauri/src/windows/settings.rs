@@ -11,7 +11,16 @@ use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 ///
 /// Returns a `tauri::Error` if window creation fails.
 pub fn get_or_create_settings_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
-    get_window(app, "index.html")
+    get_window(app, "index.html", true)
+}
+
+/// Builds the window at startup, hidden when the welcome comes first.
+///
+/// # Errors
+///
+/// Returns a `tauri::Error` if window creation fails.
+pub fn create_settings_window(app: &AppHandle, visible: bool) -> tauri::Result<()> {
+    get_window(app, "index.html", visible).map(drop)
 }
 
 /// Opens Voice settings with a durable initial section, even before JS listeners mount.
@@ -19,7 +28,7 @@ pub fn get_or_create_settings_window(app: &AppHandle) -> tauri::Result<tauri::We
 /// # Errors
 /// Returns an error if creating, showing or focusing the window fails.
 pub fn get_or_create_voice_settings_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
-    get_window(app, "index.html#voice")
+    get_window(app, "index.html#voice", true)
 }
 
 /// Opens the merged window on its Memory tab, even before JS listeners mount.
@@ -27,10 +36,10 @@ pub fn get_or_create_voice_settings_window(app: &AppHandle) -> tauri::Result<tau
 /// # Errors
 /// Returns an error if creating, showing or focusing the window fails.
 pub fn get_or_create_memory_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
-    get_window(app, "index.html#memory")
+    get_window(app, "index.html#memory", true)
 }
 
-fn get_window(app: &AppHandle, path: &str) -> tauri::Result<tauri::WebviewWindow> {
+fn get_window(app: &AppHandle, path: &str, visible: bool) -> tauri::Result<tauri::WebviewWindow> {
     if let Some(window) = app.get_webview_window("settings") {
         window.unminimize()?;
         window.show()?;
@@ -48,7 +57,7 @@ fn get_window(app: &AppHandle, path: &str) -> tauri::Result<tauri::WebviewWindow
         .inner_size(860.0, 620.0)
         .min_inner_size(640.0, 480.0)
         .skip_taskbar(false)
-        .visible(true)
+        .visible(visible)
         .build()?;
 
     crate::speech::publish_window_visibility(window.clone());
