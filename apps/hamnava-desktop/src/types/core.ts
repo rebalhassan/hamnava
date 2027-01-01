@@ -52,7 +52,7 @@ export type CoreEvent =
   | { TextDelta: { text: string } }
   | { ResponseComplete: { message_id: string; usage: unknown | null } }
   | { QuestionAsked: { action_id: string; question: string } }
-  | { ConfirmRequested: { action_id: string; summary: string; risk: RiskLevel; details?: ConfirmDetails | null; computer_use?: boolean; worker?: WorkerLabel } }
+  | { ConfirmRequested: { action_id: string; summary: string; risk: RiskLevel; details?: ConfirmDetails | null; computer_use?: boolean; worker?: WorkerLabel; steps?: string[] } }
   | { WorkerSpawned: { worker: WorkerInfo } }
   | { WorkerStatusChanged: { id: WorkerId; status: WorkerStatus } }
   | { WorkerTasksChanged: { id: WorkerId; tasks: TaskItem[] } }

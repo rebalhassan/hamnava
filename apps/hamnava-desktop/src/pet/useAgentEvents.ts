@@ -8,6 +8,8 @@ export interface PendingConfirm {
   risk: RiskLevel;
   details?: ConfirmDetails | null;
   computerUse?: boolean;
+  /** The planned steps in plain words, absent when none were sent. */
+  steps?: string[];
   /** The background worker asking, absent for the main agent. */
   worker?: WorkerLabel;
 }
@@ -45,7 +47,7 @@ export function useAgentEvents(): AgentEvents {
       if ("QuestionAsked" in event) {
         setPendingQuestion({ actionId: event.QuestionAsked.action_id, question: event.QuestionAsked.question });
       } else if ("ConfirmRequested" in event) {
-        const { action_id, summary, risk, details, computer_use, worker } = event.ConfirmRequested;
+        const { action_id, summary, risk, details, computer_use, worker, steps } = event.ConfirmRequested;
         setPendingConfirm({
           actionId: action_id,
           summary,
@@ -53,6 +55,7 @@ export function useAgentEvents(): AgentEvents {
           ...(details ? { details } : {}),
           computerUse: computer_use ?? false,
           ...(worker ? { worker } : {}),
+          ...(steps?.length ? { steps } : {}),
         });
       } else if ("WorkerStatusChanged" in event || "WorkerEnded" in event) {
         // A worker card shows while the session is idle, so no state change

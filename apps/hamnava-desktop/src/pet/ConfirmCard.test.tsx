@@ -105,3 +105,33 @@ it("offers always-allow for a connector action that permits it", () => {
   fireEvent.click(screen.getByRole("button", { name: "Approve" }));
   expect(onDecide).toHaveBeenCalledWith("1", "approve", true);
 });
+
+it("lists the planned steps in order", () => {
+  const steps = ["Fill “File name” with “notes.txt”", "Press “Save”", "Wait for “Save as” to close"];
+  render(<ConfirmCard actionId="a1" summary="Save the file" risk="medium" steps={steps} />);
+  const list = screen.getByRole("list", { name: "Planned steps" });
+  expect(list.tagName).toBe("OL");
+  expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual(steps);
+  expect(screen.getByText("Save the file")).toBeTruthy();
+});
+
+it.each([[undefined], [[]], [["Press “Save”"]]])("shows no list for a single step", (steps?: string[]) => {
+  render(<ConfirmCard actionId="a1" summary="Press Save" risk="medium" computerUse {...(steps ? { steps } : {})} />);
+  expect(screen.queryByRole("list")).toBeNull();
+  expect(screen.queryByText("Planned steps")).toBeNull();
+  expect(screen.getByText("First up: Press Save")).toBeTruthy();
+});
+
+it("leaves out the first-up line when the steps are listed", () => {
+  render(<ConfirmCard actionId="a1" summary="Press Save" risk="medium" computerUse steps={["Press Save", "Press Close"]} />);
+  expect(screen.getAllByRole("listitem")).toHaveLength(2);
+  expect(screen.queryByText(/First up/)).toBeNull();
+});
+
+it("shows step text from an app as plain text", () => {
+  const hostile = "Press “<img src=x onerror=alert(1)><b>OK</b>”";
+  render(<ConfirmCard actionId="a1" summary="Press OK" risk="medium" steps={[hostile, "Press “Close”"]} />);
+  const item = screen.getAllByRole("listitem")[0];
+  expect(item?.textContent).toBe(hostile);
+  expect(item?.childElementCount).toBe(0);
+});

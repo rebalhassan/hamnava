@@ -54,3 +54,12 @@ it("asks the agent's question and sends the typed answer", async () => {
   act(() => tauri.handlers.get("notch-confirm-clear")!({ payload: null }));
   expect(screen.queryByText("Which colour?")).toBeNull();
 });
+
+it("lists the planned steps of a confirm request", async () => {
+  render(<Permission />);
+  await act(async () => {});
+  act(() => tauri.handlers.get("core-event")!({ payload: { ConfirmRequested: {
+    action_id: "a1", summary: "Press Save", risk: "medium", steps: ["Press Save", "Press Close"],
+  } } }));
+  expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Press Save", "Press Close"]);
+});

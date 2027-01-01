@@ -165,3 +165,10 @@ it("worker events leave the main agent's card alone", async () => {
     computerUse: false,
   });
 });
+
+it("a confirm request carries its planned steps", async () => {
+  const { result } = await mounted();
+  const steps = ["Press Save", "Press Close"];
+  act(() => emit({ ConfirmRequested: { action_id: "a1", summary: "Press Save", risk: "medium", steps } }));
+  expect(result.current.pendingConfirm?.steps).toEqual(steps);
+});

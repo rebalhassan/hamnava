@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { MonitorCogIcon, PlugIcon, ShieldAlertIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { confirmAction } from "../bridge/coreCommands";
@@ -13,6 +13,8 @@ export interface ConfirmCardProps {
   computerUse?: boolean;
   /** The background worker asking, absent for the main agent. */
   worker?: WorkerLabel;
+  /** The planned steps in order; listed only when there are two or more. */
+  steps?: string[];
   onDecide?: typeof confirmAction;
 }
 
@@ -24,7 +26,8 @@ const RISK_TEXT: Record<RiskLevel, string> = {
 
 /** One permission request. A card carries a single decision: once either
  * button is used the card is spent. */
-export function ConfirmCard({ actionId, summary, risk, details, computerUse = false, worker, onDecide = confirmAction }: ConfirmCardProps) {
+export function ConfirmCard({ actionId, summary, risk, details, computerUse = false, worker, steps = [], onDecide = confirmAction }: ConfirmCardProps) {
+  const stepsLabel = useId();
   const [decided, setDecided] = useState(false);
   const [alwaysAllow, setAlwaysAllow] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -46,6 +49,7 @@ export function ConfirmCard({ actionId, summary, risk, details, computerUse = fa
     : details
       ? `Use ${details.server} · ${details.tool}?`
       : "Allow this action?";
+  const listSteps = steps.length > 1;
   const request = (
     <pre className="mt-1 max-h-28 overflow-auto rounded-md bg-muted p-2 text-xs">{details?.arguments_json}</pre>
   );
@@ -63,7 +67,15 @@ export function ConfirmCard({ actionId, summary, risk, details, computerUse = fa
                 : summary}
             </p>
           )}
-          {computerUse && <p className="mt-1 text-[13px]">First up: {summary}</p>}
+          {computerUse && !listSteps && <p className="mt-1 text-[13px]">First up: {summary}</p>}
+          {listSteps && (
+            <>
+              <p id={stepsLabel} className="mt-2 text-[13px] font-medium">Planned steps</p>
+              <ol aria-labelledby={stepsLabel} className="mt-1 max-h-28 list-decimal overflow-auto pl-6 text-[13px]">
+                {steps.map((step, index) => <li key={index} className="break-words">{step}</li>)}
+              </ol>
+            </>
+          )}
           {!computerUse && <p className={`mt-1 text-xs font-medium ${RISK_TEXT[risk]}`}>Risk: {risk}</p>}
         </div>
       </div>
