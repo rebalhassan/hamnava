@@ -18,7 +18,7 @@ mod live;
 #[allow(unused_imports)] // not offered yet, see `lib.rs`
 pub use native::MacControls;
 #[cfg(target_os = "macos")]
-pub use read::check_process;
+pub use read::open_window;
 
 #[cfg(target_os = "macos")]
 mod native {

@@ -14,11 +14,15 @@ pub(super) fn unknown() -> PlatformError {
 }
 
 /// Why no control of this process may be used or read. Another process than the
-/// window's is no reason: a helper can draw a panel for the app.
-pub(super) fn refusal(own: bool, program: &str) -> Option<&'static str> {
+/// window's is no reason: a helper can draw a panel for the app. `names` are all
+/// that the process goes by.
+pub(super) fn refusal<'name>(
+    own: bool,
+    names: impl IntoIterator<Item = &'name str>,
+) -> Option<&'static str> {
     if own {
         Some("Hamnava does not use its own controls")
-    } else if is_system_prompt(program) {
+    } else if names.into_iter().any(is_system_prompt) {
         Some("Hamnava does not use system prompts")
     } else {
         None
@@ -119,7 +123,7 @@ mod native {
     use accessibility_sys::kAXPressAction;
     use hamnava_platform::{ActOutcome, ControlNode, ControlTarget, ControlVerb, PlatformError};
 
-    use super::super::read::{check_process, look, runs_chromium, Session};
+    use super::super::read::{check_process, look, open_window, runs_chromium, Session};
     use super::super::walk::{describe, Place};
     use super::super::worker::Caller;
     use super::{check, has_to_be_typed, same_text, sent, step, unavailable, Step, Ways};
@@ -153,6 +157,7 @@ mod native {
         caller: &Caller,
     ) -> Result<ActOutcome, PlatformError> {
         require_permission()?;
+        open_window(&target.window_id)?;
         let (element, place) =
             session.control(&target.window_id, &target.key, within(CHECK_TIME))?;
         let pid = element.pid()?;
@@ -390,9 +395,18 @@ mod tests {
     #[test]
     fn a_panel_control_of_another_process_is_allowed() {
         // A helper of macOS can draw a Save panel.
-        assert_eq!(refusal(false, "openAndSavePanelService"), None);
-        assert!(refusal(true, "hamnava").is_some());
-        assert!(refusal(false, "SecurityAgent").is_some());
+        assert_eq!(refusal(false, ["openAndSavePanelService"]), None);
+        assert!(refusal(true, ["hamnava"]).is_some());
+        assert!(refusal(false, ["SecurityAgent"]).is_some());
+    }
+
+    #[test]
+    fn a_system_prompt_is_known_by_any_of_its_names() {
+        // The path of the program can be hidden; its window still has a name.
+        assert!(refusal(false, ["", "SecurityAgent"]).is_some());
+        assert!(refusal(false, ["loginwindow", "Login"]).is_some());
+        assert_eq!(refusal(false, ["TextEdit", "TextEdit"]), None);
+        assert!(refusal(true, []).is_some());
     }
 
     #[test]

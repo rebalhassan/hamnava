@@ -21,7 +21,7 @@ use crate::ax::{frame, is_own, require_permission, within, Attribute, Element, M
 use crate::frame::Frame;
 use crate::geometry::displays;
 use crate::input_safety::secure_input_on;
-use crate::windows_list::{ax_window, on_screen, parse_id, Window};
+use crate::windows_list::{all_on_screen, ax_window, on_screen, parse_id, Window};
 
 /// The longest one read of a window may take, the menu bar not included.
 const READ_TIME: Duration = Duration::from_millis(1500);
@@ -233,9 +233,31 @@ pub(super) fn runs_chromium(pid: i32) -> bool {
     App::of(pid).chromium
 }
 
-/// Refuses Hamnava itself and the programs that show system prompts.
-pub fn check_process(pid: i32) -> Result<(), PlatformError> {
-    refusal(is_own(pid), &App::of(pid).program).map_or(Ok(()), |why| Err(unavailable(why)))
+/// Refuses Hamnava itself and the programs that show system prompts. Their path
+/// can be hidden from us, but the list of windows then has their name.
+fn refuse(pid: i32, windows: &[Window]) -> Result<(), PlatformError> {
+    let program = App::of(pid).program;
+    let listed = windows.iter().filter(|window| window.pid == pid);
+    let names = listed.map(|window| window.app.as_str());
+    refusal(is_own(pid), names.chain([program.as_str()]))
+        .map_or(Ok(()), |why| Err(unavailable(why)))
+}
+
+/// Refuses a process as [`open_window`] does.
+pub(super) fn check_process(pid: i32) -> Result<(), PlatformError> {
+    refuse(pid, &all_on_screen()?)
+}
+
+/// The window with this id, if it is on the screen and Hamnava may use it. Every
+/// way to a window goes through here.
+pub fn open_window(id: &str) -> Result<Window, PlatformError> {
+    let (pid, number) = parse_id(id).ok_or_else(|| unavailable("invalid window identifier"))?;
+    let windows = all_on_screen()?;
+    refuse(pid, &windows)?;
+    windows
+        .into_iter()
+        .find(|window| window.layer == 0 && window.pid == pid && window.number == number)
+        .ok_or_else(|| unavailable("the window is gone or minimized"))
 }
 
 /// A window another app shows.
@@ -246,20 +268,9 @@ struct Target {
 
 impl Target {
     fn open(id: &str) -> Result<Self, PlatformError> {
-        let (pid, number) = parse_id(id).ok_or_else(|| unavailable("invalid window identifier"))?;
-        check_process(pid)?;
-        let window = on_screen()?
-            .into_iter()
-            .find(|window| window.pid == pid && window.number == number)
-            .ok_or_else(|| unavailable("the window is gone"))?;
-        // The program's path can be hidden from us; the window list has its name.
-        if let Some(why) = refusal(false, &window.app) {
-            return Err(unavailable(why));
-        }
-        Ok(Self {
-            window,
-            app: App::of(pid),
-        })
+        let window = open_window(id)?;
+        let app = App::of(window.pid);
+        Ok(Self { window, app })
     }
 }
 

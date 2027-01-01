@@ -72,12 +72,12 @@ mod native {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSApplication;
 
-    use super::super::read::unavailable;
+    use super::super::read::{open_window, unavailable};
     use super::{goes_to, plan, Plan, Spot};
-    use crate::ax::{is_own, require_permission, within, Element};
+    use crate::ax::{require_permission, within, Element};
     use crate::geometry::{displays, to_points};
     use crate::main_thread;
-    use crate::windows_list::{all_on_screen, parse_id};
+    use crate::windows_list::all_on_screen;
 
     /// Far longer than macOS needs to answer.
     const WAIT: Duration = Duration::from_millis(500);
@@ -89,34 +89,24 @@ mod native {
         x: i32,
         y: i32,
     ) -> Result<bool, PlatformError> {
-        let (pid, number) =
-            parse_id(window_id).ok_or_else(|| unavailable("invalid window identifier"))?;
+        let id = window_id.to_owned();
         // Not on the controls thread, which an app can keep busy.
-        let look = tokio::task::spawn_blocking(move || look(pid, number, x, y));
+        let look = tokio::task::spawn_blocking(move || look(&id, x, y));
         match tokio::time::timeout(WAIT, look).await {
             Ok(Ok(result)) => result,
             _ => Err(unavailable("macOS did not say where a click would go")),
         }
     }
 
-    fn look(pid: i32, number: u32, x: i32, y: i32) -> Result<bool, PlatformError> {
+    fn look(id: &str, x: i32, y: i32) -> Result<bool, PlatformError> {
         require_permission()?;
-        let windows = all_on_screen()?;
-        if !windows
-            .iter()
-            .any(|window| (window.pid, window.number) == (pid, number))
-        {
-            return Err(unavailable("the window is gone"));
-        }
-        if is_own(pid) {
-            return Ok(false);
-        }
+        let pid = open_window(id)?.pid;
         // On no display, or on a pixel that two displays share.
         let Some(point) = to_points(&displays()?, x, y) else {
             return Ok(false);
         };
         let own = i32::try_from(std::process::id()).unwrap_or_default();
-        let spots: Vec<_> = windows
+        let spots: Vec<_> = all_on_screen()?
             .into_iter()
             .map(|window| Spot {
                 pid: window.pid,

@@ -122,10 +122,9 @@ mod native {
     };
 
     use super::{bounded, fits, in_order, node, to_points, unavailable, Line, LIMIT, TURN};
-    use crate::controls::{bounds, check_process};
+    use crate::controls::{bounds, open_window};
     use crate::geometry::displays;
     use crate::permissions::{denied, granted, Permission};
-    use crate::windows_list::{on_screen, parse_id, Window};
 
     /// The lines of text in the window's picture, top first. Empty when there are
     /// none.
@@ -133,19 +132,17 @@ mod native {
         if !granted(Permission::ScreenRecording) {
             return Err(denied(Permission::ScreenRecording));
         }
-        let (pid, number) =
-            parse_id(window_id).ok_or_else(|| unavailable("invalid window identifier"))?;
-        bounded(&TURN, LIMIT, move || autoreleasepool(|_| read(pid, number))).await
+        let id = window_id.to_owned();
+        bounded(&TURN, LIMIT, move || autoreleasepool(|_| read(&id))).await
     }
 
-    fn read(pid: i32, number: u32) -> Result<Vec<ControlNode>, PlatformError> {
-        check_process(pid)?;
+    fn read(id: &str) -> Result<Vec<ControlNode>, PlatformError> {
         let started = Instant::now();
-        let before = listed(pid, number)?;
+        let before = open_window(id)?;
         let shot = xcap::Window::all()
             .map_err(xcap_error)?
             .into_iter()
-            .find(|window| window.id().ok() == Some(number))
+            .find(|window| window.id().ok() == Some(before.number))
             .ok_or_else(|| unavailable("the window is gone"))?;
         let turn = hamnava_platform::capture_turn();
         // Only this window, so nothing of Hamnava's own is in the picture.
@@ -154,7 +151,7 @@ mod native {
         let image = image.map_err(xcap_error)?;
         let (width, height) = image.dimensions();
         let pixels = Pixels(image.into_raw());
-        if listed(pid, number)?.frame != before.frame {
+        if open_window(id)?.frame != before.frame {
             return Err(unavailable("the window moved, read it again"));
         }
         let lines = in_order(lines(pixels, width, height)?);
@@ -172,13 +169,6 @@ mod native {
                 node(line.text, index, bounds(&displays, Some(place)))
             })
             .collect())
-    }
-
-    fn listed(pid: i32, number: u32) -> Result<Window, PlatformError> {
-        on_screen()?
-            .into_iter()
-            .find(|window| window.pid == pid && window.number == number)
-            .ok_or_else(|| unavailable("the window is gone"))
     }
 
     #[allow(clippy::needless_pass_by_value)] // used as a `map_err` fn pointer

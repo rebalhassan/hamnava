@@ -154,12 +154,12 @@ mod native {
         NEXT, PLAY, PREVIOUS,
     };
     use crate::ax::{frame, require_permission, within, Attribute, Element};
-    use crate::controls::check_process;
+    use crate::controls::open_window;
     use crate::frame::Frame;
     use crate::main_thread;
     use crate::undone::Undone;
     use crate::volume;
-    use crate::windows_list::{ax_window, on_screen, parse_id};
+    use crate::windows_list::{ax_window, on_screen, Window};
 
     /// The longest one window command may take.
     const WINDOW_TIME: Duration = Duration::from_secs(3);
@@ -266,8 +266,7 @@ mod native {
 
     fn window_command(command: SystemCommand, id: &str) -> Result<ActOutcome, PlatformError> {
         require_permission()?;
-        let (pid, number) = parse_id(id).ok_or_else(|| unavailable("invalid window identifier"))?;
-        check_process(pid)?;
+        let Window { pid, number, .. } = open_window(id)?;
         let window = ax_window(&on_screen()?, pid, number, within(WINDOW_TIME))?
             .until(within(WINDOW_TIME), CALL_TIME)?;
         if command == SystemCommand::Minimize {
