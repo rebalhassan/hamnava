@@ -29,22 +29,62 @@ pub(super) async fn for_card<S: LedgerStore, P: AgentProvider>(
     let complete = tokio::time::timeout(wait, agent.planned_ahead())
         .await
         .is_ok();
-    let planned = agent.queued();
-    // The call being asked about is always listed, even one that only looks.
-    let asked = agent
-        .pending_call()
-        .and_then(|call| plain_step(call, &name_of))
-        .unwrap_or_else(|| visible_name(summary));
-    let mut steps = vec![asked];
-    steps.extend(planned.iter().filter_map(|call| plain_step(call, &name_of)));
+    let asked = agent.pending_call().cloned();
+    let calls: Vec<ToolCall> = asked.into_iter().chain(agent.queued()).collect();
+    let mut steps = plain_steps(&calls, summary, name_of);
     if !complete {
         steps.push(MORE_STEPS.into());
     }
     steps
 }
 
+/// The lines for `calls`, the one being asked about first. Typed text is shown
+/// only when an earlier line says that it goes into a field that may show it.
+fn plain_steps(
+    calls: &[ToolCall],
+    summary: &str,
+    name_of: impl Fn(&str) -> Option<String>,
+) -> Vec<String> {
+    let mut steps = Vec::new();
+    // The name of the control that has the keyboard, while the list tells it.
+    let mut typing_into: Option<String> = None;
+    for (index, call) in calls.iter().enumerate() {
+        let step = match call {
+            ToolCall::TypeText { text } => {
+                Some(type_step(text_for(typing_into.as_deref(), text).as_deref()))
+            }
+            _ => plain_step(call, &name_of),
+        };
+        match call {
+            ToolCall::ClickOn { description, .. } => {
+                typing_into = known_name(description, &name_of);
+            }
+            ToolCall::UseControl { target, action, .. } if *action != ControlAction::Fill => {
+                typing_into = known_name(target, &name_of);
+            }
+            ToolCall::TypeText { .. } | ToolCall::WaitFor { .. } => {}
+            ToolCall::PressKeys { chord } if stays_in_field(chord) => {}
+            // Any other step may move the keyboard; one that only looks cannot.
+            _ if step.is_some() => typing_into = None,
+            _ => {}
+        }
+        // The call being asked about is always listed, even one that only looks.
+        steps.extend(step.or_else(|| (index == 0).then(|| visible_name(summary))));
+    }
+    steps
+}
+
+/// Whether a chord edits the field it is pressed in. Tab and Enter, for
+/// example, can lead from a user name to the password.
+fn stays_in_field(chord: &str) -> bool {
+    ["ctrl+a", "cmd+a", "backspace", "delete"]
+        .iter()
+        .any(|known| chord.eq_ignore_ascii_case(known))
+}
+
 /// What `call` does, as one plain sentence; `None` for a call that only looks,
 /// talks or draws. `name_of` gives the name of a control number such as `#63`.
+/// A single call does not say where typed text goes, so that text is left out.
 pub(super) fn plain_step(
     call: &ToolCall,
     name_of: impl Fn(&str) -> Option<String>,
@@ -54,13 +94,21 @@ pub(super) fn plain_step(
             target,
             action,
             text,
-        } => use_step(&control(target, name_of), *action, text.as_deref()),
+        } => use_step(
+            known_name(target, name_of).as_deref(),
+            *action,
+            text.as_deref(),
+        ),
         ToolCall::WaitFor {
             target,
             state,
             text,
             ..
-        } => wait_step(&control(target, name_of), *state, text.as_deref()),
+        } => wait_step(
+            known_name(target, name_of).as_deref(),
+            *state,
+            text.as_deref(),
+        ),
         ToolCall::SystemCommand { command, value } => system_step(command, value.as_deref()),
         ToolCall::MovePointer { .. } => "Move the pointer".into(),
         ToolCall::Click { button, count, .. } => {
@@ -73,9 +121,7 @@ pub(super) fn plain_step(
         } => format!("{} {}", click_words(*button, *count), quoted(description)),
         ToolCall::Scroll { .. } => "Scroll".into(),
         ToolCall::Drag { .. } => "Drag on the screen".into(),
-        ToolCall::TypeText { text } => {
-            shown_text(text).map_or_else(|| "Type text".into(), |text| format!("Type {text}"))
-        }
+        ToolCall::TypeText { .. } => type_step(None),
         ToolCall::PressKeys { chord } => format!("Press {}", visible_name(chord)),
         ToolCall::OpenApplication { app_id } => format!("Open {}", quoted(app_id)),
         ToolCall::FocusWindow { .. } => "Switch to another window".into(),
@@ -129,7 +175,11 @@ pub(super) fn plain_step(
     Some(step)
 }
 
-fn use_step(control: &str, action: ControlAction, text: Option<&str>) -> String {
+fn type_step(shown: Option<&str>) -> String {
+    shown.map_or_else(|| "Type text".into(), |text| format!("Type {text}"))
+}
+
+fn use_step(name: Option<&str>, action: ControlAction, text: Option<&str>) -> String {
     let verb = match action {
         ControlAction::Press => "Press",
         ControlAction::Toggle => "Toggle",
@@ -137,28 +187,24 @@ fn use_step(control: &str, action: ControlAction, text: Option<&str>) -> String 
         ControlAction::Expand => "Expand",
         ControlAction::Collapse => "Collapse",
         ControlAction::Focus => "Focus",
-        ControlAction::Fill => return fill_step(control, text.unwrap_or_default()),
+        ControlAction::Fill => return fill_step(name, text.unwrap_or_default()),
     };
-    format!("{verb} {control}")
+    format!("{verb} {}", control(name))
 }
 
-fn fill_step(control: &str, text: &str) -> String {
+fn fill_step(name: Option<&str>, text: &str) -> String {
+    let control = control(name);
     if text.is_empty() {
         return format!("Clear {control}");
     }
-    // A short password looks like any other word, so the field's name counts too.
-    let shown = if control.to_lowercase().contains("password") {
-        None
-    } else {
-        shown_text(text)
-    };
-    shown.map_or_else(
+    text_for(name, text).map_or_else(
         || format!("Fill {control}"),
         |text| format!("Fill {control} with {text}"),
     )
 }
 
-fn wait_step(control: &str, state: ControlState, text: Option<&str>) -> String {
+fn wait_step(name: Option<&str>, state: ControlState, text: Option<&str>) -> String {
+    let control = control(name);
     let state = match state {
         ControlState::Appears => "to appear",
         ControlState::Gone => "to close",
@@ -167,7 +213,7 @@ fn wait_step(control: &str, state: ControlState, text: Option<&str>) -> String {
         ControlState::Unchecked => "to be cleared",
         ControlState::HasText => {
             let text = text
-                .and_then(shown_text)
+                .and_then(|text| text_for(name, text))
                 .unwrap_or_else(|| "some text".into());
             return format!("Wait for {control} to show {text}");
         }
@@ -209,22 +255,59 @@ const fn click_words(button: ClickButton, count: ClickCount) -> &'static str {
     }
 }
 
-/// A control in quotes, or "a control" when its name is not known.
-fn control(target: &str, name_of: impl Fn(&str) -> Option<String>) -> String {
-    let name = visible_name(target);
-    let is_number = name
+/// The whole name of the control a call means, if it is known.
+fn known_name(target: &str, name_of: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let shown = visible_name(target);
+    let is_number = shown
         .strip_prefix('#')
         .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()));
     let name = if is_number {
-        name_of(&name).map_or_else(String::new, |found| visible_name(&found))
+        name_of(&shown)?
     } else {
-        name
+        target.to_owned()
     };
-    if name.is_empty() {
-        "a control".into()
-    } else {
-        quoted(&name)
-    }
+    (!visible_name(&name).is_empty()).then_some(name)
+}
+
+/// A control in quotes, or "a control" when its name is not known.
+fn control(name: Option<&str>) -> String {
+    name.map_or_else(|| "a control".into(), quoted)
+}
+
+/// `text` in quotes when it goes into a field that may show it. A short
+/// password looks like any other word, so only the field's name can tell.
+fn text_for(field: Option<&str>, text: &str) -> Option<String> {
+    field
+        .filter(|name| !is_private_field(name))
+        .and_then(|_| shown_text(text))
+}
+
+/// Whether a field's name says that it takes a password or a code.
+fn is_private_field(name: &str) -> bool {
+    /// Found anywhere in the name, with its spaces and signs left out.
+    const PARTS: [&str; 7] = [
+        "password",
+        "passcode",
+        "onetimecode",
+        "verificationcode",
+        "securitycode",
+        "cvv",
+        "cvc",
+    ];
+    /// Whole words only: "Shipping" and "Footprint" hold these letters too.
+    const WORDS: [&str; 2] = ["pin", "otp"];
+    let words: Vec<String> = name
+        .split(|c: char| c.is_whitespace() || c.is_ascii_punctuation())
+        .map(|word| {
+            word.chars()
+                .filter(char::is_ascii_alphanumeric)
+                .map(|c| c.to_ascii_lowercase())
+                .collect()
+        })
+        .collect();
+    let joined = words.concat();
+    PARTS.iter().any(|part| joined.contains(part))
+        || words.iter().any(|word| WORDS.contains(&word.as_str()))
 }
 
 /// `text` on one short line in quotes. Its own curly quotes become straight
@@ -330,7 +413,6 @@ mod tests {
         let click = json!({"description": "Downloads link", "button": "left", "count": "2"});
         assert_steps(&[
             ("click_on", click, "Double-click “Downloads link”"),
-            ("type_text", json!({"text": "hello"}), "Type “hello”"),
             ("press_keys", json!({"chord": "Ctrl+S"}), "Press Ctrl+S"),
             (
                 "open_application",
@@ -388,9 +470,10 @@ mod tests {
                 ),
             ]);
         }
-        // Too short to look like a secret, but the field says what it is.
-        let password = using("Password", "fill", Some("hunter2"));
-        assert_steps(&[("use_control", password, "Fill “Password”")]);
+        assert_eq!(
+            lines(&[click_on("Notes"), typing(KEY)]),
+            ["Click “Notes”", "Type text"]
+        );
     }
 
     #[test]
@@ -400,6 +483,114 @@ mod tests {
         let long = using(&"x".repeat(200), "press", None);
         let expected = format!("Press “{}…”", "x".repeat(60));
         assert_steps(&[("use_control", long, expected.as_str())]);
+    }
+
+    /// The card's lines for `calls`, where only `#63` has a known name.
+    fn lines(calls: &[(&str, serde_json::Value)]) -> Vec<String> {
+        let calls: Vec<ToolCall> = calls
+            .iter()
+            .map(|(name, input)| {
+                serde_json::from_value(json!({"name": name, "input": input})).unwrap()
+            })
+            .collect();
+        plain_steps(&calls, "the summary", |id| {
+            (id == "#63").then(|| "User name".into())
+        })
+    }
+
+    fn click_on(target: &str) -> (&'static str, serde_json::Value) {
+        (
+            "click_on",
+            json!({"description": target, "button": "left", "count": "1"}),
+        )
+    }
+
+    fn typing(text: &str) -> (&'static str, serde_json::Value) {
+        ("type_text", json!({"text": text}))
+    }
+
+    fn pressing(chord: &str) -> (&'static str, serde_json::Value) {
+        ("press_keys", json!({"chord": chord}))
+    }
+
+    #[test]
+    fn a_password_field_or_an_unknown_one_never_shows_its_text() {
+        let far = format!("{} password", "long ".repeat(20));
+        for name in [
+            "Password",
+            "NEW PASSWORD edit",
+            "Passcode",
+            "PIN",
+            "Card pin:",
+            "One-time code",
+            "OTP",
+            "Verification code",
+            "CVV2",
+            "Security code",
+            "Pass\u{200d}word",
+            far.as_str(),
+        ] {
+            let fill = step("use_control", &using(name, "fill", Some("hunter2"))).unwrap();
+            assert!(fill.starts_with("Fill “"), "{fill}");
+            let wait = json!({"target": name, "state": "has_text", "text": "hunter2"});
+            let wait = step("wait_for", &wait).unwrap();
+            let typed = lines(&[click_on(name), typing("hunter2")]);
+            assert_eq!(typed.last().unwrap(), "Type text", "{name}");
+            for line in [&fill, &wait] {
+                assert!(!line.contains("hunter2"), "{line}");
+            }
+        }
+        assert_steps(&[
+            (
+                "use_control",
+                using("#12", "fill", Some("hunter2")),
+                "Fill a control",
+            ),
+            (
+                "use_control",
+                using("#63", "fill", Some("rebal")),
+                "Fill “Save button” with “rebal”",
+            ),
+            (
+                "use_control",
+                using("Shipping address", "fill", Some("Main St")),
+                "Fill “Shipping address” with “Main St”",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn typed_text_shows_only_when_a_step_says_where_it_goes() {
+        let focus = |target: &str| ("use_control", using(target, "focus", None));
+        let wait = || ("wait", json!({"ms": 100}));
+        for (before, shown) in [
+            (vec![], false),
+            (vec![click_on("Password field")], false),
+            (vec![click_on("Password field"), pressing("Tab")], false),
+            (vec![click_on("Password field"), wait()], false),
+            (vec![focus("#12")], false),
+            // Tab leaves the named field, often for the password below it.
+            (vec![click_on("User name"), pressing("Tab")], false),
+            (vec![click_on("User name"), pressing("Enter")], false),
+            // A fill does not move the keyboard.
+            (
+                vec![("use_control", using("User name", "fill", Some("rebal")))],
+                false,
+            ),
+            (vec![click_on("User name")], true),
+            (vec![focus("#63"), wait()], true),
+            (vec![click_on("User name"), pressing("Ctrl+A")], true),
+            (vec![click_on("User name"), typing("first")], true),
+        ] {
+            let mut calls = before.clone();
+            calls.push(typing("hunter2"));
+            let expected = if shown {
+                "Type “hunter2”"
+            } else {
+                "Type text"
+            };
+            assert_eq!(lines(&calls).last().unwrap(), expected, "{before:?}");
+        }
     }
 
     /// Plans once, with the rest of the plan arriving on a channel.
@@ -417,8 +608,10 @@ mod tests {
         mpsc::Sender<ToolCall>,
     ) {
         let (rest, planned) = mpsc::channel(4);
-        let first = ToolCall::TypeText {
-            text: "hello".into(),
+        let first = ToolCall::ClickOn {
+            description: "Notes".into(),
+            button: ClickButton::Left,
+            count: ClickCount::One,
         };
         let plan = PlannedCall::Stream(first, String::new(), PlanStream::new(planned, None));
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
@@ -445,16 +638,16 @@ mod tests {
     #[tokio::test]
     async fn a_slow_plan_lists_what_arrived_and_says_more_follows() {
         let (mut agent, rest) = waiting_agent().await;
-        rest.send(ToolCall::PressKeys {
-            chord: "Ctrl+S".into(),
+        rest.send(ToolCall::TypeText {
+            text: "hello".into(),
         })
         .await
         .unwrap();
         let wait = Duration::from_millis(50);
-        let slow = for_card(&mut agent, "Run type_text", wait, |_| None).await;
-        assert_eq!(slow, ["Type “hello”", "Press Ctrl+S", MORE_STEPS]);
+        let slow = for_card(&mut agent, "Run click_on", wait, |_| None).await;
+        assert_eq!(slow, ["Click “Notes”", "Type “hello”", MORE_STEPS]);
         drop(rest);
-        let whole = for_card(&mut agent, "Run type_text", wait, |_| None).await;
-        assert_eq!(whole, ["Type “hello”", "Press Ctrl+S"]);
+        let whole = for_card(&mut agent, "Run click_on", wait, |_| None).await;
+        assert_eq!(whole, ["Click “Notes”", "Type “hello”"]);
     }
 }
