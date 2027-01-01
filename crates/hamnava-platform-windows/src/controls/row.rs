@@ -203,12 +203,12 @@ impl Level {
         // Only as much as was read before can be compared.
         let read = self.read.unwrap_or(usize::MAX).min(now.nodes.len());
         let nodes = now.nodes.get(..read).unwrap_or_default();
-        let mut names = now.within.iter();
-        if !self.within.iter().all(|name| names.any(|now| now == name)) {
+        let mut way = now.within.iter();
+        if !self.within.iter().all(|name| way.any(|now| now == name)) {
             return false;
         }
         let values = now.values.get(..read).unwrap_or_default();
-        let contents = contents(nodes, 0);
+        let contents = contents(nodes, &names(nodes), 0);
         let values = row_values(nodes, values, 0);
         let same_values = |same: fn(Print, Print) -> bool| {
             let pairs = self.values.iter().zip(&values);
@@ -286,27 +286,39 @@ fn label(nodes: &[ControlNode], row: usize) -> Option<Label> {
         Some(first) if !cells.iter().any(has_letter) => Some(label(first)),
         _ if cells.is_empty() => None,
         _ => Some(Label {
-            text: Print::all(&names(&cells)),
+            text: Print::all(
+                &cells
+                    .iter()
+                    .map(|node| Print::of(&node.name))
+                    .collect::<Vec<_>>(),
+            ),
             from_cells: true,
         }),
     }
 }
 
-fn names(nodes: &[&ControlNode]) -> Vec<Print> {
+fn names(nodes: &[ControlNode]) -> Vec<Print> {
     nodes.iter().map(|node| Print::of(&node.name)).collect()
 }
 
-/// The names of all that a row says.
-fn contents(nodes: &[ControlNode], row: usize) -> Print {
-    let named: Vec<&ControlNode> = said(nodes, row)
-        .filter_map(|at| nodes.get(at).map(|node| (at, node)))
-        .filter(|(at, node)| {
+/// The names of all that a row says. `names` are those of the nodes.
+fn contents(nodes: &[ControlNode], names: &[Print], row: usize) -> Print {
+    let said: Vec<Print> = said(nodes, row)
+        .filter_map(|at| Some((at, nodes.get(at)?, *names.get(at)?)))
+        .filter(|(at, node, _)| {
             let counts = matches!(node.role, ControlRole::Text | ControlRole::ListItem);
             (*at == row || counts) && !is_blank(&node.name)
         })
-        .map(|(_, node)| node)
+        .map(|(.., name)| name)
         .collect();
-    Print::all(&names(&named))
+    Print::all(&said)
+}
+
+/// Whether the control itself, or a text in it, is the label.
+fn shows(nodes: &[ControlNode], names: &[Print], at: usize, label: &Label) -> bool {
+    (at..).zip(inside(nodes, at)).any(|(inner, node)| {
+        (inner == at || is_text(node)) && names.get(inner) == Some(&label.text)
+    })
 }
 
 /// The first values in a row, and one more when there are too many.
@@ -441,7 +453,7 @@ pub(super) fn rows(
             labels.insert(at, label);
         }
     }
-    let named_as: Vec<Print> = nodes.iter().map(|node| Print::of(&node.name)).collect();
+    let named_as = names(nodes);
     // The items from each control up to its row, the nearest one first.
     let chain = |at: usize, row: At| {
         std::iter::successors(Some(at), |at| nodes.get(*at)?.parent)
@@ -468,7 +480,7 @@ pub(super) fn rows(
             key: node.key.clone(),
             label,
             within: Vec::new(),
-            contents: contents(nodes, at),
+            contents: contents(nodes, &named_as, at),
             unread: values.contains(&Value::Unread),
             values: values.into(),
             read: (cut_off && at.saturating_add(size) >= nodes.len()).then_some(size),
@@ -510,11 +522,8 @@ pub(super) fn rows(
                             let items = equal.get(&(row, path(item, row)));
                             items.is_some_and(|items| *items > 1)
                         });
-                        let own = nearest.label.as_ref().is_some_and(|label| {
-                            let is_it = |node: &ControlNode| Print::of(&node.name) == label.text;
-                            is_it(node)
-                                || inside(nodes, at).any(|node| is_text(node) && is_it(node))
-                        });
+                        let label = nearest.label.as_ref();
+                        let own = label.is_some_and(|label| shows(nodes, &named_as, at, label));
                         let way = chain(at, row).filter(|(item, _)| *item != at);
                         let way = way.map(|(_, name)| name);
                         let nearest = Level {
