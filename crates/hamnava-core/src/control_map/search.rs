@@ -170,20 +170,6 @@ impl ControlMap {
     }
 }
 
-impl WindowMap {
-    /// The first text with something in it inside a control.
-    fn first_text(&self, control: &Control) -> Option<&Control> {
-        let mut todo: Vec<&Control> = self.children(Some(control.id)).rev().collect();
-        while let Some(next) = todo.pop() {
-            if next.node.role == ControlRole::Text && !is_nameless(next) {
-                return Some(next);
-            }
-            todo.extend(self.children(Some(next.id)).rev());
-        }
-        None
-    }
-}
-
 /// The lower-case words of a text.
 pub fn words(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric())
@@ -238,8 +224,9 @@ fn one_per_control<'map>(window: &WindowMap, found: Vec<&'map Control>) -> Vec<&
         })
         .collect();
     let mut dropped = HashSet::new();
-    // For each name, the kept controls around the current one.
-    let mut around: HashMap<&[String], Vec<&Control>> = HashMap::new();
+    // For each name, the kept controls around the current one, each with the
+    // kinds of the usable ones it stands for.
+    let mut around: HashMap<&[String], Vec<(&Control, HashSet<ControlRole>)>> = HashMap::new();
     let mut todo: Vec<Step<'_>> = window.children(None).rev().map(Step::Enter).collect();
     while let Some(step) = todo.pop() {
         let inner = match step {
@@ -249,7 +236,7 @@ fn one_per_control<'map>(window: &WindowMap, found: Vec<&'map Control>) -> Vec<&
                     .get(&id)
                     .and_then(|name| around.get_mut(name.as_slice()))
                 {
-                    if outer.last().is_some_and(|outer| outer.id == id) {
+                    if outer.last().is_some_and(|(outer, _)| outer.id == id) {
                         outer.pop();
                     }
                 }
@@ -260,10 +247,11 @@ fn one_per_control<'map>(window: &WindowMap, found: Vec<&'map Control>) -> Vec<&
             todo.push(Step::Leave(inner.id));
             let kept = around.entry(name).or_default();
             let usable = is_usable(&inner.node);
+            let mut kinds = HashSet::new();
             let mut keep = true;
-            while let Some(outer) = kept.last() {
-                let both = usable && is_usable(&outer.node);
-                if !same_spot(outer, inner) || (both && outer.node.role == inner.node.role) {
+            while let Some((outer, stands_for)) = kept.last() {
+                let same_kind = usable && stands_for.contains(&inner.node.role);
+                if !same_spot(outer, inner) || same_kind {
                     break;
                 }
                 if !usable && is_usable(&outer.node) {
@@ -271,10 +259,14 @@ fn one_per_control<'map>(window: &WindowMap, found: Vec<&'map Control>) -> Vec<&
                     break;
                 }
                 dropped.insert(outer.id);
+                kinds.extend(stands_for);
                 kept.pop();
             }
             if keep {
-                kept.push(inner);
+                if usable {
+                    kinds.insert(inner.node.role);
+                }
+                kept.push((inner, kinds));
             } else {
                 dropped.insert(inner.id);
             }
@@ -531,5 +523,16 @@ mod tests {
         assert!(matches!(map.resolve("src"), Match::Many(all) if all.len() == 5_000));
         assert!(map.find("src").contains("more"));
         assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_link_between_two_equal_entries_does_not_merge_them() {
+        let map = map(vec![
+            node(1, None, ControlRole::Window, "App"),
+            node(2, Some(0), ControlRole::ListItem, "Docs"),
+            node(3, Some(1), ControlRole::Link, "Docs"),
+            node(4, Some(2), ControlRole::ListItem, "Docs"),
+        ]);
+        assert!(matches!(map.resolve("Docs"), Match::Many(all) if all.len() == 2));
     }
 }
