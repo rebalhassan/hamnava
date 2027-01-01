@@ -712,7 +712,7 @@ mod tests {
         let in_page = Place::Tree {
             parent: None,
             web: true,
-            row: None,
+            rows: Vec::new(),
         };
         let allowed =
             |verb, row: Result<(), PlatformError>| allowed(&field, &meant, verb, &in_page, || row);
@@ -821,7 +821,7 @@ mod tests {
         let place = |web| Place::Tree {
             parent: None,
             web,
-            row: None,
+            rows: Vec::new(),
         };
         assert!(has_to_be_typed(&place(true), ControlVerb::Fill));
         assert!(!has_to_be_typed(&place(false), ControlVerb::Fill));

@@ -17,8 +17,8 @@ use super::act::refusal;
 use super::registry::{exited, Registry};
 use super::roles::{is_chromium, is_password, Field, WakeWatch};
 use super::walk::{
-    clip_from, mark_equal_rows, says_now, Entry, Facts, Found, Look, Place, Reading, Says, Source,
-    Value,
+    clip_from, in_window, mark_equal_rows, says_now, Entry, Facts, Found, Look, Place, Reading,
+    Says, Source, Value,
 };
 use crate::ax::{frame, is_own, require_permission, within, Attribute, Element, MESSAGING_TIMEOUT};
 use crate::frame::Frame;
@@ -399,7 +399,7 @@ pub(super) struct Session {
 const TREE: Place = Place::Tree {
     parent: None,
     web: false,
-    row: None,
+    rows: Vec::new(),
 };
 
 pub(super) fn look() -> Result<Look, PlatformError> {
@@ -438,15 +438,17 @@ impl Session {
         frame: Option<Frame>,
         look: &Look,
     ) -> Result<(), PlatformError> {
-        let Place::Tree { row: Some(row), .. } = place else {
+        let Place::Tree { rows, .. } = place else {
             return Ok(());
         };
-        let now = self.row_now(window, element, &row.key, look)?;
-        if row.is_still(now.as_ref(), frame) {
-            Ok(())
-        } else {
-            Err(unavailable(LIST_CHANGED))
+        let frame = frame.map(|frame| in_window(frame, window.frame));
+        for row in rows {
+            let now = self.row_now(window, element, &row.key, look)?;
+            if !row.is_still(now.as_ref(), frame) {
+                return Err(unavailable(LIST_CHANGED));
+            }
         }
+        Ok(())
     }
 
     /// What the entry with this key says now. `None` when `element` is no longer in
@@ -581,7 +583,7 @@ impl Session {
         let window = ax_window(&on_screen()?, pid, target.window.number, deadline)?;
         let title = window.text(kAXTitleAttribute).ok().flatten();
         let look = look()?;
-        let mut reading = Reading::new(&mut self.registry, &look);
+        let mut reading = Reading::new(&mut self.registry, &look).in_window(target.window.frame);
         if !reading.tree(window.clone(), TREE, None) {
             return Err(unavailable("the window did not answer"));
         }
@@ -630,13 +632,17 @@ impl Session {
         }
         let look = look()?;
         // Otherwise a button would count as part of an item that the caller never saw.
-        if let Place::Tree { row: Some(row), .. } = &mut place {
-            let now = self.row_now(&target.window, &element, &row.key, &look)?;
-            if !row.keeps(key, now) {
-                return Err(unavailable(LIST_CHANGED));
+        if let Place::Tree { rows, .. } = &mut place {
+            let frame = element.frame()?;
+            let frame = frame.map(|frame| in_window(frame, target.window.frame));
+            for row in rows {
+                let now = self.row_now(&target.window, &element, &row.key, &look)?;
+                if !row.keeps(key, now, frame) {
+                    return Err(unavailable(LIST_CHANGED));
+                }
             }
         }
-        let mut reading = Reading::new(&mut self.registry, &look);
+        let mut reading = Reading::new(&mut self.registry, &look).in_window(target.window.frame);
         if matches!(place, Place::Tree { .. }) {
             let clip = clip_around(&element, target.window.frame)?;
             if !reading.tree(element, place, clip) {

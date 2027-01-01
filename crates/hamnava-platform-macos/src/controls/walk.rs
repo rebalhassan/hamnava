@@ -109,8 +109,9 @@ pub(super) enum Place {
         parent: Option<ControlRole>,
         /// Inside a web page.
         web: bool,
-        /// The entry of a list, table or outline that it is, or is in.
-        row: Option<Row>,
+        /// The entries of lists, tables and outlines that it is, or is in, the
+        /// nearest one first. Of the branches of an outline only the nearest.
+        rows: Vec<Row>,
     },
     /// The menu bar itself.
     MenuBar,
@@ -128,11 +129,11 @@ pub(super) enum Place {
 impl fmt::Debug for Place {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Tree { parent, web, row } => f
+            Self::Tree { parent, web, rows } => f
                 .debug_struct("Tree")
                 .field("parent", parent)
                 .field("web", web)
-                .field("row", row)
+                .field("rows", rows)
                 .finish(),
             Self::MenuBar => f.write_str("MenuBar"),
             Self::Menu { above } => f.debug_struct("Menu").field("above", &above.len()).finish(),
@@ -150,18 +151,40 @@ impl fmt::Debug for Place {
 /// same name in every one. Never one cell: its label can be the same in every row.
 ///
 /// Entries of one read with the same label, and those whose label has no letter, are
-/// told apart by their place and by every text in them. For any other entry a change
-/// of digits outside its label is not noticed: "Order, no. 17" can become
-/// "Order, no. 18".
+/// told apart by their place and by every text in them. Any other entry may change
+/// digits outside its label, such as a running time, while it stays in its place. So
+/// this is not noticed: "Order, no. 18" moves up to where "Order, no. 17" was.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Row {
     pub(super) key: ControlKey,
     pub(super) says: Says,
-    /// Where the control was, for an entry that its label does not tell apart. In
-    /// points: two displays can share a pixel.
+    /// Where the control was in its window. In points: two displays can share a pixel.
     frame: Option<Frame>,
     /// Whether the label may belong to another entry too.
     shared: bool,
+    /// Whether it is a branch of an outline.
+    branch: bool,
+}
+
+/// The most entries around a control, one in the other, that are remembered.
+const MAX_ROWS: usize = 16;
+
+/// Adds the next entry outwards. The branches around one of an outline may change.
+fn add_row(rows: &mut Vec<Row>, next: Row) {
+    let is_known = rows.iter().any(|row| row.key == next.key);
+    let is_outer_branch = next.branch && rows.last().is_some_and(|row| row.branch);
+    if !is_known && !is_outer_branch && rows.len() < MAX_ROWS {
+        rows.push(next);
+    }
+}
+
+/// A place on the screen as one in the window, which may be moved.
+pub(super) fn in_window(frame: Frame, window: Frame) -> Frame {
+    Frame {
+        x: frame.x - window.x,
+        y: frame.y - window.y,
+        ..frame
+    }
 }
 
 /// What an entry says about its item.
@@ -186,10 +209,15 @@ impl fmt::Debug for Says {
 }
 
 impl Row {
-    /// Whether `part`, a part of this entry that is read again, still belongs to the
-    /// item that was remembered. The entry itself may show another one: the caller
-    /// then sees its new name.
-    pub(super) fn keeps(&mut self, part: &ControlKey, now: Option<Says>) -> bool {
+    /// Whether `part`, a part of this entry that is read again and is at `frame` now,
+    /// still belongs to the item that was remembered. The entry itself may show
+    /// another one: the caller then sees its new name.
+    pub(super) fn keeps(
+        &mut self,
+        part: &ControlKey,
+        now: Option<Says>,
+        frame: Option<Frame>,
+    ) -> bool {
         let Some(now) = now else {
             return false;
         };
@@ -197,7 +225,7 @@ impl Row {
             self.says = now;
             return true;
         }
-        self.says_the_same(&now)
+        self.says_the_same(&now, frame)
     }
 
     /// Whether the label tells the entry apart from the others.
@@ -205,24 +233,22 @@ impl Row {
         !self.shared && has_letter(&self.says.label)
     }
 
-    fn says_the_same(&self, now: &Says) -> bool {
-        let (before, after) = (&self.says.contents, &now.contents);
-        self.says.label.trim() == now.label.trim()
-            && if self.is_told_by_label() {
-                masked(before) == masked(after)
-            } else {
-                before == after
-            }
+    fn is_at(&self, frame: Option<Frame>) -> bool {
+        self.frame.is_some_and(|frame| frame.has_area()) && self.frame == frame
     }
 
-    /// Whether this is the same item, from what the entry says now and the place the
-    /// control has now.
+    fn says_the_same(&self, now: &Says, frame: Option<Frame>) -> bool {
+        let (before, after) = (&self.says.contents, &now.contents);
+        let only_digits =
+            || self.is_told_by_label() && self.is_at(frame) && masked(before) == masked(after);
+        self.says.label.trim() == now.label.trim() && (before == after || only_digits())
+    }
+
+    /// Whether this is the same item, from what the entry says now and the place in
+    /// the window that the control has now.
     pub(super) fn is_still(&self, now: Option<&Says>, frame: Option<Frame>) -> bool {
-        let Some(now) = now else {
-            return false;
-        };
-        let same_place = || self.frame.is_some_and(|frame| frame.has_area()) && self.frame == frame;
-        self.says_the_same(now) && (self.is_told_by_label() || same_place())
+        now.is_some_and(|now| self.says_the_same(now, frame))
+            && (self.is_told_by_label() || self.is_at(frame))
     }
 }
 
@@ -364,9 +390,9 @@ fn inside<S>(described: &Described<S>, place: &Place) -> Place {
         parent: Some(described.node.role),
         web: matches!(place, Place::Tree { web: true, .. })
             || described.node.role == ControlRole::Document,
-        row: match place {
-            Place::Tree { row, .. } => row.clone(),
-            _ => None,
+        rows: match place {
+            Place::Tree { rows, .. } => rows.clone(),
+            _ => Vec::new(),
         },
     }
 }
@@ -621,6 +647,8 @@ pub(super) struct Reading<'read, S> {
     /// Where to stop: the menus come last and have a share of their own.
     limit: usize,
     in_menus: bool,
+    /// The window, when places are told from its corner.
+    window: Option<Frame>,
     /// Where each control of `found` is, in points.
     frames: Vec<Option<Frame>>,
     found: Found,
@@ -634,6 +662,7 @@ impl<'read, S: Source> Reading<'read, S> {
             visited: 0,
             limit: MAX_NODES - MENU_NODES,
             in_menus: false,
+            window: None,
             frames: Vec::new(),
             found: Found {
                 nodes: Vec::new(),
@@ -643,6 +672,12 @@ impl<'read, S: Source> Reading<'read, S> {
                 page: false,
             },
         }
+    }
+
+    /// Remembers places as seen from the corner of this window.
+    pub(super) const fn in_window(mut self, window: Frame) -> Self {
+        self.window = Some(window);
+        self
     }
 
     /// Counts one more element, unless the read has to stop here.
@@ -698,7 +733,9 @@ impl<'read, S: Source> Reading<'read, S> {
         }
         self.found.places.insert(node.key.clone(), place);
         self.found.nodes.push(node);
-        self.frames.push(frame);
+        let window = self.window;
+        self.frames
+            .push(frame.map(|frame| window.map_or(frame, |window| in_window(frame, window))));
         Some(self.found.nodes.len() - 1)
     }
 
@@ -718,10 +755,10 @@ impl<'read, S: Source> Reading<'read, S> {
                 }
                 // What is in it stays, under the control above it. It may be a page.
                 let place = match place {
-                    Place::Tree { parent, row, .. } => Place::Tree {
+                    Place::Tree { parent, rows, .. } => Place::Tree {
                         parent,
                         web: true,
-                        row,
+                        rows,
                     },
                     other => other,
                 };
@@ -975,8 +1012,17 @@ fn says(nodes: &[ControlNode], rows: &[Option<usize>]) -> Vec<Says> {
         }
         // The text of a link can be missing, and its name is then all there is.
         let text = shown_text(node).or_else(|| name.filter(|_| is_cell || is_link));
-        if let (Some(text), Some(row)) = (text, row.and_then(|row| contents.get_mut(row))) {
-            row.push(text);
+        let Some(text) = text else {
+            continue;
+        };
+        for row in enclosing(nodes, rows, *row) {
+            if let Some(contents) = contents.get_mut(row) {
+                contents.push(text);
+            }
+            // The branches of an outline each speak for themselves.
+            if nodes.get(row).map(|row| row.role) == Some(ControlRole::TreeItem) {
+                break;
+            }
         }
     }
     let inside = first.into_iter().zip(cells).zip(contents);
@@ -997,6 +1043,16 @@ fn says(nodes: &[ControlNode], rows: &[Option<usize>]) -> Vec<Says> {
             }
         })
         .collect()
+}
+
+/// An entry and those around it, the nearest one first.
+fn enclosing<'read>(
+    nodes: &'read [ControlNode],
+    rows: &'read [Option<usize>],
+    nearest: Option<usize>,
+) -> impl Iterator<Item = usize> + 'read {
+    let around = |row: &usize| rows.get(nodes.get(*row)?.parent?).copied().flatten();
+    std::iter::successors(nearest, around).take(MAX_ROWS)
 }
 
 /// For each control the nearest entry that it is in, or that it is.
@@ -1021,44 +1077,72 @@ fn note_rows(
 ) {
     let rows = rows_around(nodes, &entries(nodes));
     let says = says(nodes, &rows);
-    for ((node, frame), nearest) in nodes.iter().zip(frames).zip(rows) {
-        let Some(Place::Tree { row, .. }) = places.get_mut(&node.key) else {
+    for ((node, frame), nearest) in nodes.iter().zip(frames).zip(&rows) {
+        let Some(Place::Tree { rows: known, .. }) = places.get_mut(&node.key) else {
             continue;
         };
-        if let Some((entry, says)) = nearest.and_then(|at| nodes.get(at).zip(says.get(at))) {
-            *row = Some(Row {
-                key: entry.key.clone(),
-                says: says.clone(),
-                frame: *frame,
-                // A cell or a column right in a table: its row gave no answer.
-                shared: entry.role == ControlRole::Other,
-            });
-        } else if let Some(row) = row {
-            // A part inside an entry. The place it got is that of the part.
-            row.frame = *frame;
+        let mut around = Vec::new();
+        for at in enclosing(nodes, &rows, *nearest) {
+            if let Some((entry, says)) = nodes.get(at).zip(says.get(at)) {
+                let row = Row {
+                    key: entry.key.clone(),
+                    says: says.clone(),
+                    frame: *frame,
+                    // A cell or a column right in a table: its row gave no answer.
+                    shared: entry.role == ControlRole::Other,
+                    branch: entry.role == ControlRole::TreeItem,
+                };
+                add_row(&mut around, row);
+            }
         }
+        // A part has those around it from the whole read. Their place is the part's.
+        for row in known.drain(..) {
+            let frame = *frame;
+            add_row(&mut around, Row { frame, ..row });
+        }
+        *known = around;
     }
     mark_equal_rows(places);
+}
+
+fn rows_of_place(place: &Place) -> &[Row] {
+    match place {
+        Place::Tree { rows, .. } => rows,
+        _ => &[],
+    }
 }
 
 /// Notes which entries share their label with another one. Also for a part that was
 /// read again, together with the rest of the window.
 pub(super) fn mark_equal_rows(places: &mut HashMap<ControlKey, Place>) {
-    let mut first: HashMap<Rc<str>, ControlKey> = HashMap::new();
-    let mut shared: HashSet<Rc<str>> = HashSet::new();
-    for place in places.values() {
-        if let Place::Tree { row: Some(row), .. } = place {
-            let key = first
-                .entry(Rc::clone(&row.says.label))
-                .or_insert_with(|| row.key.clone());
-            if *key != row.key {
-                shared.insert(Rc::clone(&row.says.label));
+    // An entry without a text of its own is called like the first one in it, which
+    // is no other entry with that label.
+    let mut by_inner: HashSet<ControlKey> = HashSet::new();
+    for rows in places.values().map(rows_of_place) {
+        for (row, next) in rows.iter().zip(rows.iter().skip(1)) {
+            if row.says.label == next.says.label {
+                by_inner.insert(next.key.clone());
             }
         }
     }
+    let mut first: HashMap<Rc<str>, ControlKey> = HashMap::new();
+    let mut shared: HashSet<Rc<str>> = HashSet::new();
+    for row in places.values().flat_map(rows_of_place) {
+        if by_inner.contains(&row.key) {
+            continue;
+        }
+        let key = first
+            .entry(Rc::clone(&row.says.label))
+            .or_insert_with(|| row.key.clone());
+        if *key != row.key {
+            shared.insert(Rc::clone(&row.says.label));
+        }
+    }
     for place in places.values_mut() {
-        if let Place::Tree { row: Some(row), .. } = place {
-            row.shared |= shared.contains(&row.says.label);
+        if let Place::Tree { rows, .. } = place {
+            for row in rows {
+                row.shared |= shared.contains(&row.says.label);
+            }
         }
     }
 }
@@ -1231,7 +1315,7 @@ mod tests {
     const TREE: Place = Place::Tree {
         parent: None,
         web: false,
-        row: None,
+        rows: Vec::new(),
     };
 
     fn read(root: Fake) -> Found {
@@ -1364,7 +1448,7 @@ mod tests {
         let place = Place::Tree {
             parent: Some(ControlRole::Table),
             web: false,
-            row: None,
+            rows: Vec::new(),
         };
         let again = describe(&row(10, "one"), &place, &look()).unwrap();
         assert_eq!(again.node.name, "one");
@@ -1544,7 +1628,7 @@ mod tests {
         let mut places = found.places.iter();
         let (_, place) = places.find(|(key, _)| key.0.get(1) == Some(&id))?;
         match place {
-            Place::Tree { row, .. } => row.as_ref(),
+            Place::Tree { rows, .. } => rows.first(),
             _ => None,
         }
     }
@@ -1573,7 +1657,7 @@ mod tests {
 
     #[test]
     fn a_row_number_or_a_role_does_not_prove_which_item_it_is() {
-        let here = frame(10.0, 10.0, 20.0, 20.0);
+        let (here, there) = (frame(10.0, 10.0, 20.0, 20.0), frame(10.0, 90.0, 20.0, 20.0));
         for (first, label) in [("1", "Anna"), ("Admin", "Admin")] {
             let table = vec![
                 cells(100, &[first, "Anna", "5 min"]),
@@ -1584,14 +1668,16 @@ mod tests {
             assert_eq!(&*kept.says.label, label);
             let mut registry = Registry::default();
             let look = look();
-            let mut is_still = |texts: &[&str]| {
+            let mut is_still = |texts: &[&str], frame| {
                 let now = says_now(&mut registry, &look, cells(100, texts), TREE, None);
-                kept.is_still(now.as_ref(), here)
+                kept.is_still(now.as_ref(), frame)
             };
-            assert!(is_still(&[first, "Anna", "5 min"]));
-            assert!(is_still(&[first, "Anna", "16 min"]), "a running time");
-            assert!(!is_still(&[first, "Ben", "5 min"]));
-            assert!(!is_still(&[first, "Anna"]), "a cell is missing");
+            assert!(is_still(&[first, "Anna", "5 min"], here));
+            assert!(is_still(&[first, "Anna", "5 min"], there), "scrolled");
+            assert!(is_still(&[first, "Anna", "16 min"], here), "a running time");
+            assert!(!is_still(&[first, "Anna", "16 min"], there), "another one");
+            assert!(!is_still(&[first, "Ben", "5 min"], here));
+            assert!(!is_still(&[first, "Anna"], here), "a cell is missing");
         }
     }
 
@@ -1615,7 +1701,7 @@ mod tests {
             let place = Place::Tree {
                 parent: Some(ControlRole::Table),
                 web: false,
-                row: None,
+                rows: Vec::new(),
             };
             let found = read(holder(1, "AXTable", vec![cells(100, texts)]));
             let is_row = |node: &&ControlNode| node.role == ControlRole::ListItem;
@@ -1673,27 +1759,160 @@ mod tests {
             )
         };
         let button = ControlKey(vec![1, 101]);
+        let (here, there) = (frame(10.0, 10.0, 20.0, 20.0), frame(10.0, 90.0, 20.0, 20.0));
         let kept = row_of(&found, 101).unwrap();
         // The part is the button, whose own name is the same in every row.
-        for (texts, same) in [
-            (["Anna", "5 min"], true),
-            (["Anna", "16 min"], true),
-            (["Ben", "5 min"], false),
-            (["Anna", "gone"], false),
+        for (texts, frame, same) in [
+            (["Anna", "5 min"], here, true),
+            (["Anna", "5 min"], there, true),
+            (["Anna", "16 min"], here, true),
+            (["Anna", "16 min"], there, false),
+            (["Ben", "5 min"], here, false),
+            (["Anna", "gone"], here, false),
         ] {
             let mut row = kept.clone();
-            assert_eq!(row.keeps(&button, says(100, &texts)), same, "{texts:?}");
+            assert_eq!(
+                row.keeps(&button, says(100, &texts), frame),
+                same,
+                "{texts:?}"
+            );
             assert!(row.says == kept.says, "remembered as it was");
         }
-        assert!(!kept.clone().keeps(&button, None), "no answer");
+        assert!(!kept.clone().keeps(&button, None, here), "no answer");
         let mut numbers = row_of(&found, 201).unwrap().clone();
-        assert!(!numbers.keeps(&button, says(200, &["7", "555 02"])));
+        assert!(!numbers.keeps(&button, says(200, &["7", "555 02"]), here));
         // The caller sees the new name of the entry itself.
         let mut row = kept.clone();
         let itself = row.key.clone();
-        assert!(row.keeps(&itself, says(100, &["Ben", "5 min"])));
+        assert!(row.keeps(&itself, says(100, &["Ben", "5 min"]), here));
         assert_eq!(&*row.says.label, "Ben");
-        assert!(!row.keeps(&itself, None), "no answer");
+        assert!(!row.keeps(&itself, None, here), "no answer");
+    }
+
+    fn rows_of(found: &Found, id: i32) -> &[Row] {
+        let mut places = found.places.iter();
+        match places.find(|(key, _)| key.0.get(1) == Some(&id)) {
+            Some((_, Place::Tree { rows, .. })) => rows,
+            _ => &[],
+        }
+    }
+
+    fn labels(rows: &[Row]) -> Vec<&str> {
+        rows.iter().map(|row| &*row.says.label).collect()
+    }
+
+    /// A row with a list in it, whose one entry has a button.
+    fn nested(name: &str) -> Fake {
+        let role = valued(23, "AXStaticText", Field::Absent, "Admin");
+        let entry = holder(20, "AXGroup", vec![role, control(21, "AXButton", "Delete")]);
+        let name = valued(11, "AXStaticText", Field::Absent, name);
+        holder(
+            10,
+            "AXRow",
+            vec![holder(
+                12,
+                "AXCell",
+                vec![name, holder(22, "AXList", vec![entry])],
+            )],
+        )
+    }
+
+    #[test]
+    fn a_list_in_a_row_does_not_hide_the_row() {
+        let found = read(holder(1, "AXTable", vec![nested("Anna")]));
+        let rows = rows_of(&found, 21);
+        assert_eq!(labels(rows), ["Admin", "Anna"]);
+        assert!(rows.iter().all(|row| !row.shared));
+        let now = |name| says_now(&mut Registry::default(), &look(), nested(name), TREE, None);
+        assert!(rows[1].is_still(now("Anna").as_ref(), None));
+        assert!(!rows[1].is_still(now("Ben").as_ref(), None));
+        // A part read of the inner entry, which may show another item itself.
+        let itself = rows[0].key.clone();
+        assert!(rows[1].clone().keeps(&itself, now("Anna"), None));
+        assert!(!rows[1].clone().keeps(&itself, now("Ben"), None));
+    }
+
+    #[test]
+    fn a_part_read_of_an_inner_entry_keeps_the_rows_around_it() {
+        let whole = read(holder(1, "AXTable", vec![nested("Anna")]));
+        // As a group, which is an entry only for its list, and as a row.
+        for role in ["AXGroup", "AXRow"] {
+            let place = Place::Tree {
+                parent: Some(ControlRole::List),
+                web: false,
+                rows: rows_of(&whole, 20).to_vec(),
+            };
+            let (mut registry, look) = (Registry::default(), look());
+            let mut reading = Reading::new(&mut registry, &look);
+            let role_text = valued(23, "AXStaticText", Field::Absent, "Admin");
+            let entry = holder(20, role, vec![role_text, control(21, "AXButton", "Delete")]);
+            assert!(reading.tree(entry, place, None));
+            let found = reading.finish();
+            for id in [20, 21] {
+                assert_eq!(labels(rows_of(&found, id)), ["Admin", "Anna"], "{role}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_branches_around_a_branch_of_an_outline_may_change() {
+        let branch = |id, name: &str, inside: Vec<Fake>| {
+            let mut all = vec![valued(id + 1, "AXStaticText", Field::Absent, name)];
+            all.extend(inside);
+            holder(id, "AXRow", all)
+        };
+        let leaf = branch(30, "Leaf", vec![control(32, "AXButton", "Delete")]);
+        let outline = holder(
+            4,
+            "AXOutline",
+            vec![branch(20, "Root", vec![holder(5, "AXOutline", vec![leaf])])],
+        );
+        let found = read(holder(1, "AXList", vec![branch(10, "Anna", vec![outline])]));
+        assert_eq!(labels(rows_of(&found, 32)), ["Leaf", "Anna"]);
+        // What a branch says does not hang on what is open below it.
+        assert_eq!(&*rows_of(&found, 21)[0].says.contents, "Root");
+    }
+
+    #[test]
+    fn an_entry_called_like_the_first_one_in_it_does_not_share_its_label() {
+        let text = valued(23, "AXStaticText", Field::Absent, "Anna");
+        let inner = holder(22, "AXList", vec![holder(20, "AXGroup", vec![text])]);
+        let found = read(holder(1, "AXTable", vec![holder(10, "AXRow", vec![inner])]));
+        assert_eq!(labels(rows_of(&found, 23)), ["Anna", "Anna"]);
+        assert!(rows_of(&found, 23).iter().all(|row| !row.shared));
+    }
+
+    #[test]
+    fn places_are_told_from_the_corner_of_the_window() {
+        let window = |x, y| Frame {
+            x,
+            y,
+            w: 300.0,
+            h: 200.0,
+        };
+        let (mut registry, look) = (Registry::default(), look());
+        let mut reading = Reading::new(&mut registry, &look).in_window(window(4.0, 6.0));
+        let table = holder(1, "AXTable", vec![cells(100, &["Anna", "5 min"])]);
+        assert!(reading.tree(table, TREE, None));
+        let found = reading.finish();
+        let later = says_now(
+            &mut registry,
+            &look,
+            cells(100, &["Anna", "6 min"]),
+            TREE,
+            None,
+        );
+        let is_still = |control: Option<Frame>, window| {
+            let kept = row_of(&found, 101).unwrap();
+            kept.is_still(
+                later.as_ref(),
+                control.map(|control| in_window(control, window)),
+            )
+        };
+        let (before, after) = (frame(10.0, 10.0, 20.0, 20.0), frame(60.0, 40.0, 20.0, 20.0));
+        assert!(is_still(before, window(4.0, 6.0)));
+        assert!(is_still(after, window(54.0, 36.0)), "the window was moved");
+        assert!(!is_still(after, window(4.0, 6.0)), "the list was scrolled");
     }
 
     #[test]
@@ -1704,7 +1923,7 @@ mod tests {
             Place::Tree {
                 parent: None,
                 web: false,
-                row: Some(kept.clone()),
+                rows: vec![kept.clone()],
             },
             Place::Menu {
                 above: "Secret".into(),
@@ -1726,11 +1945,12 @@ mod tests {
             says: saying("Beta"),
             frame: there,
             shared: true,
+            branch: false,
         };
         let place = Place::Tree {
             parent: Some(ControlRole::ListItem),
             web: false,
-            row: Some(row),
+            rows: vec![row],
         };
         let mut registry = Registry::default();
         let look = look();
@@ -1878,6 +2098,7 @@ mod tests {
             says: saying(""),
             frame,
             shared: false,
+            branch: false,
         };
         let (here, there) = (frame(5.0, 5.0, 20.0, 9.0), frame(6.0, 5.0, 20.0, 9.0));
         assert!(row(here).is_still(Some(&saying(" ")), here));
@@ -1900,7 +2121,7 @@ mod tests {
         let inside = Place::Tree {
             parent: Some(ControlRole::Document),
             web: true,
-            row: None,
+            rows: Vec::new(),
         };
         assert!(page.places.values().any(|place| *place == inside));
     }
