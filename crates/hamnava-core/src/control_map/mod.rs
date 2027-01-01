@@ -165,11 +165,14 @@ impl WindowMap {
         self.parts.get(*at).copied().flatten()
     }
 
-    /// The text or cell that names an entry of a list without a name.
+    /// The text or cell that names an entry of a list without a name, or says
+    /// more than the number that is its name.
     fn entry_label(&self, control: &Control) -> Option<&Control> {
         let at = self.index.get(&control.id)?;
         let text = self.entry_label.get(*at).copied().flatten()?;
-        self.controls.get(text)
+        let own = clean(&control.node.name);
+        let says_more = |text: &&Control| !diff::has_letter(&own) && clean(&text.node.name) != own;
+        self.controls.get(text).filter(says_more)
     }
 
     /// Everything a control is in, the nearest first.
@@ -358,6 +361,17 @@ fn describe(node: &ControlNode) -> String {
     }
 }
 
+/// The same for an entry of a list that `label` names. An entry with a name of
+/// its own, such as a row number, goes by both: `list item "1" ("Anna")`.
+fn describe_entry(node: &ControlNode, label: &Control) -> String {
+    let (entry, label) = (describe(node), clean(&label.node.name));
+    if clean(&node.name).is_empty() {
+        format!("{entry} \"{label}\"")
+    } else {
+        format!("{entry} (\"{label}\")")
+    }
+}
+
 const fn role_name(role: ControlRole) -> &'static str {
     match role {
         ControlRole::Window => "window",
@@ -434,6 +448,30 @@ pub mod fixtures {
             verbs,
             origin: ControlOrigin::Tree,
         }
+    }
+
+    /// A list view as Win32 reports it: each row has the name of its first
+    /// column, and a text for every column. Cells in brackets are buttons. The
+    /// system keeps every identity in its place.
+    pub fn list_view(rows: &[&[&str]]) -> Vec<ControlNode> {
+        let mut nodes = vec![
+            node(1, None, ControlRole::Window, "App"),
+            node(2, Some(0), ControlRole::List, "People"),
+        ];
+        for (row, cells) in (1..).zip(rows) {
+            let at = nodes.len();
+            nodes.push(node(row * 100, Some(1), ControlRole::ListItem, cells[0]));
+            for (place, cell) in (1..).zip(*cells) {
+                let name = cell.trim_matches(['[', ']']);
+                let role = if name == *cell {
+                    ControlRole::Text
+                } else {
+                    ControlRole::Button
+                };
+                nodes.push(node(row * 100 + place, Some(at), role, name));
+            }
+        }
+        nodes
     }
 
     /// A web table as Chromium reports it on Windows: rows without a name and

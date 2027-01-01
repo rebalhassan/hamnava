@@ -7,9 +7,8 @@ use std::{
 use hamnava_platform::ControlRole;
 
 use super::{
-    clean, describe, is_usable, role_name,
-    view::{is_entry, is_nameless},
-    Control, ControlId, ControlMap, WindowMap,
+    clean, describe, describe_entry, is_usable, role_name, view::is_entry, Control, ControlId,
+    ControlMap, WindowMap,
 };
 
 /// How many matches `find` returns.
@@ -156,10 +155,11 @@ impl ControlMap {
                 if window.is_root(outer) {
                     return None;
                 }
-                if is_nameless(outer) && is_entry(outer) {
-                    let text = window.entry_label(outer).filter(|text| text.id != id)?;
-                    let kind = role_name(outer.node.role);
-                    return Some(format!("{kind} \"{}\"", clean(&text.node.name)));
+                if is_entry(outer) {
+                    let label = window.entry_label(outer).filter(|label| label.id != id);
+                    if let Some(label) = label {
+                        return Some(describe_entry(&outer.node, label));
+                    }
                 }
                 let name = clean(&outer.node.name);
                 ((!name.is_empty() && name != own) || window.is_part(outer))
@@ -548,6 +548,22 @@ mod tests {
                 let line = format!("button \"Delete\" [press] in list item \"{name}\"");
                 assert!(found.contains(&line), "{found}");
             }
+        }
+    }
+
+    #[test]
+    fn a_row_named_by_a_number_is_called_by_both() {
+        let map = map(crate::control_map::fixtures::list_view(&[
+            &["1", "Anna", "[Delete]"],
+            &["2", "[Delete]"],
+        ]));
+        let found = map.find("delete button");
+        for place in ["in list item \"1\" (\"Anna\")", "in list item \"2\"\n"] {
+            assert!(format!("{found}\n").contains(place), "{found}");
+        }
+        let shown = map.part(Some(ControlId(2)), "").unwrap();
+        for row in ["#3 list item \"1\" (\"Anna\")", "#7 list item \"2\" ["] {
+            assert!(shown.contains(row), "{shown}");
         }
     }
 }

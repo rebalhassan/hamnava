@@ -7,7 +7,7 @@ use std::{
 use hamnava_platform::{ControlOrigin, ControlRole, ControlVerb, MonitorBounds};
 
 use super::{
-    clean, describe, is_usable, role_name,
+    clean, describe, describe_entry, is_usable,
     search::{name_words, words},
     Control, ControlId, ControlMap, Diff, Removed, WindowMap,
 };
@@ -452,10 +452,10 @@ impl WindowMap {
                 }
                 continue;
             }
-            // An entry without a name goes by its first text.
+            // An entry without a real name goes by what is in it.
             let label = self
                 .entry_label(control)
-                .filter(|_| (named || is_entry(control)) && is_nameless(control));
+                .filter(|_| named || is_entry(control));
             let named = named || (label.is_some() && self.inside(control.id).shown > 0);
             if !self.is_root(control) && (named || has_verb(control) || tells(control)) {
                 entries.lines.push(Entry {
@@ -606,7 +606,7 @@ pub(super) const fn is_entry(control: &Control) -> bool {
     )
 }
 
-pub(super) fn is_nameless(control: &Control) -> bool {
+fn is_nameless(control: &Control) -> bool {
     clean(&control.node.name).is_empty()
 }
 
@@ -700,15 +700,12 @@ const fn verb_name(verb: ControlVerb) -> &'static str {
 }
 
 /// A control with its value, what can be done to it, and its state. `label` is
-/// the text to call it by instead of its name.
+/// what names an entry of a list.
 fn line(control: &Control, label: Option<&Control>, with_verbs: bool) -> String {
     let node = &control.node;
     let mut line = label.map_or_else(
         || format!("{} {}", control.id, describe(node)),
-        |label| {
-            let (role, text) = (role_name(node.role), clean(&label.node.name));
-            format!("{} {role} \"{text}\"", control.id)
-        },
+        |label| format!("{} {}", control.id, describe_entry(node, label)),
     );
     let fills = node.verbs.contains(&ControlVerb::Fill);
     if let Some(value) = node.value.as_deref().filter(|_| !node.password) {
