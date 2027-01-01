@@ -6,6 +6,7 @@
 use std::{
     collections::{HashMap, HashSet},
     hash::{BuildHasher, RandomState},
+    ops::Range,
 };
 
 use hamnava_platform::{ControlKey, ControlNode, ControlRole};
@@ -98,11 +99,12 @@ pub fn compare(
         }
         ids.push((id, parent, index));
     }
+    let kept: HashSet<usize> = matcher.found.iter().copied().flatten().collect();
     diff.removed = old
         .iter()
-        .zip(&matcher.taken)
-        .filter(|(_, taken)| !**taken)
-        .map(|(control, _)| Removed {
+        .enumerate()
+        .filter(|(at, _)| !kept.contains(at))
+        .map(|(_, control)| Removed {
             id: control.id,
             window_id: window_id.to_owned(),
             what: describe(&control.node),
@@ -120,8 +122,8 @@ pub fn compare(
 }
 
 /// Whether the first of `nodes`, read as the control `part`, certainly still is
-/// that control. A full read sees the rows around it and may say otherwise, so
-/// in a row, or in one of several equals, what is inside has to prove it.
+/// that control, so that the next full read, which also sees what is around
+/// it, says the same. In doubt it is not, and the caller does a full read.
 pub fn is_still(part: &Control, window: &[Control], nodes: &[ControlNode]) -> bool {
     let (Some(first), Some(at)) = (
         nodes.first(),
@@ -129,48 +131,100 @@ pub fn is_still(part: &Control, window: &[Control], nodes: &[ControlNode]) -> bo
     ) else {
         return false;
     };
-    let same_key = proves_identity(&first.key) && first.key == part.node.key;
-    let same_kind = |node: &ControlNode| {
-        (node.role, &node.automation_id, &node.name)
-            == (part.node.role, &part.node.automation_id, &part.node.name)
-    };
-    if !same_key && !same_kind(first) {
-        return false;
+    if at == 0 && is_window(part) {
+        return true;
     }
     let hasher = RandomState::new();
     let old = Tree::known(window, &hasher);
     let new = Tree::read(nodes, true, &hasher);
-    let is_row = |at: usize| old.is_row.get(at) == Some(&true);
-    let around = std::iter::successors(old.outer(at), |outer| old.outer(*outer)).any(is_row);
-    if !is_row(at) && !around {
+    let around: Vec<usize> =
+        std::iter::successors(old.outer(at), |outer| old.outer(*outer)).collect();
+    // Another row can be in the place of the one around it by now.
+    if around.iter().any(|at| old.is_entry(*at)) {
+        return false;
+    }
+    // A control may have come from elsewhere in the window, or one that now has
+    // another identity may take the id of one that went elsewhere.
+    let range = old.range(at);
+    let now: HashSet<&ControlKey> = nodes.iter().map(|node| &node.key).collect();
+    let mut inside = HashSet::new();
+    let mut elsewhere = HashSet::new();
+    let mut missing = HashSet::new();
+    for (index, control) in window.iter().enumerate() {
+        let node = &control.node;
+        if !proves_identity(&node.key) {
+            continue;
+        }
+        if !old.is_in(index, &range) {
+            elsewhere.insert(&node.key);
+            continue;
+        }
+        inside.insert(&node.key);
+        if !now.contains(&node.key) {
+            missing.insert(place(None, node));
+        }
+    }
+    let is_unclear = |node: &ControlNode| {
+        elsewhere.contains(&node.key)
+            || (!inside.contains(&node.key) && missing.contains(&place(None, node)))
+    };
+    if nodes.iter().any(is_unclear) {
+        return false;
+    }
+    let same_kind = (first.role, &first.automation_id, &first.name)
+        == (part.node.role, &part.node.automation_id, &part.node.name);
+    if same_kind && old.agreement(at, &new, 0, true) == Agreement::Same {
         return true;
     }
-    if same_key && !around {
-        // Its label is enough, if no equal one has the same.
-        if old.label(at) != new.label(0) {
-            return false;
-        }
-        let equals = old
-            .place(at)
-            .and_then(|place| old.groups.get(&place))
-            .map_or(0, |equals| {
-                let same = |other: &&usize| old.label(**other) == old.label(at);
-                equals.iter().filter(same).count()
-            });
-        if old.label(at).is_some() && equals == 1 {
-            return true;
-        }
-    }
-    let proof = old.slots(at, false);
-    let tells = old.names(at).is_some() || proof.iter().any(Option::is_some);
-    tells
-        && old.agreement(at, &new, 0, false) == Agreement::Same
-        && !window.iter().enumerate().any(|(other, control)| {
-            other != at
-                && same_kind(&control.node)
-                && old.names(other) == old.names(at)
-                && old.slots(other, false) == proof
+    // It is different inside. Only the system can say it is the same one, and
+    // only if that does not decide what the controls around it are. One of
+    // several equal boxes around it can be another one by now.
+    //
+    // What cannot be seen from here: a system that gave this identity to a
+    // control somewhere else, where the boxes around it are new. Systems keep
+    // an identity for one control, so that is left to the next full read.
+    let same_key = proves_identity(&first.key) && first.key == part.node.key;
+    let known_around = around.iter().all(|at| {
+        window.get(*at).is_some_and(|control| {
+            let is_start = *at == 0 && is_window(control);
+            let is_row = old.is_row.get(*at) == Some(&true);
+            is_start || (proves_identity(&control.node.key) && !is_row)
         })
+    });
+    let same_text = |a: Option<&str>, b: Option<&str>| a.map(masked) == b.map(masked);
+    same_key
+        && !old.is_entry(at)
+        && known_around
+        && first.role == part.node.role
+        && agrees(&part.node, first)
+        && same_text(old.label(at), new.label(0))
+        && same_text(old.text(at), new.text(0))
+}
+
+/// Whether this is a window itself, which its id names.
+fn is_window(control: &Control) -> bool {
+    control.parent.is_none() && control.node.role == ControlRole::Window
+}
+
+/// A label with every run of digits made equal, so a running time or a count
+/// does not look like another name.
+///
+/// This has a price that was accepted: outside a list, a "Card 12" that the
+/// app uses again as "Card 13" keeps its ids. In a list the exact label
+/// counts, so a feed or folder there with a changing count in its own label
+/// gets new ids each time.
+fn masked(label: &str) -> String {
+    let mut masked = String::with_capacity(label.len());
+    let mut in_number = false;
+    for c in label.chars() {
+        if !c.is_numeric() {
+            masked.push(c);
+        } else if !in_number {
+            masked.push('0');
+        }
+        in_number = c.is_numeric();
+    }
+    masked
 }
 
 /// The control as it is now. A value the reader left out is not news: the
@@ -237,6 +291,15 @@ enum Agreement {
     Different,
 }
 
+/// Fingerprints of the values inside a control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Contents {
+    values: u64,
+    read: u64,
+    /// Whether any value was read.
+    any: bool,
+}
+
 /// One read of a window, prepared for comparing. All lists have one entry for
 /// each control.
 struct Tree<'src> {
@@ -252,6 +315,17 @@ struct Tree<'src> {
     /// Entries of lists, and each of several equals. Apps use these again for
     /// something else, so their identity says little.
     is_row: Vec<bool>,
+    /// The nearest row around each control.
+    row: Vec<Option<usize>>,
+    /// Where each control is when everything inside one comes right after it,
+    /// and how many it is with those. Whatever needs all that is inside a
+    /// control uses these, so no read walks a deep window again and again.
+    start: Vec<usize>,
+    size: Vec<usize>,
+    /// `values` in that order.
+    in_order: Vec<Option<u64>>,
+    /// What the values inside each control are, and which of them were read.
+    contents: Vec<Contents>,
     groups: HashMap<Place<'src>, Vec<usize>>,
 }
 
@@ -263,13 +337,9 @@ impl<'src> Tree<'src> {
             .iter()
             .map(|control| control.parent.and_then(|id| index.get(&id).copied()))
             .collect();
-        let mut tree = Self::new(controls.iter().map(|c| &c.node).collect(), outer, hasher);
-        for (control, value) in controls.iter().zip(&mut tree.values) {
-            if control.value_is_earlier {
-                *value = None;
-            }
-        }
-        tree
+        let is_earlier = controls.iter().map(|c| c.value_is_earlier).collect();
+        let nodes = controls.iter().map(|c| &c.node).collect();
+        Self::new(nodes, outer, is_earlier, hasher)
     }
 
     /// An app can report nonsense: only an earlier node can be a parent. In a
@@ -284,10 +354,20 @@ impl<'src> Tree<'src> {
                     .or_else(|| (is_part && at > 0).then_some(0))
             })
             .collect();
-        Self::new(nodes.iter().collect(), outer, hasher)
+        Self::new(
+            nodes.iter().collect(),
+            outer,
+            vec![false; nodes.len()],
+            hasher,
+        )
     }
 
-    fn new(nodes: Vec<&'src ControlNode>, outer: Vec<Option<usize>>, hasher: &RandomState) -> Self {
+    fn new(
+        nodes: Vec<&'src ControlNode>,
+        outer: Vec<Option<usize>>,
+        is_earlier: Vec<bool>,
+        hasher: &RandomState,
+    ) -> Self {
         let mut inner = vec![Vec::new(); nodes.len()];
         let mut groups: HashMap<Place<'src>, Vec<usize>> = HashMap::new();
         for ((at, node), outer) in nodes.iter().enumerate().zip(&outer) {
@@ -305,12 +385,35 @@ impl<'src> Tree<'src> {
                 }
             }
         }
-        let value = |node: &&ControlNode| {
-            let value = node.value.as_deref().filter(|_| !node.password);
-            value.map(|value| hasher.hash_one(value))
-        };
+        let values: Vec<Option<u64>> = nodes
+            .iter()
+            .zip(is_earlier)
+            .map(|(node, is_earlier)| {
+                let value = node.value.as_deref();
+                let value = value.filter(|_| !node.password && !is_earlier);
+                value.map(|value| hasher.hash_one(value))
+            })
+            .collect();
+        let mut row: Vec<Option<usize>> = Vec::with_capacity(nodes.len());
+        for outer in &outer {
+            row.push(outer.and_then(|outer| {
+                if is_row.get(outer) == Some(&true) {
+                    Some(outer)
+                } else {
+                    row.get(outer).copied().flatten()
+                }
+            }));
+        }
+        let (start, size) = order(&outer, &inner);
+        let mut in_order = vec![None; nodes.len()];
+        for (start, value) in start.iter().zip(&values) {
+            if let Some(entry) = in_order.get_mut(*start) {
+                *entry = *value;
+            }
+        }
         Self {
-            values: nodes.iter().map(value).collect(),
+            contents: contents(&values, &outer, hasher),
+            values,
             names: names_inside(&nodes, &outer, hasher),
             first_text: first_texts(nodes.iter().copied(), &outer),
             nodes,
@@ -318,6 +421,10 @@ impl<'src> Tree<'src> {
             inner,
             is_entry,
             is_row,
+            row,
+            start,
+            size,
+            in_order,
             groups,
         }
     }
@@ -334,45 +441,79 @@ impl<'src> Tree<'src> {
         self.nodes.get(at).map(|node| place(self.outer(at), node))
     }
 
+    fn is_entry(&self, at: usize) -> bool {
+        self.is_entry.get(at) == Some(&true)
+    }
+
+    fn name(&self, at: usize) -> Option<&'src str> {
+        let name = self.nodes.get(at).map(|node| node.name.as_str());
+        name.filter(|name| !is_blank(name))
+    }
+
     /// What people call it: its name, or the first text in it.
     fn label(&self, at: usize) -> Option<&'src str> {
-        let name = |at: usize| self.nodes.get(at).map(|node| node.name.as_str());
-        name(at)
-            .filter(|name| !is_blank(name))
-            .or_else(|| name(self.first_text.get(at).copied().flatten()?))
+        self.name(at).or_else(|| self.text(at))
     }
 
-    /// The values inside a control, in order; with `own` also its own.
-    fn slots(&self, at: usize, own: bool) -> Vec<Option<u64>> {
-        let value = |at: usize| self.values.get(at).copied().flatten();
-        let mut slots = Vec::new();
-        if own {
-            slots.push(value(at));
-        }
-        let mut todo = vec![at];
-        while let Some(next) = todo.pop() {
-            if next != at {
-                slots.push(value(next));
-            }
-            todo.extend(self.inner.get(next).into_iter().flatten().rev());
-        }
-        slots
+    /// The first text that is in a control, or is the control.
+    fn text(&self, at: usize) -> Option<&'src str> {
+        let is_text = self.nodes.get(at)?.role == ControlRole::Text;
+        self.name(at)
+            .filter(|_| is_text)
+            .or_else(|| self.name(self.first_text.get(at).copied().flatten()?))
     }
 
+    /// Where a control and everything in it are in `in_order`.
+    fn range(&self, at: usize) -> Range<usize> {
+        let start = self.start.get(at).copied().unwrap_or_default();
+        start..start + self.size.get(at).copied().unwrap_or_default()
+    }
+
+    /// Whether a control is, or is in, the one with this range.
+    fn is_in(&self, at: usize, range: &Range<usize>) -> bool {
+        self.start
+            .get(at)
+            .is_some_and(|start| range.contains(start))
+    }
+
+    fn value(&self, at: usize) -> Option<u64> {
+        self.values.get(at).copied().flatten()
+    }
+
+    fn contents(&self, at: usize) -> Option<Contents> {
+        self.contents.get(at).copied()
+    }
+
+    /// Compares what is inside two controls; with `own` also their own values.
     fn agreement(&self, at: usize, other: &Self, index: usize, own: bool) -> Agreement {
         if self.names(at) != other.names(index) {
             return Agreement::Different;
         }
-        let (ours, theirs) = (self.slots(at, own), other.slots(index, own));
+        let same_own = !own || self.value(at) == other.value(index);
+        if same_own && self.contents(at) == other.contents(index) {
+            return Agreement::Same;
+        }
+        let (ours, theirs) = (self.range(at), other.range(index));
         if ours.len() != theirs.len() {
             return Agreement::Different;
         }
+        let skip = usize::from(!own);
+        let pairs = self
+            .in_order
+            .get(ours)
+            .into_iter()
+            .flatten()
+            .zip(other.in_order.get(theirs).into_iter().flatten())
+            .skip(skip);
         let (mut conflicts, mut unknown) = (0, 0);
-        for pair in ours.iter().zip(&theirs) {
+        for pair in pairs {
             match pair {
-                (Some(ours), Some(theirs)) => conflicts += usize::from(ours != theirs),
-                (None, None) => {}
-                _ => unknown += 1,
+                (Some(ours), Some(theirs)) if ours != theirs => conflicts += 1,
+                (None, Some(_)) | (Some(_), None) => unknown += 1,
+                _ => {}
+            }
+            if conflicts > 1 {
+                return Agreement::Different;
             }
         }
         match (conflicts, unknown) {
@@ -382,6 +523,69 @@ impl<'src> Tree<'src> {
             _ => Agreement::Different,
         }
     }
+}
+
+/// Where each control comes when everything inside one follows it directly,
+/// and how many controls it is with those inside.
+fn order(outer: &[Option<usize>], inner: &[Vec<usize>]) -> (Vec<usize>, Vec<usize>) {
+    let mut size = vec![1; outer.len()];
+    for (at, outer) in outer.iter().enumerate().rev() {
+        let own = size.get(at).copied().unwrap_or_default();
+        if let Some(around) = outer.and_then(|outer| size.get_mut(outer)) {
+            *around += own;
+        }
+    }
+    let mut start = vec![0; outer.len()];
+    let mut next = 0;
+    for (at, _) in outer
+        .iter()
+        .enumerate()
+        .filter(|(_, outer)| outer.is_none())
+    {
+        set(&mut start, at, next);
+        next += size.get(at).copied().unwrap_or_default();
+    }
+    for (at, inside) in inner.iter().enumerate() {
+        let mut next = start.get(at).copied().unwrap_or_default() + 1;
+        for at in inside {
+            set(&mut start, *at, next);
+            next += size.get(*at).copied().unwrap_or_default();
+        }
+    }
+    (start, size)
+}
+
+fn set(all: &mut [usize], at: usize, what: usize) {
+    if let Some(entry) = all.get_mut(at) {
+        *entry = what;
+    }
+}
+
+/// Fingerprints of the values inside each control, without its own.
+fn contents(
+    values: &[Option<u64>],
+    outer: &[Option<usize>],
+    hasher: &RandomState,
+) -> Vec<Contents> {
+    let mut inside: Vec<(Vec<u64>, Vec<u64>, bool)> = vec![Default::default(); values.len()];
+    let mut all = Vec::with_capacity(values.len());
+    // From the back, so everything inside a control comes before it.
+    for (value, outer) in values.iter().zip(outer).rev() {
+        let (values, read, any) = inside.pop().unwrap_or_default();
+        let own = Contents {
+            values: hasher.hash_one(values),
+            read: hasher.hash_one(read),
+            any,
+        };
+        if let Some(around) = outer.and_then(|outer| inside.get_mut(outer)) {
+            around.0.push(hasher.hash_one((value, own.values)));
+            around.1.push(hasher.hash_one((value.is_some(), own.read)));
+            around.2 |= any || value.is_some();
+        }
+        all.push(own);
+    }
+    all.reverse();
+    all
 }
 
 fn place(outer: Option<usize>, node: &ControlNode) -> Place<'_> {
@@ -436,8 +640,8 @@ pub fn first_texts<'src>(
     first
 }
 
-/// A fingerprint of the names inside each control, in order, or nothing where
-/// no control inside has a name.
+/// A fingerprint of the kinds and names inside each control, in order, or
+/// nothing where no control inside has a name.
 fn names_inside(
     nodes: &[&ControlNode],
     outer: &[Option<usize>],
@@ -452,7 +656,7 @@ fn names_inside(
         if !node.name.is_empty() || what.is_some() {
             let around = outer.get(at).copied().flatten();
             if let Some(around) = around.and_then(|around| inside.get_mut(around)) {
-                around.push(hasher.hash_one((&node.name, what)));
+                around.push(hasher.hash_one((node.role, &node.name, what)));
             }
         }
         if let Some(entry) = all.get_mut(at) {
@@ -475,13 +679,13 @@ enum ByKey {
 struct Matcher<'src> {
     old: Tree<'src>,
     new: Tree<'src>,
-    /// Which old controls are matched, or held for the node with their key.
+    /// Which old controls are matched, or belong to the node with their key.
     taken: Vec<bool>,
     by_key: Vec<ByKey>,
     /// The old control each new node is.
     found: Vec<Option<usize>>,
-    /// The new node each old control is.
-    now: Vec<Option<usize>>,
+    /// The nearest row around each new node that is decided.
+    row: Vec<Option<usize>>,
 }
 
 impl<'src> Matcher<'src> {
@@ -494,11 +698,7 @@ impl<'src> Matcher<'src> {
         }
         // A part read names its control, and a window id names the window.
         let start = part.map_or_else(
-            || {
-                old.first()
-                    .filter(|c| c.parent.is_none() && c.node.role == ControlRole::Window)
-                    .map(|_| 0)
-            },
+            || old.first().filter(|c| is_window(c)).map(|_| 0),
             |part| old.iter().position(|control| control.id == part.id),
         );
         let mut taken = vec![false; old.len()];
@@ -527,7 +727,7 @@ impl<'src> Matcher<'src> {
             old: Tree::known(old, &hasher),
             new: Tree::read(nodes, part.is_some(), &hasher),
             found: vec![None; nodes.len()],
-            now: vec![None; old.len()],
+            row: Vec::with_capacity(nodes.len()),
             taken,
             by_key,
         }
@@ -541,6 +741,20 @@ impl<'src> Matcher<'src> {
         self.new.is_row.get(at) == Some(&true) || self.old.is_row.get(index) == Some(&true)
     }
 
+    fn is_entry(&self, at: usize, index: usize) -> bool {
+        self.new.is_entry(at) || self.old.is_entry(index)
+    }
+
+    /// Whether the label of a row says that it still is the same one.
+    fn has_same_label(&self, at: usize, index: usize) -> bool {
+        let (now, before) = (self.new.label(at), self.old.label(index));
+        if self.is_entry(at, index) {
+            now == before
+        } else {
+            !self.is_row(at, index) || now.map(masked) == before.map(masked)
+        }
+    }
+
     /// Whether what both are directly in is the same control.
     fn in_same_place(&self, at: usize, index: usize) -> bool {
         match (self.new.outer(at), self.old.outer(index)) {
@@ -550,34 +764,39 @@ impl<'src> Matcher<'src> {
         }
     }
 
-    /// Whether the nearest row around both is the same one. `at` is in rows
-    /// that are decided already.
+    /// Whether the nearest row around both is the same one.
     fn in_same_row(&self, at: usize, index: usize) -> bool {
-        let now = std::iter::successors(self.new.outer(at), |at| self.new.outer(*at))
-            .map(|at| (at, self.found(at)))
-            .find(|(at, index)| {
-                index.map_or(self.new.is_row.get(*at) == Some(&true), |index| {
-                    self.is_row(*at, index)
-                })
-            });
-        let before =
-            std::iter::successors(self.old.outer(index), |at| self.old.outer(*at)).find(|index| {
-                let now = self.now.get(*index).copied().flatten();
-                now.map_or_else(
-                    || self.old.is_row.get(*index) == Some(&true),
-                    |at| self.is_row(at, *index),
-                )
-            });
-        match (now, before) {
-            (None, None) => true,
-            (Some((_, Some(now))), Some(before)) => now == before,
-            _ => false,
+        let now = self.new.outer(at).and_then(|outer| self.row_at(outer));
+        let before = self.old.row.get(index).copied().flatten();
+        let Some(now) = now else {
+            return before.is_none();
+        };
+        // It can be a row only since this read, and was then in another one.
+        self.found(now).is_some_and(|now| {
+            index != now
+                && self.old.is_in(index, &self.old.range(now))
+                && before.map_or(true, |before| self.old.is_in(now, &self.old.range(before)))
+        })
+    }
+
+    /// The nearest row a decided node is, or is in.
+    fn row_at(&self, at: usize) -> Option<usize> {
+        let is_row = self.found(at).map_or_else(
+            || self.new.is_row.get(at) == Some(&true),
+            |index| self.is_row(at, index),
+        );
+        if is_row {
+            Some(at)
+        } else {
+            self.row.get(at).copied().flatten()
         }
     }
 
     /// Decides which known controls a node and its equals are. What they are
     /// in must be decided already. Does nothing the next time.
     fn settle(&mut self, at: usize) {
+        let row = self.new.outer(at).and_then(|outer| self.row_at(outer));
+        self.row.push(row);
         let Some(place) = self.new.place(at) else {
             return;
         };
@@ -601,24 +820,40 @@ impl<'src> Matcher<'src> {
         if open.is_empty() || free.is_empty() {
             return;
         }
-        let nameless_entry = is_blank(place.3)
-            && members
-                .iter()
-                .any(|at| self.new.is_entry.get(*at) == Some(&true));
+        let nameless_entry = is_blank(place.3) && members.iter().any(|at| self.new.is_entry(*at));
         if members.len().max(equals.len()) < 2 && !nameless_entry {
             if let (Some(at), Some(index)) = (open.first(), free.first()) {
                 self.claim(*at, *index);
             }
             return;
         }
-        let untouched =
-            open.len() == members.len() && free.len() == equals.len() && open.len() == free.len();
-        if untouched && self.all_agree(&open, &free) {
-            for (at, index) in open.into_iter().zip(free) {
-                self.claim(at, index);
-            }
+        if open.len() == members.len()
+            && free.len() == equals.len()
+            && self.claim_in_order(&open, &free)
+        {
             return;
         }
+        // The same for those without an identity of the system's own, which
+        // say nothing about the others.
+        let unproven = |tree: &Tree<'_>, all: &[usize]| -> Vec<usize> {
+            let node = |at: &usize| tree.nodes.get(*at);
+            all.iter()
+                .copied()
+                .filter(|at| node(at).is_some_and(|node| !proves_identity(&node.key)))
+                .collect()
+        };
+        let (now, before) = (unproven(&self.new, &members), unproven(&self.old, &equals));
+        let untouched = now.iter().all(|at| self.found(*at).is_none())
+            && before
+                .iter()
+                .all(|index| self.taken.get(*index) == Some(&false));
+        if untouched {
+            self.claim_in_order(&now, &before);
+        }
+        let open: Vec<usize> = open
+            .into_iter()
+            .filter(|at| self.found(*at).is_none())
+            .collect();
         self.settle_by_contents(&members, &equals, &open);
     }
 
@@ -647,16 +882,16 @@ impl<'src> Matcher<'src> {
             if !fits {
                 self.mark(index, false);
                 open.push(at);
-            } else if self.is_row(at, index) && self.new.label(at) != self.old.label(index) {
-                // The app uses this row for something else now.
-                self.mark(index, false);
+            } else if !self.has_same_label(at, index) {
+                // The app uses this row for something else now. What it was is
+                // gone, so nothing else is matched with it.
             } else {
                 kept.push((at, index));
             }
         }
 
-        // Where several have the same label, only the contents can show that
-        // the app moved its rows to other items.
+        // Where several entries have the same label, only the contents can show
+        // that the app moved its rows to other items.
         let mut before: HashMap<Option<&str>, usize> = HashMap::new();
         for index in equals {
             *before.entry(self.old.label(*index)).or_default() += 1;
@@ -675,7 +910,7 @@ impl<'src> Matcher<'src> {
                 let is_leaf =
                     |tree: &Tree<'_>, at: usize| tree.inner.get(at).map_or(true, Vec::is_empty);
                 let leaves = is_leaf(&self.new, *at) && is_leaf(&self.old, *index);
-                let check = self.is_row(*at, *index) && !alone && !leaves;
+                let check = self.is_entry(*at, *index) && !alone && !leaves;
                 let agreement = check.then(|| self.new.agreement(*at, &self.old, *index, false));
                 (*at, *index, agreement)
             })
@@ -690,52 +925,61 @@ impl<'src> Matcher<'src> {
         for (at, index, agreement) in checked {
             if changed == 0 || typed || matches!(agreement, None | Some(Agreement::Same)) {
                 self.claim(at, index);
-            } else {
-                self.mark(index, false);
             }
         }
         open
     }
 
-    /// Whether these are the same controls in the same order, where the user
-    /// or the agent typed something into one of them at most.
-    fn all_agree(&self, open: &[usize], free: &[usize]) -> bool {
+    /// Matches equals in their order, if there are as many as before and all
+    /// have the same in them. The user or the agent may have typed something
+    /// into one of them.
+    fn claim_in_order(&mut self, open: &[usize], free: &[usize]) -> bool {
+        if open.len() != free.len() {
+            return false;
+        }
         let mut typed = 0;
         for (at, index) in open.iter().zip(free) {
             match self.new.agreement(*at, &self.old, *index, true) {
                 Agreement::Same => {}
-                Agreement::OneValue => typed += 1,
-                Agreement::Unknown | Agreement::Different => return false,
+                Agreement::OneValue if typed == 0 => typed += 1,
+                _ => return false,
             }
         }
-        typed < 2
+        for (at, index) in open.iter().zip(free) {
+            self.claim(*at, *index);
+        }
+        true
     }
 
     /// Matches equals by what is in them, where that is the same and only one
     /// old and one new control has it.
     fn settle_by_contents(&mut self, members: &[usize], equals: &[usize], open: &[usize]) {
-        type Contents = (Option<u64>, Vec<Option<u64>>);
+        /// The names in it, its own value and those inside.
+        type Inside = (Option<u64>, Option<u64>, Option<u64>);
         /// How many old and new ones there are, and the last old one.
         type Count = (usize, usize, usize);
         let mut by_names: HashMap<Option<u64>, Count> = HashMap::new();
-        let mut by_contents: HashMap<Contents, Count> = HashMap::new();
+        let mut by_contents: HashMap<Inside, Count> = HashMap::new();
         // For the same names, which values were read: different sets cannot
         // be compared.
-        let mut read: HashMap<Option<u64>, Option<Vec<bool>>> = HashMap::new();
+        let mut read: HashMap<Option<u64>, Option<(bool, Option<u64>)>> = HashMap::new();
         let all = equals
             .iter()
             .map(|index| (&self.old, *index, true))
             .chain(members.iter().map(|at| (&self.new, *at, false)));
         for (tree, at, is_old) in all {
-            let (names, slots) = (tree.names(at), tree.slots(at, true));
-            let set: Vec<bool> = slots.iter().map(Option::is_some).collect();
-            let known = read.entry(names).or_insert_with(|| Some(set.clone()));
-            if known.as_ref() != Some(&set) {
+            let (names, contents) = (tree.names(at), tree.contents(at));
+            let own = tree.value(at);
+            let set = (own.is_some(), contents.map(|contents| contents.read));
+            let known = read.entry(names).or_insert(Some(set));
+            if *known != Some(set) {
                 *known = None;
             }
             for count in [
                 by_names.entry(names).or_default(),
-                by_contents.entry((names, slots)).or_default(),
+                by_contents
+                    .entry((names, own, contents.map(|contents| contents.values)))
+                    .or_default(),
             ] {
                 if is_old {
                     count.0 += 1;
@@ -747,9 +991,12 @@ impl<'src> Matcher<'src> {
         }
         let several = members.len().max(equals.len()) > 1;
         for at in open.iter().copied() {
-            let (names, slots) = (self.new.names(at), self.new.slots(at, true));
+            let (names, contents) = (self.new.names(at), self.new.contents(at));
+            let own = self.new.value(at);
+            let inside = (names, own, contents.map(|contents| contents.values));
             let comparable = matches!(read.get(&names), Some(Some(_)));
-            let tells = names.is_some() || slots.iter().any(Option::is_some);
+            let has_value = own.is_some() || contents.is_some_and(|contents| contents.any);
+            let tells = names.is_some() || has_value;
             let index = match by_names.get(&names).copied() {
                 Some((1, 1, index)) if several && names.is_some() => {
                     let same = match self.new.agreement(at, &self.old, index, true) {
@@ -758,7 +1005,7 @@ impl<'src> Matcher<'src> {
                     };
                     same.then_some(index)
                 }
-                _ if comparable && tells => match by_contents.get(&(names, slots)).copied() {
+                _ if comparable && tells => match by_contents.get(&inside).copied() {
                     Some((1, 1, index)) => Some(index),
                     _ => None,
                 },
@@ -774,9 +1021,6 @@ impl<'src> Matcher<'src> {
         self.mark(index, true);
         if let Some(found) = self.found.get_mut(at) {
             *found = Some(index);
-        }
-        if let Some(now) = self.now.get_mut(index) {
-            *now = Some(at);
         }
     }
 
@@ -1312,7 +1556,7 @@ mod tests {
     }
 
     #[test]
-    fn a_part_read_in_equal_rows_is_ignored_unless_it_proves_the_row() {
+    fn a_part_read_inside_an_entry_is_ignored() {
         let read = |names: &str, buttons: &str| {
             let mut nodes = vec![
                 node(1, None, ControlRole::Window, "App"),
@@ -1349,11 +1593,11 @@ mod tests {
         now[5].enabled = false;
         let diff = map.apply_part(id(5), window("1", part(&now, 4)));
         assert_eq!(diff, Diff::default());
-        // These are the buttons of that row and of no other.
+        // Even with the buttons of that row, as the row may be another one.
         let mut now = read("abc", "Delete *");
         now[5].enabled = false;
         let diff = map.apply_part(id(5), window("1", part(&now, 4)));
-        assert_eq!(diff.changed, vec![id(6)]);
+        assert_eq!(diff, Diff::default());
     }
 
     #[test]
@@ -1452,6 +1696,254 @@ mod tests {
                 let case = format!("{style:?} {source:?}");
                 assert_rows_keep_to_themselves(&before, &seen(&map), &case);
             }
+        }
+    }
+
+    /// Unnamed boxes next to each other in a page, each with some texts and
+    /// two buttons, all with identities of the system's own.
+    fn page(boxes: &[&[&str]]) -> Vec<ControlNode> {
+        let mut nodes = vec![
+            node(1, None, ControlRole::Window, "App"),
+            node(2, Some(0), ControlRole::Document, "Page"),
+        ];
+        for (key, texts) in (1..).zip(boxes) {
+            let at = nodes.len();
+            nodes.push(node(key * 100, Some(1), ControlRole::Group, ""));
+            for (place, text) in (1..).zip(*texts) {
+                nodes.push(node(key * 100 + place, Some(at), ControlRole::Text, text));
+            }
+            for place in 50..52 {
+                nodes.push(node(key * 100 + place, Some(at), ControlRole::Button, "Go"));
+            }
+        }
+        nodes
+    }
+
+    #[test]
+    fn a_running_number_in_front_of_a_box_keeps_the_ids() {
+        for (before, after) in [
+            ("3 online", "14 online"),
+            ("00:41", "00:42"),
+            ("\u{0663} متصل", "\u{0664}\u{0665} متصل"),
+        ] {
+            let mut map = ControlMap::new();
+            map.apply(window("1", page(&[&[before, "Chat"], &["News"]])));
+            let diff = map.apply(window("1", page(&[&[after, "Chat"], &["News"]])));
+            assert_eq!(diff.changed, vec![id(4)], "{before}");
+            assert!(diff.added.is_empty() && diff.removed.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_box_used_again_for_another_name_is_a_new_one() {
+        let mut map = ControlMap::new();
+        map.apply(window("1", page(&[&["Anna", "3"], &["News"]])));
+        let diff = map.apply(window("1", page(&[&["Ben", "3"], &["News"]])));
+        assert_eq!((diff.added.len(), diff.removed.len()), (5, 5));
+        assert!(map.get(id(8)).is_some(), "the other box is the same");
+    }
+
+    #[test]
+    fn a_changing_number_makes_an_entry_of_a_list_a_new_one() {
+        let read = |label: char| {
+            let all = [(1, label, 'v'), (2, 'b', 'w')];
+            window("1", list(&all, Style::Texted, Source::Real, 1))
+        };
+        let mut map = ControlMap::new();
+        map.apply(read('1'));
+        let diff = map.apply(read('2'));
+        assert_eq!((diff.added.len(), diff.removed.len()), (4, 4));
+    }
+
+    #[test]
+    fn equals_of_which_only_some_have_a_real_key_keep_their_ids() {
+        let mut nodes = tree(1);
+        nodes[3].key.0 = vec![i32::MIN, 1];
+        let mut map = ControlMap::new();
+        map.apply(window("1", nodes.clone()));
+        assert_eq!(map.apply(window("1", nodes)), Diff::default());
+    }
+
+    #[test]
+    fn a_part_read_of_the_only_box_is_used_only_with_the_same_contents() {
+        let boxes = |names: &[&str]| {
+            let mut nodes = page(&names.iter().map(std::slice::from_ref).collect::<Vec<_>>());
+            for node in &mut nodes {
+                node.key.0.insert(0, i32::MIN);
+            }
+            nodes
+        };
+        let mut map = ControlMap::new();
+        map.apply(window("1", boxes(&["a"])));
+        // A new box came in front, so the key of the old one leads to it.
+        let now = boxes(&["z", "a"]);
+        let diff = map.apply_part(id(3), window("1", part(&now, 2)));
+        assert_eq!(diff, Diff::default());
+        map.apply(window("1", now));
+        assert_eq!(map.get(id(4)).unwrap().node.name, "a");
+        let mut same = boxes(&["a"]);
+        same[4].enabled = false;
+        let mut map = ControlMap::new();
+        map.apply(window("1", boxes(&["a"])));
+        let diff = map.apply_part(id(3), window("1", part(&same, 2)));
+        assert_eq!(diff.changed, vec![id(5)]);
+    }
+
+    #[test]
+    fn a_part_read_with_a_real_key_outside_lists_is_used() {
+        let mut map = ControlMap::new();
+        map.apply(window("1", tree(1)));
+        let mut nodes = tree(1);
+        nodes[2].enabled = false;
+        nodes[3].key.0 = vec![9];
+        nodes[3].name = "Print".to_owned();
+        let diff = map.apply_part(id(2), window("1", part(&nodes, 1)));
+        assert_eq!(diff.changed, vec![id(3)]);
+        assert_eq!((diff.added.len(), diff.removed.len()), (1, 1));
+    }
+
+    #[test]
+    fn a_deep_window_is_compared_in_time() {
+        for (role, name, made_up) in [
+            (ControlRole::ListItem, "", false),
+            (ControlRole::ListItem, "", true),
+            (ControlRole::ListItem, "src", false),
+            (ControlRole::Group, "", true),
+        ] {
+            let mut nodes = vec![node(1, None, ControlRole::Window, "App")];
+            for at in 0..5_000 {
+                let mut next = node(i32::try_from(at).unwrap() + 2, Some(at), role, name);
+                if made_up {
+                    next.key.0.insert(0, i32::MIN);
+                }
+                nodes.push(next);
+            }
+            let mut field = node(9_000, Some(5_000), ControlRole::Edit, "Text");
+            field.value = Some("a".to_owned());
+            nodes.push(field);
+            let mut map = ControlMap::new();
+            map.apply(window("1", nodes.clone()));
+            let start = std::time::Instant::now();
+            assert_eq!(map.apply(window("1", nodes.clone())), Diff::default());
+            nodes[5_001].value = Some("b".to_owned());
+            assert_eq!(map.apply(window("1", nodes)).changed.len(), 1);
+            assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
+        }
+    }
+
+    /// A box or row: who it is, its texts, its value and how many buttons.
+    type Box_ = (i32, Vec<&'static str>, Option<char>, usize);
+
+    fn any_box() -> impl proptest::strategy::Strategy<Value = Box_> {
+        use proptest::{char::range, collection, option, sample::select};
+        (
+            0..4,
+            collection::vec(select(vec!["a", "b", "1", "2 b"]), 0..3),
+            option::of(range('v', 'x')),
+            0..3_usize,
+        )
+    }
+
+    /// Usually one of them.
+    fn any_boxes() -> impl proptest::strategy::Strategy<Value = Vec<Box_>> {
+        use proptest::{collection::vec, prop_oneof};
+        prop_oneof![3 => vec(any_box(), 1..2), 2 => vec(any_box(), 0..4)]
+    }
+
+    /// Boxes, each in a plain one around it if `deep`.
+    fn boxes(
+        all: &[Box_],
+        (outer, role): (ControlRole, ControlRole),
+        sources: [Source; 3],
+        deep: bool,
+        read: i32,
+    ) -> Vec<ControlNode> {
+        let key = |source, who: i32, place: i32, own: i32| match source {
+            Source::Real => vec![1, who, own],
+            Source::Rebuilt => vec![2, read, place, own],
+            Source::MadeUp => vec![i32::MIN, place, own],
+            Source::Recycled => vec![3, place, own],
+        };
+        let [of_outer, of_boxes, of_inner] = sources;
+        let mut nodes = vec![
+            node(1, None, ControlRole::Window, "App"),
+            node(0, Some(0), outer, ""),
+        ];
+        nodes[1].key.0 = key(of_outer, 99, 99, 0);
+        let mut known = HashSet::new();
+        for (place, (who, texts, value, buttons)) in (0..).zip(all) {
+            // The same one is not there twice.
+            if !known.insert(who) {
+                continue;
+            }
+            let mut add = |parent, source, own, role, name: &str| {
+                let mut next = node(0, Some(parent), role, name);
+                next.key.0 = key(source, *who, place, own);
+                nodes.push(next);
+                nodes.len() - 1
+            };
+            let mut at = add(1, of_boxes, 0, role, "");
+            if deep {
+                at = add(at, of_inner, 1, ControlRole::Pane, "");
+            }
+            for (own, text) in (10..).zip(texts) {
+                add(at, of_inner, own, ControlRole::Text, text);
+            }
+            for own in (20..).take(*buttons) {
+                add(at, of_inner, own, ControlRole::Button, "Go");
+            }
+            if let Some(value) = value {
+                let field = add(at, of_inner, 30, ControlRole::Edit, "Key");
+                nodes[field].value = Some(value.to_string());
+            }
+        }
+        nodes
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(1_500))]
+        #[test]
+        fn a_part_read_and_a_full_read_agree(
+            before in any_boxes(),
+            after in any_boxes(),
+            roles in proptest::sample::select(vec![
+                (ControlRole::List, ControlRole::ListItem),
+                (ControlRole::List, ControlRole::Group),
+                (ControlRole::Pane, ControlRole::Group),
+                (ControlRole::Toolbar, ControlRole::Pane),
+            ]),
+            sources in proptest::array::uniform3(proptest::sample::select(SOURCES.to_vec())),
+            deep in proptest::prelude::any::<bool>(),
+            which in 1..40_usize,
+        ) {
+            let old = boxes(&before, roles, sources, deep, 1);
+            let now = boxes(&after, roles, sources, deep, 2);
+            let which = which % old.len();
+            let Some(at) = now.iter().position(|node| node.key == old[which].key) else {
+                return Ok(());
+            };
+            // A real identity that is in another box now: see `is_still`.
+            let around = |nodes: &[ControlNode], at: usize| {
+                nodes[at].parent.map(|outer| nodes[outer].key.clone())
+            };
+            if !old[which].key.is_made_up() && around(&old, which) != around(&now, at) {
+                return Ok(());
+            }
+            let started_with = u32::try_from(old.len()).unwrap();
+            let ids = |map: &ControlMap| -> Vec<Option<ControlId>> {
+                let all = &map.current().unwrap().controls;
+                // A new one is new, whatever its number is.
+                all.iter().map(|c| Some(c.id).filter(|id| id.0 <= started_with)).collect()
+            };
+            let mut full = ControlMap::new();
+            full.apply(window("1", old.clone()));
+            full.apply(window("1", now.clone()));
+            let mut both = ControlMap::new();
+            both.apply(window("1", old));
+            let start = id(u32::try_from(which).unwrap() + 1);
+            both.apply_part(start, window("1", part(&now, at)));
+            both.apply(window("1", now));
+            proptest::prop_assert_eq!(ids(&both), ids(&full));
         }
     }
 }
