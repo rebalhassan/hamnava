@@ -91,6 +91,12 @@ fn field(attribute: &Attribute) -> Field {
     }
 }
 
+/// Only controls say so; a group or a text has no such attribute and is never
+/// disabled. One that could not say may be.
+fn is_enabled(attribute: &Attribute) -> bool {
+    !matches!(attribute, Attribute::Failed) && attribute.flag().unwrap_or(true)
+}
+
 impl Source for Element {
     fn facts(&self) -> Option<Facts<Self>> {
         let values = self.many(&FACTS).ok()?;
@@ -108,8 +114,7 @@ impl Source for Element {
             help: help.text(),
             identifier: identifier.text(),
             frame: frame(position.value(), size.value()),
-            // Only controls say so; a group or a text is never disabled.
-            enabled: enabled.flag().unwrap_or(true),
+            enabled: is_enabled(enabled),
             focused: match focused {
                 Attribute::Failed => None,
                 _ => Some(focused.flag().unwrap_or(false)),
@@ -133,7 +138,7 @@ impl Source for Element {
         };
         Some(Entry {
             title: title.text().unwrap_or_default(),
-            enabled: enabled.flag().unwrap_or(true),
+            enabled: is_enabled(enabled),
             selected: selected.flag().unwrap_or(false),
             frame: frame(position.value(), size.value()),
             key: key.text(),
@@ -157,13 +162,17 @@ impl Source for Element {
         Some(self.listed_in(children))
     }
 
-    fn value(&self) -> Option<Value> {
-        let values = self.many(&["AXValue"]).ok()?;
-        let value = values.first()?;
-        value
-            .text()
-            .map(Value::Text)
-            .or_else(|| value.number().map(Value::Number))
+    fn value(&self) -> Value {
+        let values = self.many(&["AXValue"]).unwrap_or_default();
+        match values.first() {
+            Some(Attribute::Absent) => Value::Absent,
+            Some(Attribute::Failed) | None => Value::Failed,
+            Some(value) => value
+                .text()
+                .map(Value::Text)
+                .or_else(|| value.number().map(Value::Number))
+                .unwrap_or(Value::Failed),
+        }
     }
 
     fn label(&self) -> Option<String> {
@@ -172,9 +181,9 @@ impl Source for Element {
         if values.first()?.text()? != "AXStaticText" {
             return None;
         }
-        match self.value()? {
+        match self.value() {
             Value::Text(text) => Some(text),
-            Value::Number(_) => None,
+            _ => None,
         }
     }
 

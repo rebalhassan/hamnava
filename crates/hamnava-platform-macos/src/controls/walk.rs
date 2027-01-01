@@ -68,6 +68,10 @@ pub(super) struct Entry<S> {
 pub(super) enum Value {
     Text(String),
     Number(f64),
+    /// The app says there is none.
+    Absent,
+    /// The app could not say, or gave something else.
+    Failed,
 }
 
 /// An element of some app.
@@ -79,7 +83,7 @@ pub(super) trait Source: Clone + PartialEq {
     /// or when the element may be a password field.
     fn children(&self) -> Option<Vec<Self>>;
     /// Only ever called for what is known to be no password field.
-    fn value(&self) -> Option<Value>;
+    fn value(&self) -> Value;
     /// The text of a label, if it is one.
     fn label(&self) -> Option<String>;
     /// Process id and hash.
@@ -125,6 +129,8 @@ pub(super) struct Described<S> {
     children: Vec<S>,
     /// Whether it has children that it could not list.
     lost: bool,
+    /// Its value as the app gave it, if it was asked for.
+    pub(super) value: Option<Value>,
 }
 
 /// An element gave no answer, so something may be missing from the read.
@@ -235,13 +241,11 @@ fn tree_control<S: Source>(
         look.secure_input,
     );
     let triangle = facts.role == "AXDisclosureTriangle";
-    let value = (wants_value(kind, password) || triangle)
-        .then(|| element.value())
-        .flatten();
-    let (text, state) = match value {
-        Some(Value::Text(text)) => (Some(text), None),
-        Some(Value::Number(number)) => (Some(number.to_string()), on(number)),
-        None => (None, None),
+    let value = (wants_value(kind, password) || triangle).then(|| element.value());
+    let (text, state) = match &value {
+        Some(Value::Text(text)) => (Some(text.clone()), None),
+        Some(Value::Number(number)) => (Some(number.to_string()), on(*number)),
+        Some(Value::Absent | Value::Failed) | None => (None, None),
     };
     let own_name = if kind == ControlRole::Text {
         filled(text.clone())
@@ -302,6 +306,7 @@ fn tree_control<S: Source>(
         frame: facts.frame,
         children,
         lost,
+        value,
     })
 }
 
@@ -354,6 +359,7 @@ fn menu_entry<S: Source>(
         frame: entry.frame,
         children: entry.children,
         lost: entry.lost,
+        value: None,
     }))
 }
 
@@ -372,6 +378,7 @@ fn menu_part<S: Source>(
         frame: entry.frame,
         children: entry.children,
         lost: entry.lost,
+        value: None,
     })
 }
 
@@ -771,9 +778,9 @@ mod tests {
         fn children(&self) -> Option<Vec<Self>> {
             self.0.kids.clone()
         }
-        fn value(&self) -> Option<Value> {
+        fn value(&self) -> Value {
             self.0.asked.set(self.0.asked.get() + 1);
-            self.0.value.clone()
+            self.0.value.clone().unwrap_or(Value::Absent)
         }
         fn label(&self) -> Option<String> {
             self.0.label.clone()

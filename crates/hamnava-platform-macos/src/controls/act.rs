@@ -1,15 +1,16 @@
 //! Uses one control directly, without mouse or keyboard.
+use hamnava_platform::worker::Failure;
 use hamnava_platform::{ActOutcome, ControlNode, ControlTarget, ControlVerb, PlatformError};
 
 use super::roles::is_system_prompt;
-use super::walk::Place;
+use super::walk::{Place, Value};
 use crate::undone::Undone;
 
 fn unavailable(reason: impl Into<String>) -> PlatformError {
     PlatformError::Unavailable(reason.into())
 }
 
-pub(super) fn unknown() -> PlatformError {
+fn unknown() -> PlatformError {
     unavailable("the app did not answer; the result is unknown")
 }
 
@@ -75,6 +76,89 @@ fn same_text(one: &str, other: &str) -> bool {
     plain(one) == plain(other)
 }
 
+/// Whether the value read back proves that `text` was filled in.
+fn filled(text: &str, now: Option<&Value>, password: bool) -> bool {
+    match now {
+        Some(Value::Text(now)) => !password && same_text(now, text),
+        // An empty field may have no value at all.
+        Some(Value::Absent) => !password && text.is_empty(),
+        Some(Value::Number(_) | Value::Failed) | None => false,
+    }
+}
+
+/// Whether two states that were both read show a change. On, off and partly on
+/// are 1, 0 and 2.
+fn toggled(before: Option<&Value>, now: Option<&Value>) -> bool {
+    match (before, now) {
+        (Some(Value::Number(before)), Some(Value::Number(now))) => {
+            (before - now).abs() > f64::EPSILON
+        }
+        _ => false,
+    }
+}
+
+/// Makes the one call that changes something, unless the caller has left.
+fn once(
+    begin: impl FnOnce() -> bool,
+    call: impl FnOnce() -> Result<(), Undone>,
+) -> Result<ActOutcome, PlatformError> {
+    if begin() {
+        sent(call())
+    } else {
+        Err(unavailable("nobody waits any more; nothing was done"))
+    }
+}
+
+/// Web pages change a moment after the call returns, so look a few times.
+const LOOKS: u32 = 6;
+
+/// Looks until the result is proved. What cannot be read back was only sent:
+/// `proved` gives `None` when the control does not answer any more.
+fn confirm(
+    outcome: ActOutcome,
+    mut proved: impl FnMut() -> Option<bool>,
+    pause: impl Fn(),
+) -> ActOutcome {
+    if outcome != ActOutcome::Sent {
+        return outcome;
+    }
+    for look_number in 0..LOOKS {
+        if look_number > 0 {
+            pause();
+        }
+        match proved() {
+            Some(true) => return ActOutcome::Confirmed,
+            Some(false) => {}
+            None => break,
+        }
+    }
+    outcome
+}
+
+/// A wait that ends before the action prevents it. One that ends during it
+/// leaves the result open, and a press then counts as sent, so that nobody
+/// presses again.
+pub(super) fn act_result(
+    verb: ControlVerb,
+    result: Result<ActOutcome, Failure>,
+) -> Result<ActOutcome, PlatformError> {
+    match result {
+        Ok(outcome) => Ok(outcome),
+        Err(Failure::Refused(error)) => Err(error),
+        Err(Failure::TimedOut) => Err(unavailable(
+            "the app did not answer in time; nothing was done",
+        )),
+        Err(Failure::Unfinished) if verb == ControlVerb::Press => Ok(ActOutcome::Sent),
+        Err(Failure::Unfinished) => Err(unknown()),
+    }
+}
+
+/// Whether the one way to open this is a press that closes it when it is open,
+/// and it could not say which it is.
+fn unsure(raw_role: &str, now: Option<bool>) -> bool {
+    raw_role == "AXDisclosureTriangle" && now.is_none()
+}
+
 /// What a control offers for opening and closing it.
 struct Ways {
     /// Whether `AXExpanded` can be set.
@@ -122,11 +206,14 @@ mod native {
 
     use accessibility_sys::kAXPressAction;
     use hamnava_platform::worker::Caller;
-    use hamnava_platform::{ActOutcome, ControlNode, ControlTarget, ControlVerb, PlatformError};
+    use hamnava_platform::{ActOutcome, ControlTarget, ControlVerb, PlatformError};
 
     use super::super::read::{check_process, look, open_window, runs_chromium, Session};
-    use super::super::walk::{describe, Place};
-    use super::{check, has_to_be_typed, same_text, sent, step, unavailable, Step, Ways};
+    use super::super::walk::{describe, Described, Place};
+    use super::{
+        check, confirm, filled, has_to_be_typed, once, step, toggled, unavailable, unsure, Step,
+        Ways,
+    };
     use crate::ax::{require_permission, within, Element, MESSAGING_TIMEOUT};
     use crate::undone::Undone;
 
@@ -134,8 +221,6 @@ mod native {
     const CHECK_TIME: Duration = Duration::from_secs(1);
     /// How long the action itself may wait for the app.
     const ACTION_TIME: Duration = Duration::from_secs(1);
-    /// Web pages change a moment after the call returns, so look a few times.
-    const LOOKS: u32 = 6;
     const BETWEEN_LOOKS: Duration = Duration::from_millis(50);
     const LOOK_TIME: Duration = Duration::from_millis(700);
 
@@ -144,8 +229,7 @@ mod native {
         element: Element,
         place: Place,
         /// As it was just before the action.
-        before: ControlNode,
-        raw_role: String,
+        before: Described<Element>,
         caller: &'job Caller,
     }
 
@@ -171,8 +255,7 @@ mod native {
         let ready = Ready {
             element,
             place,
-            before: seen.node,
-            raw_role: seen.raw_role,
+            before: seen,
             caller,
         };
         match verb {
@@ -187,46 +270,33 @@ mod native {
             ControlVerb::Collapse => ready.open(false),
             ControlVerb::Focus => {
                 let outcome = ready.once(|element| element.set_bool("AXFocused", true))?;
-                Ok(ready.confirm(outcome, |now| now.focused))
+                Ok(ready.confirm(outcome, |now| now.node.focused))
             }
         }
     }
 
     impl Ready<'_> {
-        /// Makes the one call that changes something, unless the caller has left.
         fn once(
             &self,
             call: impl FnOnce(&Element) -> Result<(), Undone>,
         ) -> Result<ActOutcome, PlatformError> {
             let element = self.element.until(within(ACTION_TIME), ACTION_TIME)?;
-            if !self.caller.begin_action() {
-                return Err(unavailable("nobody waits any more; nothing was done"));
-            }
-            sent(call(&element))
+            once(|| self.caller.begin_action(), || call(&element))
         }
 
-        /// Looks until `done`; what cannot be read back was only sent.
-        fn confirm(&self, outcome: ActOutcome, done: impl Fn(&ControlNode) -> bool) -> ActOutcome {
-            if outcome != ActOutcome::Sent {
-                return outcome;
-            }
+        fn confirm(
+            &self,
+            outcome: ActOutcome,
+            done: impl Fn(&Described<Element>) -> bool,
+        ) -> ActOutcome {
             let Ok(element) = self.element.until(within(LOOK_TIME), MESSAGING_TIMEOUT) else {
                 return outcome;
             };
-            for look_number in 0..LOOKS {
-                if look_number > 0 {
-                    std::thread::sleep(BETWEEN_LOOKS);
-                }
-                let now = look()
-                    .ok()
-                    .and_then(|look| describe(&element, &self.place, &look));
-                match now {
-                    Some(now) if done(&now.node) => return ActOutcome::Confirmed,
-                    Some(_) => {}
-                    None => break,
-                }
-            }
-            outcome
+            let proved = || {
+                let now = describe(&element, &self.place, &look().ok()?)?;
+                Some(done(&now))
+            };
+            confirm(outcome, proved, || std::thread::sleep(BETWEEN_LOOKS))
         }
 
         fn fill(&self, text: &str) -> Result<ActOutcome, PlatformError> {
@@ -235,19 +305,19 @@ mod native {
             }
             let outcome = self.once(|element| element.set_text("AXValue", text))?;
             Ok(self.confirm(outcome, |now| {
-                same_text(now.value.as_deref().unwrap_or_default(), text)
+                filled(text, now.value.as_ref(), now.node.password)
             }))
         }
 
         fn toggle(&self) -> Result<ActOutcome, PlatformError> {
             let outcome = self.once(|element| element.perform(kAXPressAction))?;
             Ok(self.confirm(outcome, |now| {
-                now.checked.is_some() && now.checked != self.before.checked
+                toggled(self.before.value.as_ref(), now.value.as_ref())
             }))
         }
 
         fn select(&self) -> Result<ActOutcome, PlatformError> {
-            let outcome = if self.raw_role == "AXRow" {
+            let outcome = if self.before.raw_role == "AXRow" {
                 if !self.element.settable("AXSelected")? {
                     return Ok(ActOutcome::Unsupported);
                 }
@@ -255,26 +325,29 @@ mod native {
             } else {
                 self.once(|element| element.perform(kAXPressAction))?
             };
-            Ok(self.confirm(outcome, |now| now.checked == Some(true)))
+            Ok(self.confirm(outcome, |now| now.node.checked == Some(true)))
         }
 
         fn open(&self, open: bool) -> Result<ActOutcome, PlatformError> {
-            if self.before.expanded == Some(open) {
+            if self.before.node.expanded == Some(open) {
                 return Ok(ActOutcome::Confirmed);
+            }
+            if unsure(&self.before.raw_role, self.before.node.expanded) {
+                return Err(unavailable("that control does not say if it is open"));
             }
             let ways = Ways {
                 expanded: self.element.settable("AXExpanded")?,
                 disclosing: self.element.settable("AXDisclosing")?,
                 actions: self.element.actions()?,
             };
-            let Some(step) = step(&ways, open, self.before.expanded) else {
+            let Some(step) = step(&ways, open, self.before.node.expanded) else {
                 return Ok(ActOutcome::Unsupported);
             };
             let outcome = self.once(|element| match step {
                 Step::Set(name, on) => element.set_bool(name, on),
                 Step::Do(action) => element.perform(action),
             })?;
-            Ok(self.confirm(outcome, |now| now.expanded == Some(open)))
+            Ok(self.confirm(outcome, |now| now.node.expanded == Some(open)))
         }
     }
 }
@@ -359,6 +432,79 @@ mod tests {
     }
 
     #[test]
+    fn only_a_value_that_was_read_proves_a_fill() {
+        let text = |text: &str| Some(Value::Text(text.into()));
+        assert!(filled("a\nb", text("a\r\nb").as_ref(), false));
+        assert!(!filled("a", text("b").as_ref(), false));
+        assert!(filled("", text("").as_ref(), false));
+        assert!(filled("", Some(&Value::Absent), false));
+        assert!(!filled("a", Some(&Value::Absent), false));
+        // No answer, not asked, or a field that may hide what is in it.
+        assert!(!filled("", Some(&Value::Failed), false));
+        assert!(!filled("", None, false));
+        assert!(!filled("", Some(&Value::Absent), true));
+    }
+
+    #[test]
+    fn a_toggle_is_proved_by_two_states_that_were_read() {
+        let (off, on, mixed) = (Value::Number(0.0), Value::Number(1.0), Value::Number(2.0));
+        assert!(toggled(Some(&off), Some(&on)));
+        assert!(toggled(Some(&mixed), Some(&on)));
+        assert!(!toggled(Some(&on), Some(&on)));
+        for unread in [None, Some(&Value::Failed), Some(&Value::Absent)] {
+            assert!(!toggled(unread, Some(&on)));
+            assert!(!toggled(Some(&off), unread));
+        }
+    }
+
+    #[test]
+    fn nothing_is_called_once_the_caller_has_left() {
+        let calls = std::cell::Cell::new(0);
+        let call = || {
+            calls.set(calls.get() + 1);
+            Err(Undone::Answered(CANNOT_COMPLETE))
+        };
+        let left = once(|| false, call).unwrap_err();
+        assert!(left.to_string().contains("nothing was done") && calls.get() == 0);
+        assert_eq!(once(|| true, call).unwrap(), ActOutcome::Sent);
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn looking_ends_with_proof_or_after_some_looks() {
+        let looked = |outcome, answers: &dyn Fn(u32) -> Option<bool>| {
+            let (mut looks, pauses) = (0, std::cell::Cell::new(0));
+            let end = confirm(
+                outcome,
+                || {
+                    looks += 1;
+                    answers(looks)
+                },
+                || pauses.set(pauses.get() + 1),
+            );
+            (end, looks, pauses.get())
+        };
+        let (sent, confirmed) = (ActOutcome::Sent, ActOutcome::Confirmed);
+        assert_eq!(looked(sent, &|_| Some(true)), (confirmed, 1, 0));
+        assert_eq!(looked(sent, &|look| Some(look == 3)), (confirmed, 3, 2));
+        assert_eq!(looked(sent, &|_| Some(false)), (sent, LOOKS, LOOKS - 1));
+        assert_eq!(looked(sent, &|_| None), (sent, 1, 0), "it is gone");
+        let none = ActOutcome::Unsupported;
+        assert_eq!(looked(none, &|_| Some(true)), (none, 0, 0));
+    }
+
+    #[test]
+    fn a_wait_that_ended_during_a_press_counts_as_sent() {
+        let after = |verb, failure| act_result(verb, Err(failure));
+        let press = after(ControlVerb::Press, Failure::Unfinished);
+        assert_eq!(press.unwrap(), ActOutcome::Sent);
+        let fill = after(ControlVerb::Fill, Failure::Unfinished).unwrap_err();
+        assert!(fill.to_string().contains("unknown"));
+        let none = after(ControlVerb::Press, Failure::TimedOut).unwrap_err();
+        assert!(none.to_string().contains("nothing was done"));
+    }
+
+    #[test]
     fn a_reused_row_with_another_name_is_refused() {
         let select = ControlVerb::Select;
         let row = node(ControlRole::ListItem, "Notes", vec![select]);
@@ -433,5 +579,9 @@ mod tests {
         let menu = can(false, false, &["AXCancel", "AXPress"]);
         assert_eq!(step(&menu, false, Some(true)), Some(Step::Do("AXCancel")));
         assert_eq!(step(&can(false, false, &[]), true, None), None);
+        // A triangle changes over in both ways.
+        assert!(unsure("AXDisclosureTriangle", None));
+        assert!(!unsure("AXDisclosureTriangle", Some(false)));
+        assert!(!unsure("AXPopUpButton", None));
     }
 }

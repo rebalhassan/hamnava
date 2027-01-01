@@ -61,24 +61,6 @@ mod native {
         }
     }
 
-    /// A wait that ends before the action prevents it. One that ends during it
-    /// leaves the result open, and a press then counts as sent, so that nobody
-    /// presses again.
-    fn act_result(
-        verb: ControlVerb,
-        result: Result<ActOutcome, Failure>,
-    ) -> Result<ActOutcome, PlatformError> {
-        match result {
-            Ok(outcome) => Ok(outcome),
-            Err(Failure::Refused(error)) => Err(error),
-            Err(Failure::TimedOut) => Err(unavailable(
-                "the app did not answer in time; nothing was done",
-            )),
-            Err(Failure::Unfinished) if verb == ControlVerb::Press => Ok(ActOutcome::Sent),
-            Err(Failure::Unfinished) => Err(act::unknown()),
-        }
-    }
-
     #[async_trait]
     impl ControlSource for MacControls {
         async fn read(&self, window_id: &str) -> Result<WindowControls, PlatformError> {
@@ -118,7 +100,7 @@ mod native {
                     act::act(session, &target, verb, text.as_deref(), caller)
                 })
                 .await;
-            act_result(verb, result)
+            act::act_result(verb, result)
         }
 
         async fn recognise_text(&self, window_id: &str) -> Result<Vec<ControlNode>, PlatformError> {
