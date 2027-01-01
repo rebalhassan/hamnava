@@ -6,18 +6,32 @@ use std::collections::{HashMap, HashSet};
 
 use hamnava_platform::ControlKey;
 
-/// The elements of the window read last, each under its key:
-/// `[pid, hash low, hash high, n]`, where `n` tells equal hashes apart.
+/// How many elements that are no longer seen stay known, so that one which
+/// comes back, as after scrolling, gets its old key.
+const MOST_UNSEEN: usize = 20_000;
+
+struct Known<T> {
+    n: i32,
+    item: T,
+    /// In the last read.
+    seen: bool,
+}
+
+/// The elements of every window read so far, each under its key:
+/// `[pid, hash low, hash high, n]`, where `n` tells equal hashes apart. No key
+/// is ever given to a second element.
 pub struct Registry<T> {
-    /// A freed place stays empty until another element needs it, so the others
-    /// keep their `n`.
-    slots: HashMap<[i32; 3], Vec<Option<T>>>,
+    slots: HashMap<[i32; 3], Vec<Known<T>>>,
+    /// The first `n` no element ever had. It only rises when elements are
+    /// forgotten for good, because their own `n` is then no longer known.
+    unused: i32,
 }
 
 impl<T> Default for Registry<T> {
     fn default() -> Self {
         Self {
             slots: HashMap::new(),
+            unused: 0,
         }
     }
 }
@@ -37,9 +51,8 @@ const fn halves(hash: u64) -> [i32; 2] {
     [unmarked(hash as i32), unmarked((hash >> 32) as i32)]
 }
 
-/// `n` stays far below `i32::MAX`: a read stops at some thousand controls.
-fn control_key([pid, low, high]: [i32; 3], n: usize) -> ControlKey {
-    ControlKey(vec![pid, low, high, i32::try_from(n).unwrap_or(i32::MAX)])
+fn control_key([pid, low, high]: [i32; 3], n: i32) -> ControlKey {
+    ControlKey(vec![pid, low, high, n])
 }
 
 impl<T: PartialEq + Clone> Registry<T> {
@@ -48,40 +61,50 @@ impl<T: PartialEq + Clone> Registry<T> {
         let [low, high] = halves(hash);
         let slot = [pid, low, high];
         let items = self.slots.entry(slot).or_default();
-        let known = items.iter().position(|kept| kept.as_ref() == Some(item));
-        let n = known.unwrap_or_else(|| {
-            let free = items.iter().position(Option::is_none);
-            let n = free.unwrap_or(items.len());
-            if free.is_none() {
-                items.push(None);
-            }
-            if let Some(place) = items.get_mut(n) {
-                *place = Some(item.clone());
-            }
+        let n = if let Some(known) = items.iter_mut().find(|known| known.item == *item) {
+            known.seen = true;
+            known.n
+        } else {
+            let next = items.last().map_or(0, |last| last.n.saturating_add(1));
+            let n = next.max(self.unused);
+            items.push(Known {
+                n,
+                item: item.clone(),
+                seen: true,
+            });
             n
-        });
+        };
         control_key(slot, n)
     }
 
-    /// The element with this key, while it is kept.
+    /// The element with this key, if the last read saw it.
     pub fn get(&self, key: &ControlKey) -> Option<&T> {
         let [pid, low, high, n] = key.0.as_slice() else {
             return None;
         };
         let items = self.slots.get(&[*pid, *low, *high])?;
-        items.get(usize::try_from(*n).ok()?)?.as_ref()
+        let known = items.iter().find(|known| known.n == *n && known.seen)?;
+        Some(&known.item)
     }
 
-    /// Forgets every element that a full read did not see.
+    /// Leaves out every element that a full read did not see.
     pub fn keep_only(&mut self, seen: &HashSet<ControlKey>) {
-        self.slots.retain(|slot, items| {
-            for (n, place) in items.iter_mut().enumerate() {
-                if !seen.contains(&control_key(*slot, n)) {
-                    *place = None;
-                }
+        let mut unseen = 0_usize;
+        let mut highest = -1;
+        for (slot, items) in &mut self.slots {
+            for known in items {
+                known.seen = seen.contains(&control_key(*slot, known.n));
+                unseen += usize::from(!known.seen);
+                highest = highest.max(known.n);
             }
-            items.iter().any(Option::is_some)
-        });
+        }
+        if unseen > MOST_UNSEEN {
+            self.unused = self.unused.max(highest.saturating_add(1));
+            self.slots.retain(|_, items| {
+                items.retain(|known| known.seen);
+                !items.is_empty()
+            });
+        }
     }
 }
 
@@ -131,6 +154,34 @@ mod tests {
         assert_eq!(registry.key(PID, 5, &"open"), open);
         registry.keep_only(&HashSet::new());
         assert_eq!(registry.get(&open), None);
+    }
+
+    #[test]
+    fn a_key_never_passes_to_another_element() {
+        let mut registry = Registry::default();
+        let save = registry.key(PID, 5, &"save");
+        registry.keep_only(&HashSet::new());
+        let open = registry.key(PID, 5, &"open");
+        assert_ne!(open, save);
+        assert_eq!(registry.get(&save), None);
+        // Back again, as after scrolling: the same control, so the same key.
+        assert_eq!(registry.key(PID, 5, &"save"), save);
+        assert_eq!(registry.get(&save), Some(&"save"));
+    }
+
+    #[test]
+    fn forgetting_for_good_does_not_free_a_key_either() {
+        let mut registry = Registry::default();
+        let kept = registry.key(PID, 0, &usize::MAX);
+        let old: HashSet<_> = (1..=MOST_UNSEEN + 1)
+            .map(|item| registry.key(PID, item as u64 % 4_000, &item))
+            .collect();
+        registry.keep_only(&HashSet::from([kept.clone()]));
+        assert_eq!(registry.slots.len(), 1, "memory is given back");
+        assert_eq!(registry.key(PID, 0, &usize::MAX), kept);
+        for hash in 0..4_000 {
+            assert!(!old.contains(&registry.key(PID, hash, &usize::MIN)));
+        }
     }
 
     #[test]
