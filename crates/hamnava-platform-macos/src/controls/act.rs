@@ -121,11 +121,11 @@ mod native {
     use std::time::Duration;
 
     use accessibility_sys::kAXPressAction;
+    use hamnava_platform::worker::Caller;
     use hamnava_platform::{ActOutcome, ControlNode, ControlTarget, ControlVerb, PlatformError};
 
     use super::super::read::{check_process, look, open_window, runs_chromium, Session};
     use super::super::walk::{describe, Place};
-    use super::super::worker::Caller;
     use super::{check, has_to_be_typed, same_text, sent, step, unavailable, Step, Ways};
     use crate::ax::{require_permission, within, Element, MESSAGING_TIMEOUT};
     use crate::undone::Undone;

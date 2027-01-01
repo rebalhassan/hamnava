@@ -8,6 +8,7 @@ use accessibility_sys::{
     kAXMenuBarAttribute, kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute,
     kAXWindowsAttribute,
 };
+use hamnava_platform::worker::Caller;
 use hamnava_platform::{ControlKey, PlatformError, WindowControls};
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSRunningApplication;
@@ -16,7 +17,6 @@ use super::act::refusal;
 use super::registry::{exited, Registry};
 use super::roles::{is_chromium, is_password, Field, WakeWatch};
 use super::walk::{clip_from, Entry, Facts, Found, Look, Place, Reading, Source, Value};
-use super::worker::Caller;
 use crate::ax::{frame, is_own, require_permission, within, Attribute, Element, MESSAGING_TIMEOUT};
 use crate::frame::Frame;
 use crate::geometry::displays;

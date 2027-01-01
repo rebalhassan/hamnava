@@ -2,20 +2,17 @@
 mod act;
 mod point;
 mod read;
-mod worker;
 
 use std::time::Duration;
 
 use async_trait::async_trait;
+use hamnava_platform::worker::{Failure, Worker};
 use hamnava_platform::{
     ActOutcome, ControlKey, ControlNode, ControlSource, ControlTarget, ControlVerb, PlatformError,
     WindowControls,
 };
 
-use self::{
-    read::{unavailable, Session},
-    worker::{Failure, Worker},
-};
+use self::read::{unavailable, Session};
 
 /// How long a caller waits for a read, a wake-up included.
 const READ_WAIT: Duration = Duration::from_secs(8);

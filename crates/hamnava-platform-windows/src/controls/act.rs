@@ -1,6 +1,7 @@
 //! Uses one control directly, without the mouse or the keyboard.
 use std::time::Duration;
 
+use hamnava_platform::worker::Caller;
 use hamnava_platform::{ActOutcome, ControlTarget, ControlVerb, PlatformError};
 use windows::{
     core::{Interface, BSTR, HRESULT},
@@ -18,7 +19,6 @@ use windows::{
 };
 
 use super::read::{describe, failed, fits, unavailable, Seen, Session};
-use super::worker::Caller;
 
 /// `UIA_E_TIMEOUT` as the signed code that errors carry.
 const NO_ANSWER: HRESULT = HRESULT(i32::from_ne_bytes(UIA_E_TIMEOUT.to_ne_bytes()));

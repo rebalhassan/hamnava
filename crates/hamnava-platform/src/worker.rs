@@ -1,4 +1,6 @@
-//! One thread that owns every live control, and runs one job at a time.
+//! One thread that owns what may not leave it, such as the live controls of other
+//! apps, and runs one job at a time. Here is also decided whether a job may still
+//! act when its caller has stopped waiting.
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -8,14 +10,15 @@ use std::{
     time::Duration,
 };
 
-use hamnava_platform::PlatformError;
 use tokio::sync::{oneshot, Semaphore};
+
+use crate::PlatformError;
 
 type Job<S> = Box<dyn FnOnce(&mut S) + Send>;
 
 /// Why a job has no result.
 #[derive(Debug)]
-pub(super) enum Failure {
+pub enum Failure {
     /// It did not run, or it ran and failed with this reason.
     Refused(PlatformError),
     /// The wait ended before the job acted, and now it will not.
@@ -26,18 +29,40 @@ pub(super) enum Failure {
 
 /// What a job knows of its caller. Whoever takes the one claim first decides:
 /// the job acts, or the caller leaves and the job must not act any more.
-#[derive(Default)]
-pub(super) struct Caller(Arc<AtomicBool>);
+///
+/// # Examples
+/// ```
+/// use hamnava_platform::worker::Caller;
+///
+/// let caller = Caller::default();
+/// assert!(!caller.gone());
+/// assert!(caller.begin_action());
+/// assert!(!caller.begin_action(), "one job acts once");
+/// ```
+#[derive(Debug, Default)]
+pub struct Caller(Arc<AtomicBool>);
 
 impl Caller {
     /// Whether the caller has left, for a job that has not begun to act.
-    pub(super) fn gone(&self) -> bool {
+    ///
+    /// # Examples
+    /// ```
+    /// assert!(!hamnava_platform::worker::Caller::default().gone());
+    /// ```
+    #[must_use]
+    pub fn gone(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
 
     /// Call this right before the one step that changes something. False means
     /// that the caller has left: change nothing.
-    pub(super) fn begin_action(&self) -> bool {
+    ///
+    /// # Examples
+    /// ```
+    /// assert!(hamnava_platform::worker::Caller::default().begin_action());
+    /// ```
+    #[must_use]
+    pub fn begin_action(&self) -> bool {
         !self.0.swap(true, Ordering::AcqRel)
     }
 }
@@ -60,15 +85,43 @@ impl Drop for Waiting {
 
 /// Runs jobs on one thread, which starts with the first job and ends when this
 /// is dropped. `S` is built, used and dropped on that thread only.
-pub(super) struct Worker<S> {
+///
+/// # Examples
+/// ```
+/// use hamnava_platform::worker::Worker;
+///
+/// let worker: Worker<Vec<u8>> = Worker::new();
+/// # let _ = worker;
+/// ```
+pub struct Worker<S> {
     jobs: Mutex<Option<SyncSender<Job<S>>>>,
     /// Held from the moment a job is accepted until it has returned, so a stuck
     /// app makes later jobs fail at once instead of queueing behind it.
     free: Arc<Semaphore>,
 }
 
+impl<S> std::fmt::Debug for Worker<S> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Worker").finish_non_exhaustive()
+    }
+}
+
+impl<S: Default + 'static> Default for Worker<S> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<S: Default + 'static> Worker<S> {
-    pub(super) fn new() -> Self {
+    /// Starts nothing yet: the thread comes with the first job.
+    ///
+    /// # Examples
+    /// ```
+    /// let worker = hamnava_platform::worker::Worker::<()>::new();
+    /// # let _ = worker;
+    /// ```
+    #[must_use]
+    pub fn new() -> Self {
         Self {
             jobs: Mutex::new(None),
             free: Arc::new(Semaphore::new(1)),
@@ -77,7 +130,27 @@ impl<S: Default + 'static> Worker<S> {
 
     /// Runs `job` and waits at most `wait` for its result. A job that changes
     /// something asks its [`Caller`] right before it does.
-    pub(super) async fn run<T: Send + 'static>(
+    ///
+    /// # Errors
+    /// Returns a [`Failure`] that tells a job that did nothing from one whose
+    /// result is not known.
+    ///
+    /// # Examples
+    /// ```
+    /// # #[tokio::main]
+    /// # async fn main() {
+    /// use std::time::Duration;
+    /// use hamnava_platform::worker::Worker;
+    ///
+    /// let worker: Worker<u32> = Worker::new();
+    /// let count = worker.run(Duration::from_secs(5), |count, _| {
+    ///     *count += 1;
+    ///     Ok(*count)
+    /// });
+    /// assert_eq!(count.await.unwrap(), 1);
+    /// # }
+    /// ```
+    pub async fn run<T: Send + 'static>(
         &self,
         wait: Duration,
         job: impl FnOnce(&mut S, &Caller) -> Result<T, PlatformError> + Send + 'static,
@@ -118,7 +191,7 @@ impl<S: Default + 'static> Worker<S> {
         };
         let (sender, receiver) = sync_channel::<Job<S>>(1);
         // Not joined on drop: a stuck app could hold that up. The closed channel
-        // ends the thread, and UI Automation's own deadlines bound its last call.
+        // ends the thread, and the system's own time limits bound its last call.
         std::thread::Builder::new()
             .name("hamnava-controls".into())
             .spawn(move || {

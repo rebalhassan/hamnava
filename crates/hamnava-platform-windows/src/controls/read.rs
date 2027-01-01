@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use hamnava_platform::worker::Caller;
 use hamnava_platform::{
     ControlKey, ControlNode, ControlOrigin, ControlRole, ControlVerb, MonitorBounds, PlatformError,
     WindowControls,
@@ -31,7 +32,6 @@ use windows_sys::Win32::{
     },
 };
 
-use super::worker::Caller;
 use crate::input_safety::{password_flag, runtime_id, Apartment};
 
 /// The most controls one read visits.

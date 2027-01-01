@@ -2,9 +2,9 @@
 use std::process::{Child, ExitStatus};
 use std::time::{Duration, Instant};
 
+use hamnava_platform::worker::Failure;
 use hamnava_platform::{ActOutcome, PlatformError, SettingsPage, SystemCommand};
 
-use crate::controls::worker::Failure;
 use crate::frame::Frame;
 
 /// The address of a settings page, for `open`. A Mac has no page for apps.
@@ -203,6 +203,7 @@ mod native {
     use std::time::{Duration, Instant};
 
     use async_trait::async_trait;
+    use hamnava_platform::worker::{Caller, Worker};
     use hamnava_platform::{ActOutcome, PlatformError, SettingsPage, SystemCommand, SystemControl};
     use objc2::rc::autoreleasepool;
     use objc2::MainThreadMarker;
@@ -216,7 +217,6 @@ mod native {
     };
     use crate::ax::{frame, require_permission, within, Attribute, Element};
     use crate::controls::open_window;
-    use crate::controls::worker::{Caller, Worker};
     use crate::frame::Frame;
     use crate::main_thread;
     use crate::undone::Undone;

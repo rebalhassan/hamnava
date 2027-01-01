@@ -6,7 +6,6 @@ mod read;
 mod registry;
 mod roles;
 mod walk;
-pub mod worker;
 
 #[cfg(any(test, target_os = "macos"))]
 pub use roles::bounds;
@@ -25,13 +24,13 @@ mod native {
     use std::time::Duration;
 
     use async_trait::async_trait;
+    use hamnava_platform::worker::{Failure, Worker};
     use hamnava_platform::{
         ActOutcome, ControlKey, ControlNode, ControlSource, ControlTarget, ControlVerb,
         PlatformError, WindowControls,
     };
 
     use super::read::{unavailable, Session};
-    use super::worker::{Failure, Worker};
     use super::{act, point};
 
     /// How long a caller waits for a read, a wake-up included.
