@@ -40,7 +40,8 @@ impl FromStr for ControlId {
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         // A bare number is a name, like a calculator's 7. Nothing is no number.
         let number = text.trim().strip_prefix('#').unwrap_or_default();
-        number.parse().map(Self)
+        let digits = Some(number).filter(|n| n.bytes().all(|b| b.is_ascii_digit()));
+        digits.unwrap_or_default().parse().map(Self)
     }
 }
 

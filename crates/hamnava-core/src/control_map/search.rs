@@ -6,7 +6,11 @@ use std::{
 
 use hamnava_platform::ControlRole;
 
-use super::{clean, describe, role_name, Control, ControlId, ControlMap, WindowMap};
+use super::{
+    clean, describe, is_usable, role_name,
+    view::{is_entry, is_nameless},
+    Control, ControlId, ControlMap, WindowMap,
+};
 
 /// How many matches `find` returns.
 const MAX_FOUND: usize = 8;
@@ -35,6 +39,7 @@ impl ControlMap {
         let Some(window) = self.current() else {
             return "No window has been read yet.".to_owned();
         };
+        let raw = clean(query);
         let wanted = name_words(query);
         let any_kind = wanted.is_empty();
         let wanted = if any_kind { words(query) } else { wanted };
@@ -57,19 +62,21 @@ impl ControlMap {
                         }
                     })
                     .sum();
+                // Without a word, such as "+", only the text itself is left.
+                let points = if wanted.is_empty() && !raw.is_empty() {
+                    let name = clean(&control.node.name);
+                    usize::from(name.contains(&raw)) + usize::from(name == raw)
+                } else {
+                    points
+                };
                 let extra = have.len().saturating_sub(wanted.len());
-                (points > 0).then_some((
-                    Reverse(points),
-                    control.node.verbs.is_empty(),
-                    extra,
-                    control,
-                ))
+                (points > 0).then_some((Reverse(points), !is_usable(&control.node), extra, control))
             })
             .collect();
         found.sort_by_key(|(points, unusable, extra, _)| (*points, *unusable, *extra));
         let found = one_per_control(window, found.into_iter().map(|(.., c)| c).collect());
         if found.is_empty() {
-            return format!("Nothing in this window matches \"{}\".", clean(query));
+            return format!("Nothing in this window matches \"{raw}\".");
         }
         let mut lines: Vec<String> = found
             .iter()
@@ -83,9 +90,10 @@ impl ControlMap {
     }
 
     /// What `target`, a number with its sign or a name, means in the current
-    /// window. Every word of a name except the kind of control must be in the
-    /// control's own name, and the name with the fewest other words wins.
-    /// Disabled controls count too, so the caller can say why nothing happened.
+    /// window. A control of exactly that name comes first. Otherwise every
+    /// word except the kind of control must be in the control's own name, and
+    /// the name with the fewest other words wins. Disabled controls count too,
+    /// so the caller can say why nothing happened.
     pub fn resolve(&self, target: &str) -> Match<'_> {
         let Some(window) = self.current() else {
             return Match::None;
@@ -93,11 +101,12 @@ impl ControlMap {
         if let Ok(id) = target.parse::<ControlId>() {
             return window.get(id).map_or(Match::None, Match::One);
         }
-        let wanted = name_words(target);
-        if wanted.is_empty() {
+        let raw = clean(target);
+        if raw.is_empty() {
             return Match::None;
         }
         let whole = words(target);
+        let wanted = name_words(target);
         let best = |usable: bool| {
             let mut score = (true, usize::MAX);
             let mut best = Vec::new();
@@ -106,11 +115,17 @@ impl ControlMap {
                     continue;
                 }
                 let have = words(&control.node.name);
-                if !wanted.iter().all(|word| have.contains(word)) {
+                let exact = if whole.is_empty() {
+                    clean(&control.node.name) == raw
+                } else {
+                    have == whole
+                };
+                // A kind alone, such as "button", means nothing in particular.
+                let fits = !wanted.is_empty() && wanted.iter().all(|word| have.contains(word));
+                if !exact && !fits {
                     continue;
                 }
-                // "Open menu" means the control of exactly that name first.
-                let this = (have != whole, have.len().saturating_sub(wanted.len()));
+                let this = (!exact, have.len().saturating_sub(wanted.len()));
                 if this < score {
                     score = this;
                     best.clear();
@@ -132,20 +147,40 @@ impl ControlMap {
         }
     }
 
-    /// Where a control is, such as `in toolbar "Tabs"`.
+    /// Where a control is, such as `in toolbar "Tabs"`. An entry of a list
+    /// without a name goes by its first text.
     pub fn place(&self, id: ControlId) -> String {
-        let outside = self.holding(id).and_then(|window| {
+        let place = self.holding(id).and_then(|window| {
             let own = clean(&window.get(id)?.node.name);
-            window.ancestors(id).find(|outer| {
+            window.ancestors(id).find_map(|outer| {
+                if window.is_root(outer) {
+                    return None;
+                }
+                if is_nameless(outer) && is_entry(outer) {
+                    let text = window.first_text(outer).filter(|text| text.id != id)?;
+                    let kind = role_name(outer.node.role);
+                    return Some(format!("{kind} \"{}\"", clean(&text.node.name)));
+                }
                 let name = clean(&outer.node.name);
-                !window.is_root(outer)
-                    && ((!name.is_empty() && name != own) || window.is_part(outer))
+                ((!name.is_empty() && name != own) || window.is_part(outer))
+                    .then(|| describe(&outer.node))
             })
         });
-        outside.map_or_else(
-            || "in the window".to_owned(),
-            |outer| format!("in {}", describe(&outer.node)),
-        )
+        place.map_or_else(|| "in the window".to_owned(), |place| format!("in {place}"))
+    }
+}
+
+impl WindowMap {
+    /// The first text with something in it inside a control.
+    fn first_text(&self, control: &Control) -> Option<&Control> {
+        let mut todo: Vec<&Control> = self.children(Some(control.id)).rev().collect();
+        while let Some(next) = todo.pop() {
+            if next.node.role == ControlRole::Text && !is_nameless(next) {
+                return Some(next);
+            }
+            todo.extend(self.children(Some(next.id)).rev());
+        }
+        None
     }
 }
 
@@ -167,7 +202,7 @@ pub fn name_words(text: &str) -> Vec<String> {
 /// Whether people use this kind of control, even if it offers no action of
 /// its own and has to be clicked.
 fn can_be_used(control: &Control) -> bool {
-    !control.node.verbs.is_empty()
+    is_usable(&control.node)
         || matches!(
             control.node.role,
             ControlRole::MenuItem
@@ -185,27 +220,66 @@ fn can_be_used(control: &Control) -> bool {
 }
 
 /// Keeps one of a wrapper and its own label: the inner one, unless only the
-/// outer one can be acted on. They have the same name and the same spot.
+/// outer one can be acted on. They have the same name and the same spot, and
+/// are not two usable controls of one kind, such as a folder in a folder.
 fn one_per_control<'map>(window: &WindowMap, found: Vec<&'map Control>) -> Vec<&'map Control> {
+    enum Step<'map> {
+        Enter(&'map Control),
+        Leave(ControlId),
+    }
     let names: HashMap<ControlId, Vec<String>> = found
         .iter()
-        .map(|control| (control.id, words(&control.node.name)))
+        .map(|control| {
+            let mut name = words(&control.node.name);
+            if name.is_empty() {
+                name.push(clean(&control.node.name));
+            }
+            (control.id, name)
+        })
         .collect();
     let mut dropped = HashSet::new();
-    for inner in &found {
-        for outer in window.ancestors(inner.id) {
-            if !names.contains_key(&outer.id)
-                || names.get(&outer.id) != names.get(&inner.id)
-                || !same_spot(outer, inner)
-            {
+    // For each name, the kept controls around the current one.
+    let mut around: HashMap<&[String], Vec<&Control>> = HashMap::new();
+    let mut todo: Vec<Step<'_>> = window.children(None).rev().map(Step::Enter).collect();
+    while let Some(step) = todo.pop() {
+        let inner = match step {
+            Step::Enter(inner) => inner,
+            Step::Leave(id) => {
+                if let Some(outer) = names
+                    .get(&id)
+                    .and_then(|name| around.get_mut(name.as_slice()))
+                {
+                    if outer.last().is_some_and(|outer| outer.id == id) {
+                        outer.pop();
+                    }
+                }
                 continue;
             }
-            if inner.node.verbs.is_empty() && !outer.node.verbs.is_empty() {
-                dropped.insert(inner.id);
-            } else {
+        };
+        if let Some(name) = names.get(&inner.id) {
+            todo.push(Step::Leave(inner.id));
+            let kept = around.entry(name).or_default();
+            let usable = is_usable(&inner.node);
+            let mut keep = true;
+            while let Some(outer) = kept.last() {
+                let both = usable && is_usable(&outer.node);
+                if !same_spot(outer, inner) || (both && outer.node.role == inner.node.role) {
+                    break;
+                }
+                if !usable && is_usable(&outer.node) {
+                    keep = false;
+                    break;
+                }
                 dropped.insert(outer.id);
+                kept.pop();
+            }
+            if keep {
+                kept.push(inner);
+            } else {
+                dropped.insert(inner.id);
             }
         }
+        todo.extend(window.children(Some(inner.id)).rev().map(Step::Enter));
     }
     found
         .into_iter()
@@ -368,5 +442,94 @@ mod tests {
             ControlMap::new().find("pay"),
             "No window has been read yet."
         );
+    }
+
+    #[test]
+    fn two_usable_controls_of_one_kind_are_never_merged() {
+        let mut nodes = vec![
+            node(1, None, ControlRole::Window, "App"),
+            node(2, Some(0), ControlRole::TreeItem, "src"),
+            node(3, Some(1), ControlRole::TreeItem, "src"),
+        ];
+        for node in nodes.iter_mut().skip(1) {
+            node.verbs = vec![ControlVerb::Select];
+        }
+        assert!(matches!(map(nodes).resolve("src"), Match::Many(all) if all.len() == 2));
+    }
+
+    #[test]
+    fn a_wrapper_around_two_equal_buttons_is_not_one_of_them() {
+        let map = map(vec![
+            node(1, None, ControlRole::Window, "App"),
+            node(2, Some(0), ControlRole::ListItem, "Delete"),
+            node(3, Some(1), ControlRole::Button, "Delete"),
+            node(4, Some(1), ControlRole::Button, "Delete"),
+        ]);
+        assert!(matches!(map.resolve("Delete"), Match::Many(all) if all.len() == 2));
+    }
+
+    #[test]
+    fn only_digits_follow_the_sign() {
+        for text in ["#+7", "#-7", "# 7", "#7a"] {
+            assert!(text.parse::<ControlId>().is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_control_named_like_a_kind_is_found_by_that_exact_name() {
+        let map = map(vec![
+            node(1, None, ControlRole::Window, "App"),
+            node(2, Some(0), ControlRole::Button, "Menu"),
+            node(3, Some(0), ControlRole::Button, "Main menu"),
+        ]);
+        assert_eq!(one(&map, "Menu").as_deref(), Some("#2"));
+        assert!(matches!(map.resolve("button"), Match::None));
+    }
+
+    #[test]
+    fn a_name_without_words_is_compared_as_it_is() {
+        let map = map(vec![
+            node(1, None, ControlRole::Window, "App"),
+            node(2, Some(0), ControlRole::Button, "+"),
+            node(3, Some(0), ControlRole::Button, "-"),
+            node(4, Some(0), ControlRole::Button, "👍"),
+        ]);
+        assert_eq!(one(&map, "+").as_deref(), Some("#2"));
+        assert_eq!(one(&map, " 👍 ").as_deref(), Some("#4"));
+        assert_eq!(map.find("-"), "#3 button \"-\" [press] in the window");
+        assert!(matches!(map.resolve(""), Match::None));
+        assert!(map.find(" ").starts_with("Nothing"));
+    }
+
+    #[test]
+    fn a_row_without_a_name_is_called_by_its_first_text() {
+        let mut nodes = vec![
+            node(1, None, ControlRole::Window, "App"),
+            node(2, Some(0), ControlRole::List, "Files"),
+        ];
+        for (key, name) in [(10, "a.txt"), (20, "b.txt")] {
+            let at = nodes.len();
+            nodes.push(node(key, Some(1), ControlRole::ListItem, ""));
+            nodes.push(node(key + 1, Some(at), ControlRole::Text, name));
+            nodes.push(node(key + 2, Some(at), ControlRole::Button, "Delete"));
+        }
+        let map = map(nodes);
+        assert_eq!(map.place(ControlId(5)), "in list item \"a.txt\"");
+        assert_eq!(map.place(ControlId(8)), "in list item \"b.txt\"");
+        assert_eq!(map.place(ControlId(4)), "in list \"Files\"");
+    }
+
+    #[test]
+    fn a_very_deep_window_is_searched_in_time() {
+        let mut nodes = vec![node(1, None, ControlRole::Window, "App")];
+        for at in 0..5_000 {
+            let key = i32::try_from(at).unwrap() + 2;
+            nodes.push(node(key, Some(at), ControlRole::ListItem, "src"));
+        }
+        let map = map(nodes);
+        let start = std::time::Instant::now();
+        assert!(matches!(map.resolve("src"), Match::Many(all) if all.len() == 5_000));
+        assert!(map.find("src").contains("more"));
+        assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
     }
 }
