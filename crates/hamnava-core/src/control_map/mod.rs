@@ -16,7 +16,7 @@ use std::{
 
 use hamnava_platform::{ControlNode, ControlRole, WindowControls};
 
-pub use diff::Diff;
+pub use diff::{Diff, Removed};
 
 /// How many windows are remembered.
 const MAX_WINDOWS: usize = 4;
@@ -53,6 +53,10 @@ pub struct Control {
     pub parent: Option<ControlId>,
     /// What was read about it last.
     pub node: ControlNode,
+    /// Whether the last read left out the value, so `node.value` is the last
+    /// one known and may be out of date. Never wait for or prove anything
+    /// with such a value.
+    pub value_is_earlier: bool,
 }
 
 /// How much is inside a control, at any depth.
@@ -173,7 +177,7 @@ impl ControlMap {
             .position(|window| window.window_id == read.window_id)
             .map(|at| self.windows.remove(at).controls)
             .unwrap_or_default();
-        let (controls, diff) = diff::compare(&old, nodes, None, &mut self.last_id);
+        let (controls, diff) = diff::compare(&old, nodes, None, &read.window_id, &mut self.last_id);
         self.windows.push(WindowMap::new(read, controls));
         if self.windows.len() > MAX_WINDOWS {
             self.windows.remove(0);
@@ -183,7 +187,8 @@ impl ControlMap {
     }
 
     /// Takes in a read of `part` and what is inside it. The rest of the window
-    /// stays as it is. An empty read, or one of another window, is ignored.
+    /// stays as it is. An empty read, or one of another window or control, is
+    /// ignored.
     pub fn apply_part(&mut self, part: ControlId, mut read: WindowControls) -> Diff {
         let nodes = std::mem::take(&mut read.nodes);
         let Some(window) = self
@@ -200,6 +205,9 @@ impl ControlMap {
         ) else {
             return Diff::default();
         };
+        if !diff::is_still(&start, &window.controls, &nodes) {
+            return Diff::default();
+        }
         let mut within = HashSet::from([part]);
         let (old, mut kept): (Vec<Control>, Vec<Control>) = std::mem::take(&mut window.controls)
             .into_iter()
@@ -213,7 +221,19 @@ impl ControlMap {
                 }
                 inside
             });
-        let (new, diff) = diff::compare(&old, nodes, Some(&start), &mut self.last_id);
+        let (new, diff) = diff::compare(
+            &old,
+            nodes,
+            Some(&start),
+            &read.window_id,
+            &mut self.last_id,
+        );
+        // One control has the keyboard, so nothing outside the part has it.
+        if new.iter().any(|control| control.node.focused) {
+            for control in &mut kept {
+                control.node.focused = false;
+            }
+        }
         // Nothing inside the part comes before it, so `at` is still its place.
         kept.splice(at..at, new);
         window.set_controls(kept);
@@ -433,7 +453,11 @@ mod tests {
         assert_eq!(diff.added, vec![ControlId(6)]);
         assert_eq!(
             diff.removed,
-            vec![(ControlId(4), "button \"Cut\"".to_owned())]
+            vec![Removed {
+                id: ControlId(4),
+                window_id: "1".to_owned(),
+                what: "button \"Cut\"".to_owned(),
+            }]
         );
         assert_eq!(diff.changed, Vec::new());
         assert_eq!(map.get(ControlId(2)).unwrap().parent, Some(ControlId(1)));
@@ -521,6 +545,111 @@ mod tests {
         assert_eq!(clean(&"y".repeat(80)), "y".repeat(80));
     }
 
+    #[test]
+    fn a_part_read_of_a_made_up_key_is_used_only_if_it_is_that_control() {
+        let row = |parent, name: &str, first: bool| {
+            let mut all = vec![
+                node(0, parent, ControlRole::ListItem, ""),
+                node(1, parent.map_or(Some(0), |_| None), ControlRole::Text, name),
+            ];
+            for (at, node) in (0..).zip(&mut all) {
+                node.key.0 = vec![i32::MIN, i32::from(!first), at];
+            }
+            all
+        };
+        let mut nodes = vec![node(1, None, ControlRole::List, "Files")];
+        for (name, first) in [("a", true), ("b", false)] {
+            let at = nodes.len();
+            nodes.extend(row(Some(0), name, first));
+            nodes[at + 1].parent = Some(at);
+        }
+        let mut map = ControlMap::new();
+        map.apply(window("1", nodes));
+        // The first row is gone, so its key now leads to the other one.
+        let diff = map.apply_part(ControlId(2), window("1", row(None, "b", true)));
+        assert_eq!(diff, Diff::default());
+        assert_eq!(map.get(ControlId(3)).unwrap().node.name, "a");
+        let diff = map.apply_part(ControlId(2), window("1", row(None, "a", true)));
+        assert_eq!(diff, Diff::default());
+    }
+
+    #[test]
+    fn a_value_that_was_left_out_is_kept_as_an_earlier_one() {
+        let read = |value: Option<&str>| {
+            let mut all = nodes();
+            all[2].value = value.map(str::to_owned);
+            window("1", all)
+        };
+        let mut map = ControlMap::new();
+        map.apply(read(Some("hello")));
+        assert_eq!(map.apply(read(None)), Diff::default());
+        assert_eq!(
+            map.line(ControlId(3)),
+            "#3 edit \"Text\" value \"hello\" (earlier) [fill]"
+        );
+        assert_eq!(map.apply(read(None)), Diff::default());
+        assert_eq!(map.apply(read(Some("hello"))), Diff::default());
+        assert_eq!(
+            map.line(ControlId(3)),
+            "#3 edit \"Text\" value \"hello\" [fill]"
+        );
+        map.apply(read(None));
+        assert_eq!(map.apply(read(Some("new"))).changed, vec![ControlId(3)]);
+    }
+
+    #[test]
+    fn a_field_that_becomes_a_password_field_loses_its_value_at_once() {
+        let mut all = nodes();
+        all[2].value = Some("hunter2".to_owned());
+        let mut map = ControlMap::new();
+        map.apply(window("1", all.clone()));
+        all[2].password = true;
+        map.apply(window("1", all.clone()));
+        assert_eq!(map.get(ControlId(3)).unwrap().node.value, None);
+        all[2].password = false;
+        all[2].value = None;
+        map.apply(window("1", all));
+        assert_eq!(map.get(ControlId(3)).unwrap().node.value, None);
+    }
+
+    #[test]
+    fn a_part_read_with_the_focus_takes_it_from_the_rest() {
+        let mut all = nodes();
+        all[2].focused = true;
+        let mut map = ControlMap::new();
+        map.apply(window("1", all));
+        let mut part = vec![
+            node(2, None, ControlRole::Toolbar, "Tools"),
+            node(4, Some(0), ControlRole::Button, "Cut"),
+            node(5, Some(0), ControlRole::Button, "Copy"),
+        ];
+        map.apply_part(ControlId(2), window("1", part.clone()));
+        assert!(map.get(ControlId(3)).unwrap().node.focused);
+        part[1].focused = true;
+        map.apply_part(ControlId(2), window("1", part));
+        assert!(!map.get(ControlId(3)).unwrap().node.focused);
+        assert!(map.get(ControlId(4)).unwrap().node.focused);
+    }
+
+    #[test]
+    fn a_window_does_not_list_what_another_one_lost() {
+        let mut map = ControlMap::new();
+        map.apply(window("1", nodes()));
+        map.apply(window("2", nodes()));
+        map.take_changes();
+        let mut fewer = nodes();
+        fewer.pop();
+        map.apply(window("1", fewer.clone()));
+        map.apply(window("2", nodes()));
+        let changes = map.take_changes();
+        assert_eq!(changes.removed.len(), 1);
+        assert!(!map.screen_now(&changes, "").contains("Changed"));
+        map.apply(window("1", fewer));
+        assert!(map
+            .screen_now(&changes, "")
+            .contains("Changed: - #5 button"));
+    }
+
     fn any_tree() -> impl Strategy<Value = Vec<ControlNode>> {
         let roles = prop::sample::select(vec![
             ControlRole::Pane,
@@ -557,8 +686,8 @@ mod tests {
                 }
                 let mut expected = before;
                 expected.extend(&diff.added);
-                for (id, _) in &diff.removed {
-                    prop_assert!(expected.remove(id));
+                for gone in &diff.removed {
+                    prop_assert!(expected.remove(&gone.id));
                 }
                 let now = map.current().unwrap();
                 let mut seen = HashSet::new();

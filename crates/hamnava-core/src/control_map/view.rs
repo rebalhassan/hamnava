@@ -6,7 +6,7 @@ use hamnava_platform::{ControlOrigin, ControlRole, ControlVerb, MonitorBounds};
 use super::{
     clean, describe,
     search::{name_words, words},
-    Control, ControlId, ControlMap, Diff, WindowMap,
+    Control, ControlId, ControlMap, Diff, Removed, WindowMap,
 };
 
 /// The most the agent is told at once.
@@ -202,7 +202,12 @@ impl WindowMap {
         let mut other = here(&changes.changed);
         // The title is in the first line already.
         other.retain(|c| !self.is_root(c));
-        let total = new.len() + other.len() + changes.removed.len();
+        let gone: Vec<&Removed> = changes
+            .removed
+            .iter()
+            .filter(|gone| gone.window_id == self.window_id)
+            .collect();
+        let total = new.len() + other.len() + gone.len();
         let mut entries: Vec<String> = Vec::new();
         entries.extend(
             new.iter()
@@ -216,11 +221,9 @@ impl WindowMap {
                 .map(|c| format!("~ {}", line(c, false))),
         );
         entries.extend(
-            changes
-                .removed
-                .iter()
+            gone.iter()
                 .take(MAX_ITEMS)
-                .map(|(id, what)| format!("- {id} {what}")),
+                .map(|gone| format!("- {} {}", gone.id, gone.what)),
         );
         while entries.iter().map(|e| chars(e) + 3).sum::<usize>() > MAX_CHANGED_CHARS {
             entries.pop();
@@ -446,6 +449,9 @@ fn line(control: &Control, with_verbs: bool) -> String {
         // An empty field is worth knowing; other empty values are not.
         if fills || !value.is_empty() {
             let _ = write!(line, " value \"{value}\"");
+            if control.value_is_earlier {
+                line.push_str(" (earlier)");
+            }
         }
     }
     if with_verbs {
