@@ -39,7 +39,7 @@ To do all nine in one go, a person can run `P` in their own terminal and follow 
 
 Two answers need care:
 
-- Question 8: `no prompt was shown, not answered` means that macOS had an answer from before. Write it down like that; it is not a finding.
+- Question 8: `no prompt was shown, not answered` means that macOS had an answer from before, and `nothing new was seen` that the probe could not see what was on the screen. Write them down like that, and say what you saw yourself.
 - Question 9 counts only when the **ordinary** cover was NOT passed through. The probe says so in the line `the answer counts`. If that says no, the answer about the click-through cover means nothing.
 
 ### What each answer decides

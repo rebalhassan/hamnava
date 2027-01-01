@@ -284,6 +284,17 @@ fn settled(reads: &[WakeRead]) -> bool {
     })
 }
 
+/// What to print for a part of question 8 that showed nothing. Only a request that
+/// came back at once proves that there was no prompt: one that still runs, or a
+/// locked screen, may have shown something the probe cannot see.
+fn nothing_seen(answered_at_once: bool) -> &'static str {
+    if answered_at_once {
+        "no prompt was shown, not answered"
+    } else {
+        "nothing new was seen"
+    }
+}
+
 /// Whether a run that nobody watches has to fail: it was allowed to ask, and not
 /// one question got an answer. Question 1 is not counted.
 fn learned_nothing(unattended: bool, trusted: bool, asked: usize, answered: usize) -> bool {
@@ -444,6 +455,12 @@ mod tests {
         assert!(!settled(&wake(&[page, page, page, (91, true)])));
         assert!(!settled(&wake(&[(90, false), page, page, page])));
         assert!(settled(&wake(&[asleep, page, page, page, page])));
+    }
+
+    #[test]
+    fn a_prompt_counts_as_not_shown_only_when_macos_answered_by_itself() {
+        assert_eq!(nothing_seen(true), "no prompt was shown, not answered");
+        assert_eq!(nothing_seen(false), "nothing new was seen");
     }
 
     #[test]

@@ -12,8 +12,8 @@ use core_graphics::access::ScreenCaptureAccess;
 use super::form::{show_if_asked, Cover, Form};
 use super::native::{processes, program, read, windows, Element, Read, TIMEOUT};
 use super::{
-    app_folder, compare, identify, learned_nothing, page_after, public_role, same_frame, settled,
-    shared_hashes, system_program, Listed, Plan, WakeRead, QUESTIONS,
+    app_folder, compare, identify, learned_nothing, nothing_seen, page_after, public_role,
+    same_frame, settled, shared_hashes, system_program, Listed, Plan, WakeRead, QUESTIONS,
 };
 
 /// How often a window is read again while its app wakes up.
@@ -593,10 +593,10 @@ fn save_panel(deadline: Instant) -> Answer {
 
 // ---- 6
 
-/// Every open menu of an app outside its menu bar, and the roles above it. A menu
-/// that a web page made itself is not the app's.
+/// Every open menu of an app outside its menu bar, and the roles above it.
+/// These show when a menu is inside a page (`AXWebArea`).
 fn open_menus(app: &Element, deadline: Instant) -> Vec<(String, Element)> {
-    let read = read(app, &["AXMenuBar", "AXWebArea"], deadline);
+    let read = read(app, &["AXMenuBar"], deadline);
     read.paths
         .iter()
         .zip(read.elements)
@@ -825,8 +825,6 @@ impl Baseline {
     }
 }
 
-const NOT_SHOWN: &str = "no prompt was shown, not answered";
-
 /// Notes which programs show new windows or take the keyboard.
 fn watch(what: &str, before: &Baseline, until: Instant) {
     let mut shown: BTreeMap<String, Shown> = BTreeMap::new();
@@ -855,7 +853,7 @@ fn watch(what: &str, before: &Baseline, until: Instant) {
         std::thread::sleep(AGAIN);
     }
     if shown.is_empty() {
-        say(8, format!("{what}: {NOT_SHOWN}"));
+        say(8, format!("{what}: {}", nothing_seen(false)));
     }
     for (name, seen) in shown {
         say(
@@ -888,7 +886,7 @@ fn watch_prompt(what: &str, script: &str, deadline: Instant) -> Answer {
     // Nobody answers this fast: macOS had the answer already.
     let soon = Instant::now() + Duration::from_secs(1);
     if wait(soon, || prompt.0.try_wait().ok().flatten()).is_some() {
-        say(8, format!("{what}: {NOT_SHOWN}"));
+        say(8, format!("{what}: {}", nothing_seen(true)));
         std::thread::sleep(until.saturating_duration_since(Instant::now()));
     } else {
         watch(what, &before, until);
