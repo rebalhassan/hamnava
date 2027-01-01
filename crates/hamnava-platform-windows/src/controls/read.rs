@@ -2,6 +2,7 @@
 use std::{
     collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -822,10 +823,11 @@ fn held(
     mut elements: HashMap<ControlKey, IUIAutomationElement>,
     window: (i32, i32),
     around: Option<&Row>,
+    others: &HashSet<Rc<str>>,
 ) -> HashMap<ControlKey, Held> {
     nodes
         .iter()
-        .zip(rows(nodes, window, around))
+        .zip(rows(nodes, window, around, others))
         .filter_map(|(node, row)| {
             let element = elements.remove(&node.key)?;
             Some((node.key.clone(), Held { element, row }))
@@ -911,9 +913,26 @@ impl Session {
         );
         self.known = Some(Known {
             window_id: target.id.clone(),
-            controls: held(&nodes, elements, corner_of(target.window)?, None),
+            controls: held(
+                &nodes,
+                elements,
+                corner_of(target.window)?,
+                None,
+                &HashSet::new(),
+            ),
         });
         Ok(controls(target, nodes, read_ms, truncated))
+    }
+
+    /// What the rows of the known window are called that `part` does not show.
+    fn labels_besides(&self, part: &[ControlNode]) -> HashSet<Rc<str>> {
+        let part: HashSet<&ControlKey> = part.iter().map(|node| &node.key).collect();
+        let known = self.known.iter().flat_map(|known| known.controls.values());
+        known
+            .filter_map(|held| held.row.as_ref())
+            .filter(|row| !part.contains(&row.key))
+            .filter_map(|row| row.label.clone())
+            .collect()
     }
 
     /// Reads one control and what is inside it, with the same limits on values.
@@ -947,7 +966,15 @@ impl Session {
             "part of a window read"
         );
         let corner = corner_of(target.window)?;
-        let controls_read = held(&part.nodes, part.elements, corner, control.row.as_ref());
+        let around = control.row.as_ref();
+        if let Some(row) = around.filter(|row| row.key != *key) {
+            // What was read may belong to another item by now.
+            client
+                .same_row(&control.element, key, row, corner)
+                .map_err(|_| unavailable("its row may have changed; read the window again"))?;
+        }
+        let others = self.labels_besides(&part.nodes);
+        let controls_read = held(&part.nodes, part.elements, corner, around, &others);
         if let Some(known) = self.known.as_mut() {
             known.controls.extend(controls_read);
         }
