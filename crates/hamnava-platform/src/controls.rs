@@ -12,6 +12,25 @@ use crate::{MonitorBounds, PlatformError};
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ControlKey(pub Vec<i32>);
 
+impl ControlKey {
+    /// Whether a reader made this key itself, from the control's place, kind
+    /// and name, because the system gave none. Readers put `i32::MIN` in every
+    /// such key. It finds the control again, but does not prove that it is
+    /// still the same one: an equal neighbour can have it in the next read.
+    ///
+    /// # Examples
+    /// ```
+    /// use hamnava_platform::ControlKey;
+    ///
+    /// assert!(ControlKey(vec![i32::MIN, 50000, 7, 2]).is_made_up());
+    /// assert!(!ControlKey(vec![42, 132_456, 3]).is_made_up());
+    /// ```
+    #[must_use]
+    pub fn is_made_up(&self) -> bool {
+        self.0.contains(&i32::MIN)
+    }
+}
+
 /// What kind of control this is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ControlRole {
