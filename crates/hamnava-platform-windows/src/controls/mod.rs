@@ -605,6 +605,81 @@ $form.Width = 700
         assert_eq!(press().await.unwrap(), ActOutcome::Sent);
     }
 
+    /// A grid whose rows and cells are named by their place. The text in the field
+    /// becomes the name that its only row shows.
+    const GRID: &str = r"
+$form = New-Object QuietForm
+$form.Text = $env:HAMNAVA_TEST_TITLE
+$form.Width = 420
+$item = New-Object Windows.Forms.TextBox
+$item.AccessibleName = 'Item'
+$form.Controls.Add($item)
+$count = New-Object Windows.Forms.TextBox
+$count.AccessibleName = 'Count'
+$count.Text = '0'
+$count.Top = 30
+$form.Controls.Add($count)
+$grid = New-Object Windows.Forms.DataGridView
+$grid.AccessibleName = 'Grid'
+$grid.Top = 60
+$grid.Width = 400
+$grid.Height = 120
+$grid.AllowUserToAddRows = $false
+[void]$grid.Columns.Add('name', 'Name')
+$delete = New-Object Windows.Forms.DataGridViewButtonColumn
+$delete.HeaderText = 'Delete'
+$delete.Text = 'Delete'
+$delete.UseColumnTextForButtonValue = $true
+[void]$grid.Columns.Add($delete)
+[void]$grid.Rows.Add('Anna')
+$grid.Add_CellContentClick({ $count.Text = [string](1 + [int]$count.Text) })
+$item.Add_TextChanged({ $grid.Rows[0].Cells[0].Value = $item.Text })
+$form.Controls.Add($grid)
+[Windows.Forms.Application]::Run($form)
+";
+
+    #[tokio::test]
+    #[ignore = "Opens a small window of its own, without the focus"]
+    async fn live_a_grid_row_that_shows_another_value_is_refused() {
+        let title = format!("Hamnava grid test {}", std::process::id());
+        let (_own, id) = open_window(GRID, &title).await;
+        let source = WindowsControls::new();
+        let read = source.read(&id).await.unwrap();
+        // All of this is from the script above.
+        for node in &read.nodes {
+            println!("{:?} {:?} {:?}", node.role, node.name, node.verbs);
+        }
+        let of_delete = |read: &WindowControls| {
+            let button = read.nodes.iter().find(|node| {
+                node.name.starts_with("Delete Row") && node.verbs.contains(&ControlVerb::Press)
+            });
+            aim(read, button.expect("no button in the grid"))
+        };
+        let shows = |read: &WindowControls, name: &str| {
+            let mut values = read.nodes.iter().filter_map(|node| node.value.as_deref());
+            values.any(|value| value == name)
+        };
+        assert!(
+            shows(&read, "Anna"),
+            "the cells keep their values elsewhere"
+        );
+        let delete = of_delete(&read);
+        let pressed = source.act(&delete, ControlVerb::Press, None).await;
+        assert_eq!(pressed.unwrap(), ActOutcome::Sent);
+        let item = aim(&read, named(&read, "Item", ControlRole::Edit));
+        let filled = source.act(&item, ControlVerb::Fill, Some("Ben")).await;
+        assert_eq!(filled.unwrap(), ActOutcome::Confirmed);
+        // The same control by all its names, in the row of another person.
+        let refused = source.act(&delete, ControlVerb::Press, None).await;
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("read the window again"), "{refused}");
+        let after = source.read(&id).await.unwrap();
+        assert!(shows(&after, "Ben"));
+        assert_eq!(of_delete(&after), delete);
+        let count = named(&after, "Count", ControlRole::Edit);
+        assert_eq!(count.value.as_deref(), Some("1"), "pressed once");
+    }
+
     /// Each field counts its own input events in the title. The last ones are
     /// editors that look like an empty or a plain field in every way they can.
     const PAGE: &str = "<!doctype html><title>TITLE</title>

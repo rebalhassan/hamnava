@@ -113,7 +113,7 @@ impl Client {
             edit: kind == UIA_EditControlTypeId,
             form_control: password_flag(&valid).is_ok(),
             leaf: child.is_err_and(|error| error.code().is_ok()),
-            filled: self.value(element).is_some_and(|text| has_text(&text)),
+            filled: self.value(element)?.is_some_and(|text| has_text(&text)),
         })
     }
 }

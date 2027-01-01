@@ -2,7 +2,6 @@
 use std::{
     collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
-    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -33,7 +32,7 @@ use windows_sys::Win32::{
     },
 };
 
-use super::row::{rows, Row};
+use super::row::{rows, Print, Row, Value};
 use crate::input_safety::{password_flag, runtime_id, Apartment};
 
 /// The most controls one read visits.
@@ -351,7 +350,10 @@ pub(super) fn describe(element: &IUIAutomationElement) -> windows::core::Result<
             element.CachedAutomationId().unwrap_or_default(),
             element.CachedBoundingRectangle().unwrap_or_default(),
             element.CachedIsEnabled()?.as_bool(),
-            element.CachedHasKeyboardFocus()?.as_bool(),
+            // A row of a `WinForms` grid answers this with a text.
+            element
+                .CachedHasKeyboardFocus()
+                .is_ok_and(windows::Win32::Foundation::BOOL::as_bool),
         )
     };
     let facts = Facts {
@@ -674,30 +676,35 @@ impl Client {
         &self,
         element: &IUIAutomationElement,
         key: &ControlKey,
-    ) -> windows::core::Result<Vec<ControlNode>> {
+    ) -> windows::core::Result<Snapshot> {
         // SAFETY: live interfaces; the result is a new element with its cache.
         let root = unsafe { element.BuildUpdatedCache(&self.subtree)? };
         let mut part = Snapshot::default();
         part.add(root, key.clone());
-        Ok(part.nodes)
+        Ok(part)
     }
 
-    /// The text of a control already known to be no password field. The system
-    /// checks that again in the same request that fetches the value.
-    pub(super) fn value(&self, element: &IUIAutomationElement) -> Option<String> {
+    /// The whole text of a control already known to be no password field, if it
+    /// has one. The system checks that again in the same request that fetches it.
+    pub(super) fn value(
+        &self,
+        element: &IUIAutomationElement,
+    ) -> windows::core::Result<Option<String>> {
         // SAFETY: live interfaces; no match is an error and ends here.
         let found = unsafe {
-            element.FindFirstBuildCache(TreeScope_Element, &self.no_password, &self.value)
+            element.FindFirstBuildCache(TreeScope_Element, &self.no_password, &self.value)?
         };
-        let value = cached(&found.ok()?, UIA_ValueValuePropertyId)?;
-        Some(capped(BSTR::try_from(&value).ok()?.to_string()))
+        let value = cached(&found, UIA_ValueValuePropertyId);
+        Ok(value.and_then(|value| Some(BSTR::try_from(&value).ok()?.to_string())))
     }
 }
 
 /// The controls of one read, with their live elements.
 #[derive(Default)]
-struct Snapshot {
-    nodes: Vec<ControlNode>,
+pub(super) struct Snapshot {
+    pub(super) nodes: Vec<ControlNode>,
+    /// What the rows need to know of the value of each node.
+    pub(super) values: Vec<Value>,
     elements: HashMap<ControlKey, IUIAutomationElement>,
     /// Nodes whose value may be read.
     valued: Vec<usize>,
@@ -738,6 +745,11 @@ impl Snapshot {
                 if seen.may_read_value {
                     self.valued.push(index);
                 }
+                self.values.push(if seen.may_read_value {
+                    Value::Unread
+                } else {
+                    Value::Without
+                });
                 self.elements.insert(seen.node.key.clone(), element.clone());
                 self.nodes.push(ControlNode {
                     parent,
@@ -757,28 +769,39 @@ impl Snapshot {
         }
     }
 
+    /// Reads the value of one node, which may be no password field.
+    pub(super) fn read_value(&mut self, client: &Client, at: usize) {
+        let Some(node) = self.nodes.get_mut(at) else {
+            return;
+        };
+        let element = self.elements.get(&node.key);
+        if let Some(Ok(text)) = element.map(|element| client.value(element)) {
+            let print = Print::of(text.as_deref().unwrap_or_default());
+            node.value = text.map(capped);
+            self.set_value(at, Value::Read(print));
+        }
+    }
+
+    pub(super) fn set_value(&mut self, at: usize, value: Value) {
+        if let Some(known) = self.values.get_mut(at) {
+            *known = value;
+        }
+    }
+
     /// Second step of a read: the texts of what the first step showed to be no
-    /// password field, text fields first.
+    /// password field. Text fields come first, and then the first cell of every
+    /// row before the second of any.
     fn read_values(&mut self, client: &Client) {
         let started = Instant::now();
         let mut valued = std::mem::take(&mut self.valued);
-        valued.sort_by_key(|&index| {
-            self.nodes.get(index).map_or(true, |node| {
-                !matches!(node.role, ControlRole::Edit | ControlRole::ComboBox)
-            })
-        });
+        sort_valued(&self.nodes, &mut valued);
         let mut read = 0_usize;
         for &index in valued.iter().take(MAX_VALUES) {
             if started.elapsed() > VALUE_TIME {
                 break;
             }
-            if let Some(node) = self.nodes.get_mut(index) {
-                node.value = self
-                    .elements
-                    .get(&node.key)
-                    .and_then(|element| client.value(element));
-                read += 1;
-            }
+            self.read_value(client, index);
+            read += 1;
         }
         tracing::debug!(
             values = read,
@@ -787,6 +810,22 @@ impl Snapshot {
             "control values read"
         );
     }
+}
+
+/// Puts the nodes whose value matters most to the front.
+fn sort_valued(nodes: &[ControlNode], valued: &mut [usize]) {
+    let mut in_parent: HashMap<Option<usize>, usize> = HashMap::new();
+    let order: HashMap<usize, (bool, usize)> = valued
+        .iter()
+        .filter_map(|at| {
+            let node = nodes.get(*at)?;
+            let is_field = matches!(node.role, ControlRole::Edit | ControlRole::ComboBox);
+            let count = in_parent.entry(node.parent).or_default();
+            *count += 1;
+            Some((*at, (!is_field, *count)))
+        })
+        .collect();
+    valued.sort_by_key(|at| order.get(at).copied());
 }
 
 fn children(element: &IUIAutomationElement) -> Vec<IUIAutomationElement> {
@@ -820,15 +859,16 @@ struct Known {
 /// Puts each live control together with its row.
 fn held(
     nodes: &[ControlNode],
+    values: &[Value],
     mut elements: HashMap<ControlKey, IUIAutomationElement>,
     window: (i32, i32),
     around: Option<&Row>,
-    others: &HashSet<Rc<str>>,
+    others: &HashSet<Print>,
     cut_off: bool,
 ) -> HashMap<ControlKey, Held> {
     nodes
         .iter()
-        .zip(rows(nodes, window, around, others, cut_off))
+        .zip(rows(nodes, values, window, around, others, cut_off))
         .filter_map(|(node, row)| {
             let element = elements.remove(&node.key)?;
             Some((node.key.clone(), Held { element, row }))
@@ -920,12 +960,21 @@ impl Session {
         }
         let Snapshot {
             nodes,
+            values,
             elements,
             truncated,
             ..
         } = snapshot;
         let corner = corner_of(target.window)?;
-        let controls_read = held(&nodes, elements, corner, None, &HashSet::new(), truncated);
+        let controls_read = held(
+            &nodes,
+            &values,
+            elements,
+            corner,
+            None,
+            &HashSet::new(),
+            truncated,
+        );
         self.known = Some(Known {
             window_id: target.id.clone(),
             controls: controls_read,
@@ -942,7 +991,7 @@ impl Session {
     }
 
     /// What the rows of the known window are called that `part` does not show.
-    fn labels_besides(&self, part: &[ControlNode]) -> HashSet<Rc<str>> {
+    fn labels_besides(&self, part: &[ControlNode]) -> HashSet<Print> {
         let part: HashSet<&ControlKey> = part.iter().map(|node| &node.key).collect();
         let known = self.known.iter().flat_map(|known| known.controls.values());
         known
@@ -983,6 +1032,7 @@ impl Session {
         let others = self.labels_besides(&part.nodes);
         let controls_read = held(
             &part.nodes,
+            &part.values,
             part.elements,
             corner,
             control.row.as_ref(),
@@ -1377,5 +1427,25 @@ mod tests {
         let mut other = session();
         assert!(other.read("1", &Caller::default()).is_err());
         assert!(other.known.is_some());
+    }
+
+    #[test]
+    fn every_row_gets_a_value_before_any_gets_its_second() {
+        let mut nodes = vec![row("Grid"), row("One"), row("Two")];
+        for parent in [1, 1, 1, 2, 2, 2] {
+            nodes.push(ControlNode {
+                parent: Some(parent),
+                role: ControlRole::ListItem,
+                ..row("Cell")
+            });
+        }
+        nodes.push(ControlNode {
+            parent: Some(0),
+            role: ControlRole::Edit,
+            ..row("Search")
+        });
+        let mut valued = vec![3, 4, 5, 6, 7, 8, 9];
+        sort_valued(&nodes, &mut valued);
+        assert_eq!(valued, [9, 3, 6, 4, 7, 5, 8]);
     }
 }
