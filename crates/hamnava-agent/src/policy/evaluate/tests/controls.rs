@@ -142,3 +142,34 @@ fn a_system_command_asks_first() {
         PolicyDecision::Auto
     );
 }
+
+#[test]
+fn windows_lock_and_sign_in_screens_block_using_a_control() {
+    let press = use_control("#1", ControlAction::Press, None);
+    let mute = ToolCall::SystemCommand {
+        command: "mute".into(),
+        value: None,
+    };
+    let mut ctx = base_ctx();
+    ctx.builtin_auto_approved = true;
+    // Windows supplies the file name without .exe, in the case it has on disk.
+    for app in [
+        "consent",
+        "LockApp",
+        "LogonUI",
+        "winlogon",
+        "CredentialUIBroker",
+        "LOGONUI.EXE",
+    ] {
+        ctx.foreground = Some(ForegroundWindowInfo {
+            title: Some(String::new()),
+            app_id: Some(app.into()),
+        });
+        for call in [&press, &mute] {
+            let PolicyDecision::Blocked { rule_id, .. } = evaluate(call, &ctx, &file()) else {
+                panic!("{app} must block {}", call.name());
+            };
+            assert_eq!(rule_id.as_deref(), Some("block-privileged-foreground"));
+        }
+    }
+}
