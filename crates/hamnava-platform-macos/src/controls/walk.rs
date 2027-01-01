@@ -166,7 +166,8 @@ pub(super) struct Row {
     branch: bool,
 }
 
-/// The most entries around a control, one in the other, that are remembered.
+/// The most entries around a control, one in the other, that are remembered. Those
+/// further out are not checked: another item in them is not noticed.
 const MAX_ROWS: usize = 16;
 
 /// Adds the next entry outwards. The branches around one of an outline may change.

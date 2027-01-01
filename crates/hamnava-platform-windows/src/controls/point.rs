@@ -59,8 +59,9 @@ mod tests {
         HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
         Input::KeyboardAndMouse::EnableWindow,
         WindowsAndMessaging::{
-            PostMessageW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST,
-            SWP_NOACTIVATE, WM_CLOSE, WS_EX_LAYERED, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+            GetClassNameW, GetSystemMetrics, PostMessageW, SetWindowLongPtrW, SetWindowPos,
+            GWL_EXSTYLE, HWND_TOPMOST, SM_CYSCREEN, SWP_NOACTIVATE, WM_CLOSE, WS_EX_LAYERED,
+            WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
         },
     };
 
@@ -88,29 +89,51 @@ mod tests {
         }
     }
 
+    /// It is made to stay in front: Windows ignores that wish later, when it comes
+    /// from a program that is not the one in use.
     const PLAIN: &str = "
-Add-Type -AssemblyName System.Windows.Forms
-$form = New-Object Windows.Forms.Form
+[QuietForm]::InFront = $true
+$form = New-Object QuietForm
 $form.Text = $env:HAMNAVA_TEST_TITLE
 $form.ShowInTaskbar = $false
 $form.Add_FormClosing({ Start-Sleep 60 })
-[void]$form.ShowDialog()
+[Windows.Forms.Application]::Run($form)
 ";
 
-    fn place(window: RawWindow, x: i32, y: i32) {
+    /// The lower left of the screen, or `aside` windows to the right of it. On
+    /// the other side Windows shows its notifications above everything.
+    fn spot(aside: i32) -> (i32, i32) {
+        // SAFETY: no pointers.
+        let height = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+        (20 + 320 * aside, height - 320)
+    }
+
+    /// The kind of window at a point, never its title.
+    fn class_at(x: i32, y: i32) -> String {
+        let mut class = [0_u16; 64];
+        // SAFETY: the API validates the handle; class holds 64 writable units.
+        let length = unsafe {
+            let root = GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT);
+            GetClassNameW(root, class.as_mut_ptr(), 64)
+        };
+        String::from_utf16_lossy(&class[..usize::try_from(length).unwrap_or(0)])
+    }
+
+    fn place(window: RawWindow, aside: i32) {
+        let (x, y) = spot(aside);
         // SAFETY: a window of a process this test started; no pointers.
-        let placed = unsafe { SetWindowPos(window, HWND_TOPMOST, x, y, 400, 300, SWP_NOACTIVATE) };
+        let placed = unsafe { SetWindowPos(window, HWND_TOPMOST, x, y, 300, 200, SWP_NOACTIVATE) };
         assert_ne!(placed, 0);
     }
 
     fn style(window: RawWindow, style: u32) {
-        let style = isize::try_from(style | WS_EX_TOPMOST).unwrap();
+        let style = isize::try_from(style | WS_EX_TOPMOST | WS_EX_NOACTIVATE).unwrap();
         // SAFETY: as above.
         unsafe { SetWindowLongPtrW(window, GWL_EXSTYLE, style) };
     }
 
     #[tokio::test]
-    #[ignore = "Opens two small windows of its own"]
+    #[ignore = "Opens two small windows of its own, without the focus"]
     async fn live_a_covered_point_does_not_take_the_click() {
         // SAFETY: no pointers; failure means it is set already. The app is per
         // monitor aware too, so points are physical pixels.
@@ -121,22 +144,25 @@ $form.Add_FormClosing({ Start-Sleep 60 })
         let window = id.parse::<usize>().unwrap() as RawWindow;
         let cover = cover.parse::<usize>().unwrap() as RawWindow;
         let source = WindowsControls::new();
+        let (x, y) = spot(0);
+        let (x, y) = (x + 100, y + 100);
         let look = |what: &'static str| {
             let (source, id) = (&source, &id);
             async move {
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 let started = std::time::Instant::now();
-                let inside = source.takes_click(id, 300, 300).await;
+                let inside = source.takes_click(id, x, y).await;
                 let took = started.elapsed();
                 println!("{what}: {inside:?} in {took:?}");
                 assert!(took < Duration::from_millis(100));
                 inside.unwrap()
             }
         };
-        place(cover, 900, 200);
-        place(window, 200, 200);
-        assert!(look("open").await);
-        place(cover, 200, 200);
+        place(cover, 1);
+        place(window, 0);
+        let open = look("open").await;
+        assert!(open, "something else is in front: {}", class_at(x, y));
+        place(cover, 0);
         assert!(!look("covered").await);
         style(cover, WS_EX_TRANSPARENT | WS_EX_LAYERED);
         assert!(look("click-through").await);
@@ -153,8 +179,8 @@ $form.Add_FormClosing({ Start-Sleep 60 })
         assert!(!look("covered by a hung window").await);
         tokio::time::sleep(Duration::from_secs(7)).await;
         assert!(!look("covered by a window hung for long").await);
-        place(window, 200, 200);
-        place(cover, 900, 200);
+        place(window, 0);
+        place(cover, 1);
         assert!(look("open again").await);
         // SAFETY: as above.
         unsafe { EnableWindow(window, 0) };
