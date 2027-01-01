@@ -485,7 +485,7 @@ mod live {
 
     use super::MacSystem;
     use crate::controls::MacControls;
-    use crate::live::{wait, TextEdit};
+    use crate::live::{wait, Finder, Settings, TextEdit};
     use crate::volume;
     use crate::windows_list::on_screen;
 
@@ -526,6 +526,7 @@ mod live {
     #[tokio::test]
     #[ignore = "live: opens a page of System Settings"]
     async fn live_ci_reads_a_settings_page() {
+        let _settings = Settings::allow();
         let open = SystemCommand::OpenSettings(SettingsPage::About);
         MacSystem.run(open, None).await.unwrap();
         let window = wait(|| {
@@ -552,6 +553,7 @@ mod live {
     #[tokio::test]
     #[ignore = "live: a person looks at each of the 15 pages, five seconds each"]
     async fn live_opens_each_settings_page() {
+        let _opened = (Settings::allow(), Finder::allow());
         for (name, page) in SettingsPage::ALL {
             println!("{name}");
             let opened = MacSystem.run(SystemCommand::OpenSettings(page), None).await;

@@ -50,4 +50,8 @@ jobs:
       - name: live tests
         # Also when the probe failed: the two answer different questions.
         if: ${{ !cancelled() }}
-        run: cargo test --locked -p hamnava-platform-macos live_ci_ -- --ignored --test-threads=1 --nocapture
+        run: |
+          # The probe is done with it, and a live test refuses one that is open.
+          killall "System Settings" || true
+          sleep 2
+          cargo test --locked -p hamnava-platform-macos live_ci_ -- --ignored --test-threads=1 --nocapture

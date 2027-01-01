@@ -1,14 +1,18 @@
 //! What the live tests share. They change only windows they opened themselves, and
 //! print counts and times, never names or values.
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use accessibility_sys::{kAXPressAction, kAXTitleAttribute, kAXWindowsAttribute};
+use accessibility_sys::{kAXPressAction, kAXRoleAttribute, kAXTitleAttribute, kAXWindowsAttribute};
+use objc2::rc::Retained;
+use objc2_app_kit::NSRunningApplication;
+use objc2_foundation::NSString;
 
 use crate::ax::{within, Element};
 use crate::frame::Frame;
-use crate::windows_list::{all_on_screen, on_screen, Window};
+use crate::windows_list::{all_anywhere, all_on_screen, ax_window, on_screen, Window};
 
 /// Waits up to ten seconds for `look` to find something.
 pub fn wait<T>(mut look: impl FnMut() -> Option<T>) -> Option<T> {
@@ -22,11 +26,39 @@ pub fn wait<T>(mut look: impl FnMut() -> Option<T>) -> Option<T> {
     }
 }
 
-/// A `TextEdit` window with a file of its own, closed again when dropped.
+const TEXT_EDIT: &str = "com.apple.TextEdit";
+const SETTINGS: &str = "com.apple.systempreferences";
+const FINDER: &str = "com.apple.finder";
+
+fn running(app: &str) -> Vec<Retained<NSRunningApplication>> {
+    NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(app)).to_vec()
+}
+
+/// Whether the window holds others as tabs, which a test must not touch. When
+/// that cannot be read, it counts as yes.
+fn has_tabs(window: &Element) -> bool {
+    window.elements("AXChildren").map_or(true, |children| {
+        children.iter().any(|child| {
+            !matches!(child.text(kAXRoleAttribute), Ok(role) if role.as_deref() != Some("AXTabGroup"))
+        })
+    })
+}
+
+fn close(window: &Element) {
+    if has_tabs(window) {
+        println!("a window of this test may hold other tabs and was left open");
+    } else if let Ok(Some(close)) = window.element("AXCloseButton") {
+        let _ = close.perform(kAXPressAction);
+    }
+}
+
+/// A `TextEdit` window with a file of its own. Dropping it closes the window, and
+/// quits `TextEdit` if the test started it.
 pub struct TextEdit {
     name: String,
     file: PathBuf,
-    window: Window,
+    was_running: bool,
+    window: Option<Window>,
 }
 
 impl TextEdit {
@@ -36,59 +68,146 @@ impl TextEdit {
 
     pub fn open_with(text: &str) -> Self {
         let name = format!("hamnava-live-{}", std::process::id());
-        let file = std::env::temp_dir().join(format!("{name}.txt"));
-        std::fs::write(&file, text).unwrap();
+        // Made first, so that a test that fails from here on still cleans up.
+        let mut this = Self {
+            file: std::env::temp_dir().join(format!("{name}.txt")),
+            name,
+            was_running: !running(TEXT_EDIT).is_empty(),
+            window: None,
+        };
+        std::fs::write(&this.file, text).unwrap();
         let opened = Command::new("/usr/bin/open")
-            .args(["-a", "TextEdit"])
-            .arg(&file)
+            .args(["-b", TEXT_EDIT])
+            .arg(&this.file)
             .status()
             .unwrap();
         assert!(opened.success());
-        let window = wait(|| {
+        this.window = wait(|| {
             let windows = on_screen().ok()?;
             windows
                 .into_iter()
-                .find(|window| window.app == "TextEdit" && window.title.contains(&name))
+                .find(|window| window.app == "TextEdit" && window.title.contains(&this.name))
         });
+        assert!(
+            this.window.is_some(),
+            "the test's own TextEdit window did not open"
+        );
         // Its first layout.
         std::thread::sleep(Duration::from_secs(1));
-        Self {
-            name,
-            file,
-            window: window.expect("the test's own TextEdit window did not open"),
+        let own = this.elements();
+        assert!(
+            !own.is_empty() && !own.iter().any(has_tabs),
+            "the test's file opened as a tab beside others: close the TextEdit windows first"
+        );
+        this
+    }
+
+    fn window(&self) -> &Window {
+        self.window.as_ref().unwrap()
+    }
+
+    /// By the name of the test's own file, which also finds it minimized.
+    fn elements(&self) -> Vec<Element> {
+        let deadline = within(Duration::from_secs(2));
+        let mut own = Vec::new();
+        for app in running(TEXT_EDIT) {
+            let windows = Element::application(app.processIdentifier(), deadline)
+                .and_then(|app| app.elements(kAXWindowsAttribute))
+                .unwrap_or_default();
+            own.extend(windows.into_iter().filter(|window| {
+                let title = window.text(kAXTitleAttribute).ok().flatten();
+                title.is_some_and(|title| title.contains(&self.name))
+            }));
         }
+        own
     }
 
     pub fn id(&self) -> String {
-        format!("{}:{}", self.window.pid, self.window.number)
+        self.window().id()
     }
 
     /// Where it is now, while it is on the screen.
     pub fn frame(&self) -> Option<Frame> {
+        let own = self.window();
         let windows = on_screen().ok()?;
         let mut same = windows
             .into_iter()
-            .filter(|window| (window.pid, window.number) == (self.window.pid, self.window.number));
+            .filter(|window| (window.pid, window.number) == (own.pid, own.number));
         same.next().map(|window| window.frame)
     }
 }
 
 impl Drop for TextEdit {
     fn drop(&mut self) {
+        self.elements().iter().for_each(close);
+        let _ = wait(|| self.elements().is_empty().then_some(()));
+        if !self.was_running {
+            quit(TEXT_EDIT);
+        }
+        let _ = std::fs::remove_file(&self.file);
+    }
+}
+
+/// Asks an app that a test started to quit, and waits until it has.
+fn quit(app: &str) {
+    for app in running(app) {
+        app.terminate();
+    }
+    if wait(|| running(app).is_empty().then_some(())).is_none() {
+        println!("an app that this test opened is still open");
+    }
+}
+
+/// Lets a test open System Settings, and quits it when dropped.
+pub struct Settings;
+
+impl Settings {
+    /// Fails when it is open already: the person may be in the middle of something.
+    pub fn allow() -> Self {
+        assert!(
+            running(SETTINGS).is_empty(),
+            "System Settings is open already: quit it first"
+        );
+        Self
+    }
+}
+
+impl Drop for Settings {
+    fn drop(&mut self) {
+        quit(SETTINGS);
+    }
+}
+
+/// Lets a test open a Finder window, and closes it when dropped.
+pub struct Finder {
+    before: HashSet<u32>,
+}
+
+impl Finder {
+    pub fn allow() -> Self {
+        let windows = all_anywhere().unwrap();
+        Self {
+            before: windows.into_iter().map(|window| window.number).collect(),
+        }
+    }
+}
+
+impl Drop for Finder {
+    fn drop(&mut self) {
         let deadline = within(Duration::from_secs(2));
-        let windows = Element::application(self.window.pid, deadline)
-            .and_then(|app| app.elements(kAXWindowsAttribute))
-            .unwrap_or_default();
-        // By the name of the test's own file, which also finds it minimized.
-        for window in windows {
-            let title = window.text(kAXTitleAttribute).ok().flatten();
-            if title.is_some_and(|title| title.contains(&self.name)) {
-                if let Ok(Some(close)) = window.element("AXCloseButton") {
-                    let _ = close.perform(kAXPressAction);
+        let windows = on_screen().unwrap_or_default();
+        for app in running(FINDER) {
+            let pid = app.processIdentifier();
+            let new = windows
+                .iter()
+                .filter(|window| window.pid == pid && !self.before.contains(&window.number));
+            for window in new {
+                match ax_window(&windows, pid, window.number, deadline) {
+                    Ok(window) => close(&window),
+                    Err(_) => println!("a Finder window of this test was left open"),
                 }
             }
         }
-        let _ = std::fs::remove_file(&self.file);
     }
 }
 

@@ -20,7 +20,7 @@ use core_graphics::geometry::CGRect;
 use core_graphics::window::{
     copy_window_info, kCGNullWindowID, kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer,
     kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly, kCGWindowName,
-    kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID,
+    kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID, CGWindowListOption,
 };
 use hamnava_platform::{
     InputSafetySnapshot, MonitorBounds, PlatformError, WindowManager, WindowSummary,
@@ -73,8 +73,18 @@ pub fn on_screen() -> Result<Vec<Window>, PlatformError> {
 
 /// Every visible window, front to back: menus, overlays and our own too.
 pub fn all_on_screen() -> Result<Vec<Window>, PlatformError> {
+    windows_with(kCGWindowListOptionOnScreenOnly)
+}
+
+/// Every window there is, minimized ones and those of other Spaces too.
+#[cfg(test)]
+pub fn all_anywhere() -> Result<Vec<Window>, PlatformError> {
+    windows_with(core_graphics::window::kCGWindowListOptionAll)
+}
+
+fn windows_with(options: CGWindowListOption) -> Result<Vec<Window>, PlatformError> {
     let list = copy_window_info(
-        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+        options | kCGWindowListExcludeDesktopElements,
         kCGNullWindowID,
     )
     .ok_or_else(|| unavailable("macOS couldn't list the windows"))?;

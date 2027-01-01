@@ -68,7 +68,7 @@ cargo test --locked -p hamnava-platform-macos live_ci_ -- --ignored --test-threa
 
 ## Part 3: live tests that use the controls
 
-Only once the code for them is on the branch you were given; say "not there" otherwise. The command of Part 2 runs every test whose name starts with `live_ci_`: hands off while it runs, windows open and close by themselves. Run each of the others by its name, when the person has done what the table says:
+Only once the code for them is on the branch you were given; say "not there" otherwise. The command of Part 2 runs every test whose name starts with `live_ci_`: hands off while it runs. Quit System Settings first: a test that needs it stops when it is open already. The tests close the windows they open, and quit TextEdit and System Settings if they started them. When TextEdit opens files as tabs, its tests stop, and the tab `hamnava-live-...` stays for you to close. Run each of the others by its name, when the person has done what the table says:
 
 ```bash
 cargo test --locked -p hamnava-platform-macos NAME -- --ignored --test-threads=1 --nocapture
@@ -81,10 +81,10 @@ Copy the counts and times that a test prints, also when it passes.
 | `live_ci_reads_textedit` | nothing; it opens a TextEdit window of its own | pass |
 | `live_ci_reads_the_same_keys_twice` | nothing, as above | pass |
 | `live_wakes_chrome` | save work, quit Chrome, open it again with any web page, and leave it in front | pass, the second read under 400 ms |
-| `live_ci_halves_and_restores_textedit` | nothing; its TextEdit window moves, and is minimized at the end. Close it if it stays | pass |
+| `live_ci_halves_and_restores_textedit` | nothing; its TextEdit window moves, and is minimized at the end | pass |
 | `live_sets_the_volume_and_puts_it_back` | nothing; the volume changes for a moment | pass. "no volume control" is an answer too: say which sound output it is |
-| `live_opens_each_settings_page` | the person watches the Mac for 75 seconds. The test prints each page's name before it opens | every page is the one named; "apps" opens the Applications folder. Write down each one that is wrong |
-| `live_ci_reads_a_settings_page` | nothing; it opens System Settings | pass |
+| `live_opens_each_settings_page` | quit System Settings; the person watches the Mac for 75 seconds. The test prints each page's name before it opens | every page is the one named; "apps" opens the Applications folder. Write down each one that is wrong |
+| `live_ci_reads_a_settings_page` | quit System Settings | pass |
 | `live_ci_fills_textedit` | nothing | pass |
 | `live_ci_uses_every_kind_of_control` | nothing; it opens a small window of its own | pass |
 | `live_ci_presses_a_closed_menu_entry` | macOS in English | pass |
