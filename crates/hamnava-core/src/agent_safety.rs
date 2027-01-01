@@ -1,7 +1,8 @@
 //! Live native safety context and rolling attempted-input budgets.
 use async_trait::async_trait;
 use hamnava_agent::{
-    ClickCount, PolicyContext, PolicyContextSource, PolicyDecision, ToolCall, TrustLevel,
+    ClickCount, ControlAction, PolicyContext, PolicyContextSource, PolicyDecision, ToolCall,
+    TrustLevel,
 };
 use hamnava_platform::{
     ForegroundWindowInfo, InputSafetySnapshot, InputSensitivity, PlatformBackend,
@@ -36,7 +37,8 @@ impl Rates {
                 (if *count == ClickCount::Two { 2 } else { 1 }, 0)
             }
             // A drag emits a button-down/up pair, even at identical endpoints.
-            ToolCall::Drag { .. } => (1, 0),
+            // A control used directly counts as the click it replaces.
+            ToolCall::Drag { .. } | ToolCall::UseControl { .. } => (1, 0),
             ToolCall::TypeText { text } => {
                 (0, u32::try_from(text.chars().count()).unwrap_or(u32::MAX))
             }
@@ -61,6 +63,25 @@ impl Rates {
 pub struct KeyboardTarget {
     pub window_id: String,
     pub focus_id: Vec<i32>,
+}
+
+/// A window of another program.
+#[derive(Debug, Clone)]
+pub struct FrontWindow {
+    pub id: String,
+    /// Untrusted, never logged.
+    pub title: String,
+    /// Executable stem; empty when the system refused to say.
+    pub app: String,
+}
+
+/// What has the front now.
+pub enum Front {
+    Window(FrontWindow),
+    /// Hamnava itself, such as its chat box or a permission card.
+    Own,
+    /// Nothing that can be named, as on a lock or system permission screen.
+    Unknown,
 }
 
 pub struct LiveSafety {
@@ -180,6 +201,84 @@ impl LiveSafety {
         })
     }
 
+    /// What has the front now.
+    pub(super) async fn front(&self) -> Front {
+        let snapshot = self.snapshot().await;
+        if snapshot.own_window_focused {
+            return Front::Own;
+        }
+        match (snapshot.window_id, snapshot.foreground) {
+            (Some(id), Some(front)) => Front::Window(FrontWindow {
+                id,
+                title: front.title.unwrap_or_default(),
+                app: front.app_id.unwrap_or_default(),
+            }),
+            // Without native inspection there is no telling the two apart.
+            _ if !self.platform.requires_input_safety() => Front::Own,
+            _ => Front::Unknown,
+        }
+    }
+
+    /// Refuses programs that Hamnava neither reads nor uses: those the system
+    /// will not name, itself, and lock, sign-in and permission screens. The
+    /// policy's own rule for these covers only calls that change something.
+    pub(super) fn may_use(&self, title: &str, app: &str) -> Result<(), String> {
+        if app.trim().is_empty() {
+            return Err(
+                "The system does not say which program is in front, so Hamnava leaves it alone."
+                    .into(),
+            );
+        }
+        if crate::agent_run::own_app_name().is_some_and(|own| own.eq_ignore_ascii_case(app)) {
+            return Err("Hamnava does not use its own windows.".into());
+        }
+        let stand_in = ToolCall::UseControl {
+            target: String::new(),
+            action: ControlAction::Press,
+            text: None,
+        };
+        let context = PolicyContext {
+            foreground: Some(ForegroundWindowInfo {
+                title: Some(title.to_owned()),
+                app_id: Some(app.to_owned()),
+            }),
+            ..crate::agent_run::policy_context()
+        };
+        match hamnava_agent::evaluate(&stand_in, &context, &self.policy) {
+            PolicyDecision::Blocked { reason, .. } => Err(reason),
+            _ => Ok(()),
+        }
+    }
+
+    /// The last check before a control of `window_id`, or the window itself,
+    /// is used directly. Nothing goes to the focused field, so that field
+    /// needs no check. Reserves the call's place in the rate limit.
+    pub(super) async fn guard_control(
+        &self,
+        call: &ToolCall,
+        window_id: &str,
+    ) -> Result<(), String> {
+        let snapshot = self.snapshot().await;
+        let front = match (&snapshot.window_id, &snapshot.foreground) {
+            (Some(id), Some(front)) if id == window_id && !snapshot.own_window_focused => front,
+            _ => return Err("Another window came to the front. Nothing was done.".into()),
+        };
+        self.may_use(
+            front.title.as_deref().unwrap_or_default(),
+            front.app_id.as_deref().unwrap_or_default(),
+        )?;
+        let context = self.context_for(call, &snapshot, false);
+        if let PolicyDecision::Blocked { reason, .. } =
+            hamnava_agent::evaluate(call, &context, &self.policy)
+        {
+            return Err(format!("Blocked before execution: {reason}"));
+        }
+        self.rates
+            .lock()
+            .map_err(|_| "Input budget unavailable")?
+            .reserve(call, Instant::now())
+    }
+
     pub(super) async fn approval_context(&self, call: &ToolCall) -> PolicyContext {
         let snapshot = if matches!(call, ToolCall::Mcp { .. }) {
             InputSafetySnapshot::default()
@@ -294,6 +393,21 @@ mod tests {
         rates.reserve(&click(ClickCount::One), now).unwrap();
         assert!(rates.reserve(&click(ClickCount::One), now).is_err());
         assert_eq!(rates.projected(&ToolCall::Observe, now), (5, 0));
+    }
+    #[test]
+    fn using_a_control_counts_as_one_click() {
+        let now = Instant::now();
+        let mut rates = Rates::default();
+        let fill = ToolCall::UseControl {
+            target: "#1".into(),
+            action: ControlAction::Fill,
+            text: Some("x".repeat(5_000)),
+        };
+        for _ in 0..5 {
+            rates.reserve(&fill, now).unwrap();
+        }
+        assert_eq!(rates.projected(&ToolCall::Observe, now), (5, 0));
+        assert!(rates.reserve(&fill, now).is_err());
     }
     #[test]
     fn unicode_budget_includes_the_entire_candidate_and_expires_at_one_second() {

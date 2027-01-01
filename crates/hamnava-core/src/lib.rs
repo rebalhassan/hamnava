@@ -14,7 +14,7 @@ pub mod canvas_assets;
 mod command;
 mod config;
 pub mod connectors;
-// Removed when the agent run starts using it.
+// Removed when the agent run uses all of it.
 #[allow(dead_code)]
 mod control_map;
 mod conversation;
