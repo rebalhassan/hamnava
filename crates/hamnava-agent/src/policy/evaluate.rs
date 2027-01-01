@@ -3,7 +3,7 @@ use crate::chord::canonical_chord;
 use crate::error::AgentError;
 use crate::policy::rules::{MatchPredicate, PolicyFile, Rule, RuleAction};
 use crate::policy::{PolicyContext, PolicyDecision, RiskLevel};
-use crate::tool::ToolCall;
+use crate::tool::{ControlAction, ToolCall};
 
 /// Known secret-shaped substrings, mirroring the redaction pattern set
 /// used by `hamnava-memory` (SEC-44 sibling check). Kept local and small
@@ -92,7 +92,11 @@ fn matches_predicate(m: &MatchPredicate, call: &ToolCall, ctx: &PolicyContext) -
         }
     }
     if m.text_matches_secret_pattern == Some(true) {
-        let ToolCall::TypeText { text } = call else {
+        let (ToolCall::TypeText { text }
+        | ToolCall::UseControl {
+            text: Some(text), ..
+        }) = call
+        else {
             return false;
         };
         if !looks_like_secret(text) {
@@ -200,6 +204,104 @@ fn file_default(call: &ToolCall, ctx: &PolicyContext) -> Option<PolicyDecision> 
     Some(decision)
 }
 
+/// Characters of a control's name shown on the permission card.
+const MAX_SUMMARY_NAME: usize = 60;
+
+/// What a call does, in words for the permission card: one short line.
+/// `None` for the tools whose card names the tool.
+fn action_words(call: &ToolCall) -> Option<String> {
+    let (target, action) = match call {
+        ToolCall::UseControl { target, action, .. } => (target, action),
+        ToolCall::SystemCommand { command, value } => {
+            return Some(system_words(command, value.as_deref()));
+        }
+        _ => return None,
+    };
+    let verb = match action {
+        ControlAction::Press => "Press",
+        ControlAction::Fill => "Fill",
+        ControlAction::Toggle => "Toggle",
+        ControlAction::Select => "Select",
+        ControlAction::Expand => "Expand",
+        ControlAction::Collapse => "Collapse",
+        ControlAction::Focus => "Focus",
+    };
+    Some(format!("{verb} {}", control_name(target)))
+}
+
+/// What a system command does, in words.
+fn system_words(command: &str, value: Option<&str>) -> String {
+    use hamnava_platform::SystemCommand as Command;
+    let words = match Command::parse(command, value) {
+        Ok(Command::Minimize) => "Minimize the window",
+        Ok(Command::Maximize) => "Maximize the window",
+        Ok(Command::Restore) => "Restore the window",
+        Ok(Command::LeftHalf) => "Move the window to the left half of the screen",
+        Ok(Command::RightHalf) => "Move the window to the right half of the screen",
+        Ok(Command::OpenSettings(_)) => {
+            let page = value.unwrap_or_default().replace('_', " ");
+            return format!("Open {page} settings");
+        }
+        Ok(Command::SetVolume(volume)) => return format!("Set volume to {volume}"),
+        Ok(Command::Mute) => "Mute the sound",
+        Ok(Command::Unmute) => "Unmute the sound",
+        Ok(Command::PlayPause) => "Play or pause media",
+        Ok(Command::NextTrack) => "Play the next track",
+        Ok(Command::PreviousTrack) => "Play the previous track",
+        // Parsed calls were checked already; anything else names nothing.
+        Err(_) => "Run a system command",
+    };
+    words.into()
+}
+
+/// Whether `c` shows nothing itself: control characters, and formatting that
+/// hides or reorders the text around it.
+fn is_invisible(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{34f}'
+                | '\u{61c}'
+                | '\u{115f}'..='\u{1160}'
+                | '\u{17b4}'..='\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff0}'..='\u{fffb}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e0fff}'
+        )
+}
+
+/// A control's visible name on one short line. A control number like `#63`
+/// means nothing to the user; a bare `7` is a name, as on a calculator.
+fn control_name(target: &str) -> String {
+    let words = target
+        .split_whitespace()
+        .map(|word| word.chars().filter(|c| !is_invisible(*c)).collect())
+        .filter(|word: &String| !word.is_empty());
+    let name = words.collect::<Vec<_>>().join(" ");
+    let is_number = name
+        .strip_prefix('#')
+        .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()));
+    if name.is_empty() || is_number {
+        return "a control".into();
+    }
+    let mut chars = name.chars();
+    let mut short: String = chars.by_ref().take(MAX_SUMMARY_NAME).collect();
+    if chars.next().is_some() {
+        short.push('…');
+    }
+    short
+}
+
 fn default_for_tool(call: &ToolCall, ctx: &PolicyContext, file: &PolicyFile) -> PolicyDecision {
     if let ToolCall::Mcp { server, tool, .. } = call {
         return PolicyDecision::Confirm {
@@ -217,7 +319,7 @@ fn default_for_tool(call: &ToolCall, ctx: &PolicyContext, file: &PolicyFile) -> 
             summary: match call {
                 // Name the chord so the user is never approving blind.
                 ToolCall::PressKeys { chord } => format!("Press {chord}"),
-                _ => format!("Run {}", call.name()),
+                _ => action_words(call).unwrap_or_else(|| format!("Run {}", call.name())),
             },
             risk: RiskLevel::Low,
             rule_id: None,
@@ -285,7 +387,7 @@ pub fn evaluate(call: &ToolCall, ctx: &PolicyContext, file: &PolicyFile) -> Poli
     }
     if ctx.builtin_ask_required && matches!(base, PolicyDecision::Auto) {
         return PolicyDecision::Confirm {
-            summary: format!("Run {}", call.name()),
+            summary: action_words(call).unwrap_or_else(|| format!("Run {}", call.name())),
             risk: RiskLevel::Low,
             rule_id: None,
         };
@@ -297,7 +399,10 @@ pub fn evaluate(call: &ToolCall, ctx: &PolicyContext, file: &PolicyFile) -> Poli
         && matches!(base, PolicyDecision::Auto)
     {
         return PolicyDecision::Confirm {
-            summary: format!("Confirm {} (no pointer tracking available)", call.name()),
+            summary: format!(
+                "{} (no pointer tracking available)",
+                action_words(call).unwrap_or_else(|| format!("Confirm {}", call.name()))
+            ),
             risk: RiskLevel::Medium,
             rule_id: None,
         };
@@ -345,6 +450,7 @@ mod tests {
     use crate::tool::{ClickButton, ClickCount, ToolCall};
     use hamnava_platform::ForegroundWindowInfo;
 
+    mod controls;
     mod stage2_tools;
 
     #[test]

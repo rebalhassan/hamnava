@@ -1,4 +1,5 @@
 //! Provider-facing schemas for the closed built-in tool set.
+use hamnava_platform::{SettingsPage, SystemCommand};
 use serde_json::{json, Value};
 
 use crate::loop_::ToolSchema;
@@ -94,7 +95,66 @@ pub fn builtin_schemas() -> Vec<ToolSchema> {
             _ => {}
         }
         tool
-    }).collect()
+    }).chain(control_schemas()).collect()
+}
+
+/// The tools that find, use and wait for the controls of other apps, and
+/// the system commands.
+fn control_schemas() -> Vec<ToolSchema> {
+    let target = json!({"type":"string","maxLength":200});
+    let with_required = |name: &str, description: &str, properties: Value, required: Value| {
+        let mut tool = schema(name, description, &properties);
+        tool.input_schema["required"] = required;
+        tool
+    };
+    let pages = SettingsPage::ALL.map(|(name, _)| name).join(", ");
+    let system_command = format!(
+        "Control the front window, the sound, media or the system settings with one fixed command. minimize, maximize, restore, left_half and right_half move the front window. set_volume needs value 0 to 100. open_settings needs value, one of: {pages}. The other commands take no value. Example: command \"set_volume\", value \"30\"."
+    );
+    vec![
+        with_required(
+            "find_control",
+            "Search the controls of the front window by name or kind. Returns the 8 best matches, each with its number and where it is. Example: query \"Save button\".",
+            json!({"query":target}),
+            json!(["query"]),
+        ),
+        with_required(
+            "show_part",
+            "List the controls inside one part of the front window, such as a dialog or a toolbar. Example: id \"#51\". Without id it gives an overview of the whole window.",
+            json!({"id":target}),
+            json!([]),
+        ),
+        with_required(
+            "use_control",
+            "Use one control of the front window without the mouse. target is its number (\"#63\") or its exact visible name and kind (\"Save button\"). action is press, fill (replaces the text of a field), toggle, select, expand, collapse or focus. text is only for fill, which needs it; an empty text clears the field. Example: target \"File name edit\", action \"fill\", text \"notes.txt\".",
+            json!({
+                "target": target,
+                "action": {"type":"string","enum":["press","fill","toggle","select","expand","collapse","focus"]},
+                "text": {"type":"string","maxLength":5000}
+            }),
+            json!(["target", "action"]),
+        ),
+        with_required(
+            "wait_for",
+            "Wait until a control of the front window reaches a state, for example after a step that opens a dialog. target is its number (\"#63\") or its exact visible name and kind. text is only for the state has_text, which needs it. timeout_ms is 3000 if you leave it out. Example: target \"Save as dialog\", state \"appears\".",
+            json!({
+                "target": target,
+                "state": {"type":"string","enum":["appears","gone","enabled","checked","unchecked","has_text"]},
+                "text": {"type":"string","maxLength":5000},
+                "timeout_ms": {"type":"integer","minimum":100,"maximum":10_000}
+            }),
+            json!(["target", "state"]),
+        ),
+        with_required(
+            "system_command",
+            &system_command,
+            json!({
+                "command": {"type":"string","enum":SystemCommand::NAMES},
+                "value": {"type":"string","maxLength":40}
+            }),
+            json!(["command"]),
+        ),
+    ]
 }
 
 /// The file, document and web tools: name, description, properties.

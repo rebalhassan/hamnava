@@ -29,6 +29,6 @@ pub use policy::{
     PolicyDecision, PolicyEngine, RiskLevel, TrustLevel, PREAPPROVABLE_TOOLS,
 };
 pub use tool::{
-    CanvasMode, CanvasSize, ClickButton, ClickCount, DocumentFormat, DrawPoint, Shape, ShapeKind,
-    ToolCall,
+    CanvasMode, CanvasSize, ClickButton, ClickCount, ControlAction, ControlState, DocumentFormat,
+    DrawPoint, Shape, ShapeKind, ToolCall,
 };

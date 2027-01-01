@@ -46,6 +46,12 @@ edit_file = "confirm"
 move_path = "confirm"
 trash_path = "confirm"
 download_file = "confirm"
+# Controls of other apps: looking and waiting run, using one asks like a click.
+find_control = "auto"
+show_part = "auto"
+wait_for = "auto"
+use_control = "confirm"
+system_command = "confirm"
 
 [[rules]]
 id = "always-confirm-sensitive-tools"
@@ -86,8 +92,8 @@ reason = "This key combination can close the app or the session."
 
 [[rules]]
 id = "block-secret-text"
-description = "type_text payload matches a known secret pattern"
-match.tool = "type_text"
+description = "Text to type or fill in matches a known secret pattern"
+match.tool_in = ["type_text", "use_control"]
 match.text_matches_secret_pattern = true
 action = "block"
 reason = "This text looks like a password, key, or other secret."
@@ -97,7 +103,8 @@ id = "block-privileged-foreground"
 description = "Foreground window is a privilege-escalation or lock prompt"
 match.foreground_class_in = [
   "polkit-gnome-authentication-agent-1", "Polkit-kde-authentication-agent-1",
-  "Consent.exe", "SecurityAgent",
+  "Consent.exe", "LockApp.exe", "LogonUI.exe", "winlogon.exe", "CredentialUIBroker.exe",
+  "SecurityAgent",
 ]
 match.foreground_title_matches = ["screen lock", "enter password"]
 action = "block"
@@ -130,8 +137,8 @@ reason = "Cannot verify focused input safety. No native input was sent."
 
 [[rules]]
 id = "rate-limit-clicks"
-description = "Mouse-button event ceiling, including drag button pairs"
-match.tool_in = ["click", "click_on", "drag"]
+description = "Mouse-button event ceiling, including drag button pairs and controls used directly"
+match.tool_in = ["click", "click_on", "drag", "use_control"]
 match.session_rate_exceeds = { metric = "clicks_per_second", limit = 5 }
 action = "block"
 reason = "Click rate limit exceeded for this session."
