@@ -506,7 +506,7 @@ async fn taking_the_mouse_at_the_very_end_of_a_wait_is_noticed_too() {
     fake.hand = Some(Arc::new(Mutex::new((10.0, 10.0))));
     fake.grab_at_read = Some(1);
     // Over before the mouse is looked at again, which is every 50 ms.
-    fake.rest = Some(Duration::from_millis(20));
+    fake.ends_with_grab = true;
     let run = steps(fake, vec![use_control("Save", "press")]).await;
     assert_eq!(run.acts(), [] as [String; 0]);
 }

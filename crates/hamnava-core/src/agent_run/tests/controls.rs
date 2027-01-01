@@ -66,8 +66,10 @@ pub(super) struct FakeControls {
     /// Whether nothing is known about the pointer until the user grabs it.
     hand_is_new: bool,
     grabbed: Arc<std::sync::atomic::AtomicBool>,
-    /// How long the read goes on after the grab.
-    rest: Option<Duration>,
+    /// Whether the read is over as soon as the grab was sampled.
+    ends_with_grab: bool,
+    /// How often the pointer was sampled.
+    samples: Arc<AtomicUsize>,
     /// The user takes the mouse while the first action is tried.
     grab_at_act: bool,
     /// The user takes the mouse with that read.
@@ -158,16 +160,28 @@ impl FakeControls {
 
     async fn grab(&self) {
         self.grabbed.store(true, Ordering::SeqCst);
-        if let Some(hand) = &self.hand {
-            // Long enough for the pointer to have been seen at rest.
-            tokio::time::sleep(Duration::from_millis(120)).await;
-            let look = self.looks.load(Ordering::SeqCst);
-            self.log
-                .lock()
-                .unwrap()
-                .push(format!("grab at look {look}"));
-            *hand.lock().unwrap() = (900.0, 900.0);
-            tokio::time::sleep(self.rest.unwrap_or(Duration::from_millis(60))).await;
+        let Some(hand) = &self.hand else {
+            return;
+        };
+        // Long enough to be seen at rest, on a busy machine as well.
+        self.sampled().await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let look = self.looks.load(Ordering::SeqCst);
+        let line = format!("grab at look {look}");
+        self.log.lock().unwrap().push(line);
+        *hand.lock().unwrap() = (900.0, 900.0);
+        self.sampled().await;
+        if !self.ends_with_grab {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    /// Waits until the pointer was sampled where it is now.
+    async fn sampled(&self) {
+        let before = self.samples.load(Ordering::SeqCst);
+        // The first of the two can have been under way already.
+        while self.samples.load(Ordering::SeqCst) < before + 2 {
+            tokio::time::sleep(Duration::from_millis(2)).await;
         }
     }
 
@@ -327,6 +341,7 @@ pub(super) struct HandPointer {
     hand: Arc<Mutex<(f64, f64)>>,
     /// Nothing is sampled before this.
     known: Arc<std::sync::atomic::AtomicBool>,
+    samples: Arc<AtomicUsize>,
 }
 
 impl HandPointer {
@@ -337,7 +352,11 @@ impl HandPointer {
         } else {
             Arc::new(true.into())
         };
-        Some(Self { hand, known })
+        Some(Self {
+            hand,
+            known,
+            samples: Arc::clone(&fake.samples),
+        })
     }
 }
 
@@ -348,6 +367,7 @@ impl hamnava_platform::PointerTracker for HandPointer {
     ) -> Result<mpsc::Receiver<hamnava_platform::PointerSample>, PlatformError> {
         let (tx, rx) = mpsc::channel(64);
         let (hand, known) = (Arc::clone(&self.hand), Arc::clone(&self.known));
+        let samples = Arc::clone(&self.samples);
         tokio::spawn(async move {
             while !tx.is_closed() {
                 let (x, y) = *hand.lock().unwrap();
@@ -361,6 +381,7 @@ impl hamnava_platform::PointerTracker for HandPointer {
                         monitor: 0,
                         timestamp_ms: u64::try_from(now.as_millis()).unwrap(),
                     });
+                    samples.fetch_add(1, Ordering::SeqCst);
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
