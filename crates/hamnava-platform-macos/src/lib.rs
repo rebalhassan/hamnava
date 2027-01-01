@@ -29,6 +29,9 @@ mod controls;
 mod system;
 #[allow(dead_code)]
 mod text;
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+mod volume;
 
 // Partly gated: off macOS only their tests use the pure half.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

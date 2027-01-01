@@ -214,7 +214,7 @@ pub(super) fn runs_chromium(pid: i32) -> bool {
 }
 
 /// Refuses Hamnava itself and the programs that show system prompts.
-pub(super) fn check_process(pid: i32) -> Result<(), PlatformError> {
+pub fn check_process(pid: i32) -> Result<(), PlatformError> {
     if is_own(pid) {
         return Err(unavailable("Hamnava does not use its own controls"));
     }

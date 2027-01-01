@@ -8,13 +8,13 @@ use std::time::{Duration, Instant};
 
 use accessibility_sys::{
     kAXChildrenAttribute, kAXDescriptionAttribute, kAXErrorAPIDisabled,
-    kAXErrorAttributeUnsupported, kAXErrorNoValue, kAXErrorSuccess, kAXFocusedApplicationAttribute,
-    kAXPositionAttribute, kAXRaiseAction, kAXRoleAttribute, kAXSizeAttribute, kAXTitleAttribute,
-    kAXValueTypeAXError, kAXValueTypeCGPoint, kAXValueTypeCGSize, AXError,
-    AXUIElementCopyActionNames, AXUIElementCopyAttributeValue, AXUIElementCopyElementAtPosition,
-    AXUIElementCopyMultipleAttributeValues, AXUIElementCreateApplication,
-    AXUIElementCreateSystemWide, AXUIElementGetPid, AXUIElementGetTypeID,
-    AXUIElementIsAttributeSettable, AXUIElementPerformAction, AXUIElementRef,
+    kAXErrorAttributeUnsupported, kAXErrorCannotComplete, kAXErrorNoValue, kAXErrorSuccess,
+    kAXFocusedApplicationAttribute, kAXPositionAttribute, kAXRaiseAction, kAXRoleAttribute,
+    kAXSizeAttribute, kAXTitleAttribute, kAXValueTypeAXError, kAXValueTypeCGPoint,
+    kAXValueTypeCGSize, AXError, AXUIElementCopyActionNames, AXUIElementCopyAttributeValue,
+    AXUIElementCopyElementAtPosition, AXUIElementCopyMultipleAttributeValues,
+    AXUIElementCreateApplication, AXUIElementCreateSystemWide, AXUIElementGetPid,
+    AXUIElementGetTypeID, AXUIElementIsAttributeSettable, AXUIElementPerformAction, AXUIElementRef,
     AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout, AXValueCreate, AXValueGetTypeID,
     AXValueGetValue, AXValueRef, AXValueType,
 };
@@ -475,6 +475,12 @@ pub enum Undone {
 }
 
 impl Undone {
+    /// Whether the app may have done it all the same: it got the call, and only
+    /// its answer did not come in time.
+    pub const fn may_have_run(self) -> bool {
+        matches!(self, Self::Answered(code) if code == kAXErrorCannotComplete)
+    }
+
     pub fn error(self) -> PlatformError {
         match self {
             Self::NeverSent => timed_out(),
