@@ -9,7 +9,7 @@ import "../stage/stage.css";
 
 /** The pet's half of the duet, as places in SCALE. */
 const CALL = [0, 2, 3];
-/** The light crosses the desktop, then the pet appears (stage.css has the same times). */
+/** The pet flies in over the desktop (stage.css has the same time). */
 const ARRIVAL_MS = 3400;
 const HELLO_MS = 1100;
 const LINE_MS = 3000;
@@ -140,7 +140,6 @@ export function Stage(): JSX.Element {
           <path d={line} pathLength={1} />
         </svg>
       )}
-      <div className="stage-light" />
       <div className="stage-pet" data-pose={pose} />
       <div className="stage-words" role="status">
         <p>{title}</p>
