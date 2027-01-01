@@ -23,6 +23,28 @@ pub fn create_settings_window(app: &AppHandle, visible: bool) -> tauri::Result<(
     get_window(app, "index.html", visible).map(drop)
 }
 
+/// Puts the window in the taskbar without taking the focus from another app.
+/// Does nothing if it is already on screen.
+///
+/// # Errors
+///
+/// Returns a `tauri::Error` if the window can't be changed.
+pub fn show_in_taskbar(app: &AppHandle) -> tauri::Result<()> {
+    let Some(window) = app.get_webview_window("settings") else {
+        return Ok(());
+    };
+    if !window.is_visible()? {
+        window.minimize()?;
+        // Minimizing a hidden window does not show it everywhere.
+        if !window.is_visible()? {
+            window.show()?;
+            window.minimize()?;
+        }
+    }
+    crate::speech::publish_window_visibility(window);
+    Ok(())
+}
+
 /// Opens Voice settings with a durable initial section, even before JS listeners mount.
 ///
 /// # Errors

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { stageClose, stageHush, stageListen, stageReady, type HumReading } from "../bridge/stageCommands";
+import { stageClose, stageHush, stageListen, stageReady, stageStepBack, type HumReading } from "../bridge/stageCommands";
 import { HumTracker, toTune, TUNE_LENGTH } from "../stage/hum";
 import { petArea, tuneLine, type Area } from "../stage/line";
 import { BEAT_MS, hum, playTune } from "../stage/sound";
@@ -13,12 +13,14 @@ const CALL = [0, 2, 3];
 const ARRIVAL_MS = 3400;
 const HELLO_MS = 1100;
 const LINE_MS = 3000;
+/** Focus that stays away this long has really gone to another app. */
+const SETTLE_MS = 300;
 
 type Phase = "arriving" | "calling" | "answering" | "ours" | "pointing";
 type Hearing = "waiting" | "listening" | "deaf" | "stopped";
 
 const stillness = (): boolean => window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false;
-const close = (): void => void stageClose().catch(() => console.warn("Could not close the welcome."));
+const close = (left = false): void => void stageClose(left).catch(() => console.warn("Could not close the welcome."));
 
 /** Act 1 of the welcome: the pet arrives, hums, and sings back whatever it hears. */
 export function Stage(): JSX.Element {
@@ -80,6 +82,8 @@ export function Stage(): JSX.Element {
       markDuetPlayed();
       clockRef.current = scene.clock;
       setClock(scene.clock);
+      // Someone is busy in another app, and the system kept them there.
+      later(() => { if (!document.hasFocus()) void stageStepBack().catch(() => undefined); }, SETTLE_MS);
       const arrival = (stillness() ? 0 : ARRIVAL_MS) + HELLO_MS;
       later(() => setPhase("calling"), arrival);
       CALL.forEach((place, index) => {
@@ -89,11 +93,16 @@ export function Stage(): JSX.Element {
         setLit(null);
         setPhase("answering");
         if (clicked.current.length > 0) return;
+        // What they are saying is meant for another window.
+        if (!document.hasFocus()) {
+          setHearing("stopped");
+          return;
+        }
         setHearing("listening");
         void stageListen().catch(() => setHearing("deaf"));
       }, arrival + 500 + CALL.length * BEAT_MS + 200);
     };
-    void begin().catch(close);
+    void begin().catch(() => close());
 
     return () => {
       disposed = true;
@@ -103,6 +112,23 @@ export function Stage(): JSX.Element {
       document.documentElement.classList.remove("stage-window");
     };
   }, [later, sing]);
+
+  // Switching to another app is leaving: a stage over everything must not argue.
+  const asksForMicrophone = hearing === "listening" && navigator.userAgent.includes("Mac");
+  useEffect(() => {
+    let timer: number | undefined;
+    const onBlur = (): void => {
+      // macOS takes the focus to ask about the microphone.
+      if (asksForMicrophone) return;
+      clearTimeout(timer);
+      timer = window.setTimeout(() => { if (!document.hasFocus()) close(true); }, SETTLE_MS);
+    };
+    window.addEventListener("blur", onBlur);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [asksForMicrophone]);
 
   const click = useCallback((place: number): void => {
     if (answered.current || clicked.current.length >= TUNE_LENGTH) return;
@@ -160,9 +186,9 @@ export function Stage(): JSX.Element {
         </div>
       )}
       {phase === "pointing" && (
-        <button type="button" className="stage-next" autoFocus onClick={close}>Help Hamnava get set up</button>
+        <button type="button" className="stage-next" autoFocus onClick={() => close()}>Help Hamnava get set up</button>
       )}
-      {phase !== "pointing" && <button type="button" className="stage-skip" onClick={close}>Skip to setup</button>}
+      {phase !== "pointing" && <button type="button" className="stage-skip" onClick={() => close()}>Skip to setup</button>}
     </div>
   );
 }

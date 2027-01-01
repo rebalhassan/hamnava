@@ -286,6 +286,7 @@ pub fn run(ipc_trigger: tokio::sync::mpsc::Receiver<()>) -> anyhow::Result<()> {
             bridge::stage_commands::stage_ready,
             bridge::stage_commands::stage_listen,
             bridge::stage_commands::stage_hush,
+            bridge::stage_commands::stage_step_back,
             bridge::stage_commands::stage_close,
             bridge::stage_commands::guide_point,
             bridge::stage_commands::guide_clear,

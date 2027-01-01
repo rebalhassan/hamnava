@@ -23,6 +23,7 @@ const note = (place: number) => fireEvent.click(screen.getByRole("button", { nam
 
 beforeEach(() => {
   vi.useFakeTimers();
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
   localStorage.clear();
   ipc.handlers.clear();
   ipc.invoke.mockReset();
@@ -30,7 +31,29 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.useRealTimers();
+});
+
+it("ends when someone switches to another app, but not for a passing blur", async () => {
+  render(<Stage />);
+  await pass(5000);
+  fireEvent.blur(window);
+  await pass(400);
+  expect(calls("stage_close")).toBe(0);
+  vi.mocked(document.hasFocus).mockReturnValue(false);
+  fireEvent.blur(window);
+  await pass(400);
+  expect(ipc.invoke).toHaveBeenCalledWith("stage_close", { left: true });
+});
+
+it("steps back and keeps the microphone off when it never got the focus", async () => {
+  vi.mocked(document.hasFocus).mockReturnValue(false);
+  render(<Stage />);
+  await pass(8000);
+  expect(calls("stage_step_back")).toBe(1);
+  expect(calls("stage_listen")).toBe(0);
+  expect(screen.getByText("Click any 3 notes.")).toBeTruthy();
 });
 
 it("opens the microphone only after the pet has hummed", async () => {

@@ -7,8 +7,10 @@ export const stageOpen = () => invoke<boolean>("stage_open");
 export const stageReady = () => invoke<{ clock: Area | null }>("stage_ready");
 export const stageListen = () => invoke<void>("stage_listen");
 export const stageHush = () => invoke<void>("stage_hush");
-/** Ends the Duet: the pet comes back and Settings opens. */
-export const stageClose = () => invoke<void>("stage_close");
+/** Stops covering other windows, for when the system gave the stage no focus. */
+export const stageStepBack = () => invoke<void>("stage_step_back");
+/** Ends the Duet: the pet comes back and Settings opens, or waits in the taskbar if someone `left` for another app. */
+export const stageClose = (left = false) => invoke<void>("stage_close", { left });
 /** One microphone reading during the Duet. */
 export interface HumReading { hz: number | null; level: number }
 

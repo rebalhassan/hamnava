@@ -75,14 +75,32 @@ pub async fn stage_hush(window: Window, state: State<'_, StageState>) -> Result<
     Ok(())
 }
 
-/// Ends the stage, which brings the pet back and opens Settings.
+/// Stops the stage from covering other windows when it was given no focus.
 ///
 /// # Errors
 /// Returns [`WindowError::Forbidden`] outside the stage.
 #[command]
-pub async fn stage_close(app: AppHandle, window: Window) -> Result<(), WindowError> {
+pub async fn stage_step_back(app: AppHandle, window: Window) -> Result<(), WindowError> {
     require_window(&window, &[STAGE_LABEL])?;
-    stage::close(&app);
+    if let Err(err) = stage::step_back(&app) {
+        tracing::warn!(%err, "could not move the welcome stage back");
+    }
+    Ok(())
+}
+
+/// Ends the stage, which brings the pet back and opens Settings. With `left`,
+/// someone switched to another app, so Settings waits in the taskbar.
+///
+/// # Errors
+/// Returns [`WindowError::Forbidden`] outside the stage.
+#[command]
+pub async fn stage_close(app: AppHandle, window: Window, left: bool) -> Result<(), WindowError> {
+    require_window(&window, &[STAGE_LABEL])?;
+    if left {
+        stage::leave(&app);
+    } else {
+        stage::close(&app);
+    }
     Ok(())
 }
 

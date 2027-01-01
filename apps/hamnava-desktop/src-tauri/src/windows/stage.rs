@@ -3,7 +3,8 @@
 //!
 //! It is topmost and takes the mouse, so it must never outlive its page: it is
 //! shown only once the page says it is ready, and closed if that never comes.
-//! However it ends, the pet comes back and Settings opens.
+//! However it ends, the pet comes back and Settings opens. Switching to another
+//! app ends it too, and then Settings waits in the taskbar instead.
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -30,6 +31,8 @@ const WINDOW: usize = 1280;
 pub struct StageState {
     watchdog: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     listener: Mutex<Option<Listener>>,
+    /// The stage ended because another app took over, which keeps the focus.
+    left: AtomicBool,
 }
 
 struct Listener {
@@ -226,6 +229,14 @@ pub fn ready(app: &AppHandle) -> tauri::Result<StageScene> {
     })
 }
 
+/// Ends the stage because someone switched to another app, which keeps the focus.
+pub fn leave(app: &AppHandle) {
+    app.state::<StageState>()
+        .left
+        .store(true, Ordering::Release);
+    close(app);
+}
+
 /// Ends the stage.
 pub fn close(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(STAGE_LABEL) {
@@ -233,6 +244,19 @@ pub fn close(app: &AppHandle) {
             tracing::warn!(%err, "could not close the welcome stage");
         }
     }
+}
+
+/// Lets other windows cover the stage and puts it in the taskbar, for when the
+/// system gave it no focus: someone is busy in another app.
+///
+/// # Errors
+/// Returns Tauri's error if the window can't be changed.
+pub fn step_back(app: &AppHandle) -> tauri::Result<()> {
+    let window = app
+        .get_webview_window(STAGE_LABEL)
+        .ok_or(tauri::Error::WindowNotFound)?;
+    window.set_always_on_top(false)?;
+    window.set_skip_taskbar(false)
 }
 
 /// Every ending comes through here: finished, skipped, closed or never loaded.
@@ -248,7 +272,12 @@ fn ended(app: &AppHandle) {
     }
     // Absent only while the app is quitting.
     if app.get_webview_window("settings").is_some() {
-        if let Err(err) = super::settings::get_or_create_settings_window(app) {
+        let opened = if state.left.swap(false, Ordering::AcqRel) {
+            super::settings::show_in_taskbar(app)
+        } else {
+            super::settings::get_or_create_settings_window(app).map(drop)
+        };
+        if let Err(err) = opened {
             tracing::warn!(%err, "could not open Settings after the welcome");
         }
     }
