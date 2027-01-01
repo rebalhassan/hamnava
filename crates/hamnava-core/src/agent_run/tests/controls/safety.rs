@@ -536,6 +536,21 @@ async fn taking_the_mouse_while_an_action_is_tried_stops_what_follows() {
 }
 
 #[tokio::test]
+async fn taking_the_mouse_during_an_action_that_works_stops_the_next_one() {
+    let mut fake = FakeControls::of(app());
+    fake.hand = Some(Arc::new(Mutex::new((10.0, 10.0))));
+    fake.grab_at_act = true;
+    let run = steps(
+        fake,
+        vec![use_control("Save", "press"), use_control("Cancel", "press")],
+    )
+    .await;
+    // What was done is still told as it is.
+    assert_eq!(run.outcome(0), "executed: sent: pressed #2");
+    assert_eq!(run.acts(), ["act:editor:Press:Save:None"]);
+}
+
+#[tokio::test]
 async fn taking_the_mouse_stops_a_window_command() {
     // Also when the lookup is over before the mouse is looked at again.
     for ends_with_grab in [false, true] {

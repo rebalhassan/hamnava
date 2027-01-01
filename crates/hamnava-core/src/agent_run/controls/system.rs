@@ -32,7 +32,7 @@ impl Actuator {
         let window = self.unless_taken(find).await?;
         // The guard comes last, right before the command.
         self.safety.guard_control(call, window.as_deref()).await?;
-        let outcome = match system.run(parsed, window.as_deref()).await {
+        let outcome = match self.watched(system.run(parsed, window.as_deref())).await {
             Ok(ActOutcome::Confirmed) => "confirmed",
             Ok(ActOutcome::Sent) => "sent",
             Ok(ActOutcome::Unsupported) => {

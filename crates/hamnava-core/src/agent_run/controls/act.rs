@@ -136,7 +136,7 @@ impl Actuator {
         let used = if aim.is_line() {
             ActOutcome::Unsupported
         } else {
-            controls.act(&aim, verb(action), text).await?
+            self.watched(controls.act(&aim, verb(action), text)).await?
         };
         let done = match used {
             ActOutcome::Unsupported => {
@@ -205,7 +205,9 @@ impl Actuator {
             .guard_control(&focus, Some(&aim.window.id))
             .await
             .map_err(not_typed)?;
-        let focused = controls.act(aim, ControlVerb::Focus, None).await;
+        let focused = self
+            .watched(controls.act(aim, ControlVerb::Focus, None))
+            .await;
         if focused.map_err(not_typed)? != ActOutcome::Confirmed {
             return Err(not_typed("it may not have the keyboard.".into()));
         }
@@ -325,14 +327,27 @@ impl Actuator {
 
     /// Refuses to go on once the user took the mouse, and stops the run.
     pub(super) async fn check_mouse(&self) -> Result<(), String> {
-        let Some(reason) = super::super::interference(self.pointer.as_deref()).await else {
-            return Ok(());
-        };
-        let refused = format!("not run: {reason}");
-        if let Ok(mut taken) = self.taken.lock() {
-            *taken = Some(reason);
+        let now = super::super::interference(self.pointer.as_deref()).await;
+        let mut taken = self.taken.lock().map_err(|_| "mouse state unavailable")?;
+        if taken.is_none() {
+            *taken = now;
         }
-        Err(refused)
+        taken
+            .as_ref()
+            .map_or(Ok(()), |reason| Err(format!("not run: {reason}")))
+    }
+
+    /// Does `work`, which can change something and so is never broken off.
+    /// When the user takes the mouse meanwhile, whatever comes next is stopped.
+    pub(super) async fn watched<T>(&self, work: impl std::future::Future<Output = T>) -> T {
+        tokio::pin!(work);
+        loop {
+            tokio::select! {
+                done = &mut work => return done,
+                // It is kept in `taken`, and the next check finds it there.
+                () = tokio::time::sleep(MOUSE_LOOK) => drop(self.check_mouse().await),
+            }
+        }
     }
 
     /// Does `work`, which changes nothing, until the user takes the mouse.
