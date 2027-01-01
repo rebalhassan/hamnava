@@ -136,7 +136,7 @@ fn control_schemas() -> Vec<ToolSchema> {
         ),
         with_required(
             "wait_for",
-            "Wait until a control of the front window reaches a state, for example after a step that opens a dialog. target is its number or its exact visible name and kind. text is only for the state has_text, which needs it. timeout_ms is 3000 if you leave it out. Example: target \"Save as dialog\", state \"appears\".",
+            "Wait until a control of the front window reaches a state, for example after a step that opens a dialog. target is its number (\"#63\") or its exact visible name and kind. text is only for the state has_text, which needs it. timeout_ms is 3000 if you leave it out. Example: target \"Save as dialog\", state \"appears\".",
             json!({
                 "target": target,
                 "state": {"type":"string","enum":["appears","gone","enabled","checked","unchecked","has_text"]},

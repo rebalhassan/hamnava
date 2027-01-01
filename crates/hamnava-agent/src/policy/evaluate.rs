@@ -280,16 +280,17 @@ fn is_invisible(c: char) -> bool {
         )
 }
 
-/// A control's visible name on one short line; a number means nothing to
-/// the user.
+/// A control's visible name on one short line. A control number like `#63`
+/// means nothing to the user; a bare `7` is a name, as on a calculator.
 fn control_name(target: &str) -> String {
     let words = target
         .split_whitespace()
         .map(|word| word.chars().filter(|c| !is_invisible(*c)).collect())
         .filter(|word: &String| !word.is_empty());
     let name = words.collect::<Vec<_>>().join(" ");
-    let digits = name.strip_prefix('#').unwrap_or(&name);
-    let is_number = !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit());
+    let is_number = name
+        .strip_prefix('#')
+        .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()));
     if name.is_empty() || is_number {
         return "a control".into();
     }
