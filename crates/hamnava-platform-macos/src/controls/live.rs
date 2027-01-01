@@ -120,7 +120,48 @@ async fn live_leaves_fields_of_a_page_to_typing() {
     }
 }
 
-/// Does `verb` to the first control that `is_it` finds, and says how it ended.
+/// The first control that `is_it` finds. As the core does, it reads once more when
+/// the first read was not complete.
+async fn target(
+    controls: &MacControls,
+    window_id: &str,
+    is_it: impl Fn(&ControlNode) -> bool,
+) -> ControlTarget {
+    for _ in 0..2 {
+        let read = controls.read(window_id).await.unwrap();
+        if let Some(node) = read.nodes.iter().find(|node| is_it(node)) {
+            return ControlTarget {
+                window_id: window_id.to_owned(),
+                key: node.key.clone(),
+                role: node.role,
+                name: node.name.clone(),
+            };
+        }
+        report("the control to use is not in", &read);
+        let entries = read.nodes.iter().filter(|node| node.name.contains(" > "));
+        println!("menu entries in it: {}", entries.count());
+        if !read.truncated {
+            break;
+        }
+    }
+    panic!("the control to use was not read");
+}
+
+/// Does `verb` to a control, and says how it ended.
+async fn act_on(
+    controls: &MacControls,
+    target: &ControlTarget,
+    verb: ControlVerb,
+    text: Option<&str>,
+) -> ActOutcome {
+    let started = std::time::Instant::now();
+    let outcome = controls.act(target, verb, text).await.unwrap();
+    let ms = started.elapsed().as_millis();
+    println!("{:?} {verb:?}: {outcome:?} in {ms} ms", target.role);
+    outcome
+}
+
+/// Both of these, one after the other.
 async fn act(
     controls: &MacControls,
     window_id: &str,
@@ -128,20 +169,8 @@ async fn act(
     verb: ControlVerb,
     text: Option<&str>,
 ) -> ActOutcome {
-    let read = controls.read(window_id).await.unwrap();
-    let node = read.nodes.iter().find(|node| is_it(node));
-    let node = node.expect("the control to use was not read");
-    let target = ControlTarget {
-        window_id: window_id.to_owned(),
-        key: node.key.clone(),
-        role: node.role,
-        name: node.name.clone(),
-    };
-    let started = std::time::Instant::now();
-    let outcome = controls.act(&target, verb, text).await.unwrap();
-    let ms = started.elapsed().as_millis();
-    println!("{:?} {verb:?}: {outcome:?} in {ms} ms", node.role);
-    outcome
+    let target = target(controls, window_id, is_it).await;
+    act_on(controls, &target, verb, text).await
 }
 
 fn can(role: ControlRole, verb: ControlVerb) -> impl Fn(&ControlNode) -> bool {
@@ -204,16 +233,54 @@ async fn live_ci_uses_every_kind_of_control() {
 }
 
 #[tokio::test]
+#[ignore = "live: opens a window of its own"]
+async fn live_ci_selecting_a_row_lets_go_of_the_other() {
+    let form = Form::open();
+    let (controls, id) = (MacControls::new(), form.id());
+    for name in ["Alpha", "Beta"] {
+        let row = named(ControlRole::ListItem, name);
+        let selected = act(&controls, &id, row, ControlVerb::Select, None).await;
+        assert_eq!(selected, ActOutcome::Confirmed, "{name}");
+    }
+    let read = controls.read(&id).await.unwrap();
+    let state = |name| {
+        let is_it = named(ControlRole::ListItem, name);
+        read.nodes.iter().find(|node| is_it(node)).unwrap().checked
+    };
+    assert_eq!((state("Alpha"), state("Beta")), (Some(false), Some(true)));
+}
+
+#[tokio::test]
+#[ignore = "live: opens a window of its own"]
+async fn live_ci_an_app_notices_a_direct_fill() {
+    let form = Form::open();
+    let (controls, id) = (MacControls::new(), form.id());
+    let field = can(ControlRole::Edit, ControlVerb::Fill);
+    let filled = act(&controls, &id, field, ControlVerb::Fill, Some("new")).await;
+    assert_eq!(filled, ActOutcome::Confirmed);
+    // The field's own handler counts in the window's title.
+    let noticed = wait(|| {
+        let windows = form.windows();
+        let mut titles = windows.iter().map(|window| &window.title);
+        titles
+            .any(|title| title.contains("changed 1"))
+            .then_some(())
+    });
+    assert!(noticed.is_some(), "the app was not told of the new text");
+}
+
+#[tokio::test]
 #[ignore = "live: opens a TextEdit window of its own; macOS in English"]
 async fn live_ci_presses_a_closed_menu_entry() {
     let window = TextEdit::open();
-    // The entry works on the app's front window, which has to be the test's own.
-    let front = on_screen().unwrap().into_iter().next();
-    let front = front.map(|front| format!("{}:{}", front.pid, front.number));
-    assert!(front == Some(window.id()), "another window is in front");
     let entry = named(ControlRole::MenuItem, "Window > Minimize");
     let controls = MacControls::new();
-    let pressed = act(&controls, &window.id(), entry, ControlVerb::Press, None).await;
+    let entry = target(&controls, &window.id(), entry).await;
+    // The entry works on the app's front window, which has to be the test's own.
+    let front = on_screen().unwrap().into_iter().next();
+    let front = front.map(|front| front.id());
+    assert!(front == Some(window.id()), "another window is in front");
+    let pressed = act_on(&controls, &entry, ControlVerb::Press, None).await;
     assert_eq!(pressed, ActOutcome::Sent);
     assert!(wait(|| window.frame().is_none().then_some(())).is_some());
 }

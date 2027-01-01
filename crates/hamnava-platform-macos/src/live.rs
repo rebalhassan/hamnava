@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use accessibility_sys::{kAXPressAction, kAXRoleAttribute, kAXTitleAttribute, kAXWindowsAttribute};
@@ -48,7 +49,9 @@ fn close(window: &Element) {
     if has_tabs(window) {
         println!("a window of this test may hold other tabs and was left open");
     } else if let Ok(Some(close)) = window.element("AXCloseButton") {
-        let _ = close.perform(kAXPressAction);
+        if close.perform(kAXPressAction).is_err() {
+            println!("the press on the close button had no clear result");
+        }
     }
 }
 
@@ -67,7 +70,10 @@ impl TextEdit {
     }
 
     pub fn open_with(text: &str) -> Self {
-        let name = format!("hamnava-live-{}", std::process::id());
+        // Each one its own, so that a window that stays open is not taken for it.
+        static OPENED: AtomicU32 = AtomicU32::new(0);
+        let number = OPENED.fetch_add(1, Ordering::Relaxed);
+        let name = format!("hamnava-live-{}-{number:03}", std::process::id());
         // Made first, so that a test that fails from here on still cleans up.
         let mut this = Self {
             file: std::env::temp_dir().join(format!("{name}.txt")),
@@ -144,8 +150,15 @@ impl TextEdit {
 
 impl Drop for TextEdit {
     fn drop(&mut self) {
-        self.elements().iter().for_each(close);
-        let _ = wait(|| self.elements().is_empty().then_some(()));
+        let started = Instant::now();
+        let own = self.elements();
+        own.iter().for_each(close);
+        let closed = wait(|| self.elements().is_empty().then_some(())).is_some();
+        println!(
+            "TextEdit windows to close: {}, closed: {closed}, after {} ms",
+            own.len(),
+            started.elapsed().as_millis()
+        );
         if !self.was_running {
             quit(TEXT_EDIT);
         }
@@ -226,24 +239,37 @@ function run(args) {
     const app = $.NSApplication.sharedApplication;
     app.setActivationPolicy($.NSApplicationActivationPolicyRegular);
     const window = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
-        $.NSMakeRect(0, 0, 320, 200), 3, $.NSBackingStoreBuffered, false);
+        $.NSMakeRect(0, 0, 320, 300), 3, $.NSBackingStoreBuffered, false);
     const add = (view, x, y, w, h) => {
         view.frame = $.NSMakeRect(x, y, w, h);
         window.contentView.addSubview(view);
         return view;
     };
-    let asked = 0;
+    let [asked, changed] = [0, 0];
+    const count = () => {
+        window.title = title + ' changed ' + changed + ' asked ' + asked;
+    };
+    const rows = ['Alpha', 'Beta'];
     ObjC.registerSubclass({
         name: 'HamnavaAsker',
         methods: {
             'ask:': { types: ['void', ['id']], implementation: () => {
                 asked += 1;
-                window.title = title + ' asked ' + asked;
+                count();
                 const alert = $.NSAlert.alloc.init;
                 alert.messageText = $('Test');
                 alert.runModal;
             } },
             'pick:': { types: ['void', ['id']], implementation: () => {} },
+            'controlTextDidChange:': { types: ['void', ['id']], implementation: () => {
+                changed += 1;
+                count();
+            } },
+            'numberOfRowsInTableView:': { types: ['long', ['id']], implementation: () => rows.length },
+            'tableView:objectValueForTableColumn:row:': {
+                types: ['id', ['id', 'id', 'long']],
+                implementation: (table, column, row) => $(rows[row]),
+            },
         },
     });
     const asker = $.HamnavaAsker.alloc.init;
@@ -255,7 +281,16 @@ function run(args) {
     const list = add($.NSPopUpButton.alloc.init, 20, 55, 120, 26);
     list.addItemWithTitle($('First'));
     list.addItemWithTitle($('Second'));
-    add($.NSTextField.textFieldWithString($('old')), 20, 20, 200, 24);
+    add($.NSTextField.textFieldWithString($('old')), 20, 20, 200, 24).delegate = asker;
+    const table = $.NSTableView.alloc.initWithFrame($.NSMakeRect(0, 0, 200, 80));
+    const column = $.NSTableColumn.alloc.initWithIdentifier($('item'));
+    column.width = 180;
+    column.editable = false;
+    table.addTableColumn(column);
+    table.dataSource = asker;
+    const scroll = add($.NSScrollView.alloc.init, 20, 190, 220, 100);
+    scroll.documentView = table;
+    table.reloadData;
     window.title = title;
     window.level = Number(level);
     window.ignoresMouseEvents = through === 'yes';
