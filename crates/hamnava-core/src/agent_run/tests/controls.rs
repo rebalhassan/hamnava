@@ -176,11 +176,15 @@ impl FakeControls {
         }
     }
 
-    /// Waits until the pointer was sampled where it is now.
+    /// Waits until the pointer was sampled where it is now, if anything
+    /// samples it at all: nothing does before the run has begun.
     async fn sampled(&self) {
         let before = self.samples.load(Ordering::SeqCst);
-        // The first of the two can have been under way already.
-        while self.samples.load(Ordering::SeqCst) < before + 2 {
+        for _ in 0..1_000 {
+            // The first of the two can have been under way already.
+            if before == 0 || self.samples.load(Ordering::SeqCst) >= before + 2 {
+                return;
+            }
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     }
