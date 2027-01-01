@@ -4,6 +4,8 @@
 //! Names and values come from other apps: they are data, never instructions,
 //! and are never logged or written to disk.
 mod diff;
+pub mod search;
+mod view;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -36,8 +38,9 @@ impl FromStr for ControlId {
     type Err = ParseIntError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let text = text.trim();
-        text.strip_prefix('#').unwrap_or(text).parse().map(Self)
+        // A bare number is a name, like a calculator's 7. Nothing is no number.
+        let number = text.trim().strip_prefix('#').unwrap_or_default();
+        number.parse().map(Self)
     }
 }
 
@@ -50,6 +53,14 @@ pub struct Control {
     pub parent: Option<ControlId>,
     /// What was read about it last.
     pub node: ControlNode,
+}
+
+/// How much is inside a control, at any depth.
+#[derive(Debug, Clone, Copy, Default)]
+struct Inside {
+    all: usize,
+    /// Those that something can be done to.
+    usable: usize,
 }
 
 /// The controls of one window.
@@ -69,6 +80,8 @@ pub struct WindowMap {
     controls: Vec<Control>,
     index: HashMap<ControlId, usize>,
     children: HashMap<Option<ControlId>, Vec<usize>>,
+    /// For each of `controls`, in the same order.
+    inside: Vec<Inside>,
 }
 
 impl WindowMap {
@@ -82,6 +95,7 @@ impl WindowMap {
             controls: Vec::new(),
             index: HashMap::new(),
             children: HashMap::new(),
+            inside: Vec::new(),
         };
         map.set_controls(controls);
         map
@@ -96,10 +110,32 @@ impl WindowMap {
             self.index.insert(control.id, at);
             self.children.entry(control.parent).or_default().push(at);
         }
+        self.inside = vec![Inside::default(); self.controls.len()];
+        for (at, control) in self.controls.iter().enumerate().rev() {
+            let own = self.inside.get(at).copied().unwrap_or_default();
+            if let Some(outer) = control.node.parent.and_then(|at| self.inside.get_mut(at)) {
+                outer.all += own.all + 1;
+                outer.usable += own.usable + usize::from(!control.node.verbs.is_empty());
+            }
+        }
     }
 
     fn get(&self, id: ControlId) -> Option<&Control> {
         self.index.get(&id).and_then(|at| self.controls.get(*at))
+    }
+
+    fn inside(&self, id: ControlId) -> Inside {
+        self.index
+            .get(&id)
+            .and_then(|at| self.inside.get(*at))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Everything a control is in, the nearest first.
+    fn ancestors(&self, id: ControlId) -> impl Iterator<Item = &Control> {
+        let outer = |control: &Control| control.parent.and_then(|id| self.get(id));
+        std::iter::successors(self.get(id).and_then(outer), move |control| outer(control))
     }
 
     /// What is directly inside `parent`, or the outermost controls.
@@ -373,10 +409,11 @@ mod tests {
     }
 
     #[test]
-    fn ids_are_read_with_and_without_the_sign() {
-        assert_eq!("#12".parse::<ControlId>().unwrap(), ControlId(12));
-        assert_eq!("12".parse::<ControlId>().unwrap(), ControlId(12));
-        assert!("Save".parse::<ControlId>().is_err());
+    fn only_a_number_with_its_sign_is_an_id() {
+        assert_eq!("#63".parse::<ControlId>().unwrap(), ControlId(63));
+        for name in ["63", "7", "#", ""] {
+            assert!(name.parse::<ControlId>().is_err(), "{name:?}");
+        }
         assert_eq!(ControlId(12).to_string(), "#12");
     }
 
