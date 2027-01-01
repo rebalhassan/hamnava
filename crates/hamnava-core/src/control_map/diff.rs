@@ -326,6 +326,8 @@ struct Tree<'src> {
     /// A fingerprint of the names inside, in order.
     names: Vec<Option<u64>>,
     first_text: Vec<Option<usize>>,
+    /// What names each control if it is an entry without a name.
+    entry_label: Vec<Option<usize>>,
     is_entry: Vec<bool>,
     /// Entries of lists, and each of several equals. Apps use these again for
     /// something else, so their identity says little.
@@ -440,6 +442,7 @@ impl<'src> Tree<'src> {
             values,
             names: names_inside(&nodes, &outer, hasher),
             first_text: first_texts(nodes.iter().copied(), &outer),
+            entry_label: entry_labels(nodes.iter().copied(), &outer),
             nodes,
             outer,
             inner,
@@ -474,9 +477,16 @@ impl<'src> Tree<'src> {
         name.filter(|name| !is_blank(name))
     }
 
-    /// What people call it: its name, or the first text in it.
+    /// What people call it: its name, or the first text in it. An entry of a
+    /// list can also go by a cell in it.
     fn label(&self, at: usize) -> Option<&'src str> {
-        self.name(at).or_else(|| self.text(at))
+        self.name(at).or_else(|| {
+            if self.is_entry(at) {
+                self.name(self.entry_label.get(at).copied().flatten()?)
+            } else {
+                self.text(at)
+            }
+        })
     }
 
     /// The first text that is in a control, or is the control.
@@ -669,9 +679,61 @@ fn entries(nodes: &[&ControlNode], outer: &[Option<usize>], inner: &[Vec<usize>]
         .collect()
 }
 
+/// For each control what names it if it is an entry of a list without a name:
+/// the first text in it, or the first cell with a name where that comes before.
+///
+/// Chromium reports rows and cells of a web table both as entries. The row has
+/// no name, a cell is named from what is in it, and its text may be missing.
+/// A cell that only holds a button, such as "Delete", is the same in every
+/// row, so it names the row only if nothing else does.
+pub fn entry_labels<'src>(
+    nodes: impl DoubleEndedIterator<Item = &'src ControlNode> + ExactSizeIterator,
+    outer: &[Option<usize>],
+) -> Vec<Option<usize>> {
+    /// What was found inside a control so far.
+    #[derive(Clone, Copy, Default)]
+    struct Found {
+        name: Option<usize>,
+        of_button: Option<usize>,
+        has_button: bool,
+    }
+    let mut found = vec![Found::default(); nodes.len()];
+    for (at, node) in nodes.enumerate().rev() {
+        let mut own = found.get(at).copied().unwrap_or_default();
+        if !is_blank(&node.name) {
+            match node.role {
+                ControlRole::Text => own.name = Some(at),
+                ControlRole::ListItem | ControlRole::TreeItem if own.name.is_none() => {
+                    if own.has_button {
+                        own.of_button = Some(at);
+                    } else {
+                        own.name = Some(at);
+                    }
+                }
+                _ => {}
+            }
+        }
+        own.has_button |= matches!(
+            node.role,
+            ControlRole::Button | ControlRole::CheckBox | ControlRole::Radio
+        );
+        // Earlier ones come later here and take the place.
+        let around = outer.get(at).copied().flatten();
+        if let Some(around) = around.and_then(|around| found.get_mut(around)) {
+            around.name = own.name.or(around.name);
+            around.of_button = own.of_button.or(around.of_button);
+            around.has_button |= own.has_button;
+        }
+    }
+    found
+        .into_iter()
+        .map(|found| found.name.or(found.of_button))
+        .collect()
+}
+
 /// For each control the first text with something in it inside. Every control
 /// comes after the one it is in.
-pub fn first_texts<'src>(
+fn first_texts<'src>(
     nodes: impl DoubleEndedIterator<Item = &'src ControlNode> + ExactSizeIterator,
     outer: &[Option<usize>],
 ) -> Vec<Option<usize>> {
@@ -970,9 +1032,12 @@ impl<'src> Matcher<'src> {
             let all = checked.iter().filter_map(|(.., agreement)| *agreement);
             all.filter(|agreement| what.contains(agreement)).count()
         };
-        let changed = count(&[Agreement::OneValue, Agreement::Different]);
+        // Another name in one of several rows with the same label can be
+        // another row, so only a value can have been typed.
+        let other = count(&[Agreement::Different]);
+        let changed = count(&[Agreement::OneValue]) + other;
         let all_kept = kept.len() == members.len() && members.len() == equals.len();
-        let typed = all_kept && changed == 1 && count(&[Agreement::Unknown]) == 0;
+        let typed = all_kept && changed == 1 && other == 0 && count(&[Agreement::Unknown]) == 0;
         for (at, index, agreement) in checked {
             if changed == 0 || typed || matches!(agreement, None | Some(Agreement::Same)) {
                 self.claim(at, index);
@@ -2139,5 +2204,122 @@ mod tests {
                 proptest::prop_assert_eq!(ids(&both), ids(&full));
             }
         }
+    }
+
+    /// The ids of each row of a table, with everything in it.
+    fn rows_of(map: &ControlMap) -> Vec<Vec<ControlId>> {
+        let inside = |id| map.children(Some(id)).into_iter().map(|c| c.id);
+        inside(id(2))
+            .map(|row| {
+                let cells = inside(row).flat_map(|cell| std::iter::once(cell).chain(inside(cell)));
+                std::iter::once(row).chain(cells).collect()
+            })
+            .collect()
+    }
+
+    /// The names of the cells in each row.
+    type Rows<'src> = &'src [&'src [&'src str]];
+
+    fn table(rows: Rows<'_>) -> hamnava_platform::WindowControls {
+        window("1", crate::control_map::fixtures::web_table(rows))
+    }
+
+    #[test]
+    fn a_table_row_that_shows_someone_else_is_new_with_all_its_cells() {
+        let cases: [(Rows<'_>, Rows<'_>); 6] = [
+            (&[&["Anna", "[Delete]"]], &[&["Ben", "[Delete]"]]),
+            (
+                &[&["Anna", "[Delete]"], &["Cleo", "[Delete]"]],
+                &[&["Ben", "[Delete]"], &["Cleo", "[Delete]"]],
+            ),
+            // The first cell is a button, the same in every row.
+            (&[&["[Delete]", "Anna"]], &[&["[Delete]", "Ben"]]),
+            (
+                &[&["[Delete]", "Anna"], &["[Delete]", "Cleo"]],
+                &[&["[Delete]", "Ben"], &["[Delete]", "Cleo"]],
+            ),
+            // Both rows are called the same.
+            (
+                &[
+                    &["Member", "Anna", "[Delete]"],
+                    &["Member", "Cleo", "[Delete]"],
+                ],
+                &[
+                    &["Member", "Ben", "[Delete]"],
+                    &["Member", "Cleo", "[Delete]"],
+                ],
+            ),
+            (
+                &[&["", "Anna", "[Delete]"], &["", "Cleo", "[Delete]"]],
+                &[&["", "Ben", "[Delete]"], &["", "Cleo", "[Delete]"]],
+            ),
+        ];
+        for (before, after) in cases {
+            // The window, and only the table.
+            for whole in [true, false] {
+                let mut map = ControlMap::new();
+                map.apply(table(before));
+                let old = rows_of(&map);
+                if whole {
+                    map.apply(table(after));
+                } else {
+                    map.apply_part(id(2), window("1", part(&table(after).nodes, 1)));
+                }
+                let new = rows_of(&map);
+                assert!(
+                    new[0].iter().all(|id| !old[0].contains(id)),
+                    "{before:?} {whole}"
+                );
+                assert_eq!(new[1..], old[1..], "{before:?} {whole}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_part_read_in_a_table_row_is_ignored() {
+        let before = table(&[&["Anna", "[Delete]"], &["Cleo", "[Delete]"]]);
+        let after = table(&[&["Ben", "[Delete]"], &["Cleo", "[Delete]"]]);
+        // The row, its name, the cell of the button and the button.
+        for at in 2..6 {
+            let mut now = part(&after.nodes, at);
+            now[0].bounds.y = 500;
+            let mut map = ControlMap::new();
+            map.apply(before.clone());
+            let start = id(u32::try_from(at).unwrap() + 1);
+            assert_eq!(map.apply_part(start, window("1", now)), Diff::default());
+            assert_eq!(map.get(start).unwrap().node.bounds.y, 0);
+        }
+    }
+
+    #[test]
+    fn a_changed_cell_that_does_not_name_the_row_renews_only_itself() {
+        let read = |times: [&str; 2]| {
+            table(&[
+                &["Anna", times[0], "[Delete]"],
+                &["Ben", times[1], "[Delete]"],
+            ])
+        };
+        let mut map = ControlMap::new();
+        map.apply(read(["1 min", "2 min"]));
+        let diff = map.apply(read(["2 min", "3 min"]));
+        assert_eq!((diff.added.len(), diff.removed.len()), (2, 2));
+        let gone: Vec<ControlId> = diff.removed.iter().map(|gone| gone.id).collect();
+        assert_eq!(gone, vec![id(5), id(10)]);
+    }
+
+    #[test]
+    fn a_time_with_a_text_of_its_own_does_not_name_the_row() {
+        let read = |name: &str, time: &str| {
+            let mut nodes = crate::control_map::fixtures::web_table(&[&[name, time, "[Delete]"]]);
+            nodes.push(node(900, Some(4), ControlRole::Text, time));
+            window("1", nodes)
+        };
+        let mut map = ControlMap::new();
+        map.apply(read("Anna", "1 min"));
+        map.apply(read("Anna", "2 min"));
+        assert!(map.get(id(3)).is_some(), "the row");
+        assert!(map.get(id(7)).is_some(), "its button");
+        map.apply(read("Ben", "2 min"));
+        assert!(map.get(id(3)).is_none() && map.get(id(7)).is_none());
     }
 }

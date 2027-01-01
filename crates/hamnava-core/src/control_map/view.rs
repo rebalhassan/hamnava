@@ -454,7 +454,7 @@ impl WindowMap {
             }
             // An entry without a name goes by its first text.
             let label = self
-                .first_text(control)
+                .entry_label(control)
                 .filter(|_| (named || is_entry(control)) && is_nameless(control));
             let named = named || (label.is_some() && self.inside(control.id).shown > 0);
             if !self.is_root(control) && (named || has_verb(control) || tells(control)) {
@@ -475,7 +475,7 @@ impl WindowMap {
     }
 
     fn has_label(&self, control: &Control) -> bool {
-        !is_nameless(control) || self.first_text(control).is_some()
+        !is_nameless(control) || self.entry_label(control).is_some()
     }
 
     /// What to show next of what is directly inside a control, the first one
@@ -1319,6 +1319,19 @@ Other parts: #3 menu bar (5), #4 toolbar "Tabs" (4), #9 status bar (6)"#
         assert!(text(nodes.clone()).ends_with(ending));
         nodes[7].verbs = vec![ControlVerb::Focus];
         assert!(text(nodes).ends_with("\nOther parts: #5 toolbar \"View\" (2)"));
+    }
+
+    #[test]
+    fn a_table_row_is_shown_by_its_first_cell() {
+        let rows: [&[&str]; 2] = [&["Anna", "[Delete]"], &["Ben", "[Delete]"]];
+        let map = map(crate::control_map::fixtures::web_table(&rows));
+        let text = map.part(Some(ControlId(2)), "").unwrap();
+        assert!(
+            text.contains(
+                "\n  #3 list item \"Anna\"\n  #6 button \"Delete\" [press]\n  #7 list item \"Ben\"\n"
+            ),
+            "{text}"
+        );
     }
 
     fn any_window() -> impl Strategy<Value = Vec<ControlNode>> {

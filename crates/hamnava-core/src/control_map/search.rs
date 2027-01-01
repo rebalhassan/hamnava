@@ -157,7 +157,7 @@ impl ControlMap {
                     return None;
                 }
                 if is_nameless(outer) && is_entry(outer) {
-                    let text = window.first_text(outer).filter(|text| text.id != id)?;
+                    let text = window.entry_label(outer).filter(|text| text.id != id)?;
                     let kind = role_name(outer.node.role);
                     return Some(format!("{kind} \"{}\"", clean(&text.node.name)));
                 }
@@ -534,5 +534,20 @@ mod tests {
             node(4, Some(2), ControlRole::ListItem, "Docs"),
         ]);
         assert!(matches!(map.resolve("Docs"), Match::Many(all) if all.len() == 2));
+    }
+
+    #[test]
+    fn a_table_row_is_called_by_its_first_cell_with_a_name_in_it() {
+        for cells in [["Anna", "[Delete]"], ["[Delete]", "Anna"]] {
+            let map = map(crate::control_map::fixtures::web_table(&[
+                &cells,
+                &["Ben", "[Delete]"],
+            ]));
+            let found = map.find("delete button");
+            for name in ["Anna", "Ben"] {
+                let line = format!("button \"Delete\" [press] in list item \"{name}\"");
+                assert!(found.contains(&line), "{found}");
+            }
+        }
     }
 }
