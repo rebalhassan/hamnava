@@ -21,45 +21,15 @@ use accessibility_sys::{
 use core_foundation::array::{CFArray, CFArrayRef};
 use core_foundation::base::{CFHash, CFNullGetTypeID, CFType, CFTypeRef, TCFType};
 use core_foundation::boolean::CFBoolean;
+use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
 use hamnava_platform::PlatformError;
 
+use crate::frame::Frame;
 use crate::permissions::{denied, granted, Permission};
 
-/// How long one call may wait for the other app, in seconds.
-const MESSAGING_TIMEOUT: f32 = 0.25;
-
-/// A rectangle in points, origin at the main display's top-left.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Frame {
-    pub x: f64,
-    pub y: f64,
-    pub w: f64,
-    pub h: f64,
-}
-
-impl Frame {
-    /// Whether the point is inside; the right and bottom edges are not.
-    pub fn contains(&self, x: f64, y: f64) -> bool {
-        x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
-    }
-
-    /// The middle point.
-    pub fn center(&self) -> (f64, f64) {
-        (self.x + self.w / 2.0, self.y + self.h / 2.0)
-    }
-
-    /// The shared part; it has no positive size when there is none.
-    pub fn intersect(&self, other: &Self) -> Self {
-        let (x, y) = (self.x.max(other.x), self.y.max(other.y));
-        Self {
-            x,
-            y,
-            w: (self.x + self.w).min(other.x + other.w) - x,
-            h: (self.y + self.h).min(other.y + other.h) - y,
-        }
-    }
-}
+/// How long one call may wait for the other app.
+pub const MESSAGING_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// One attribute of a bulk read.
 #[derive(Debug)]
@@ -79,6 +49,25 @@ impl Attribute {
             Self::Present(value) => Some(value),
             Self::Absent | Self::Failed => None,
         }
+    }
+
+    /// The value, if it is a text.
+    pub fn text(&self) -> Option<String> {
+        self.value().and_then(text)
+    }
+
+    /// The value, if it is a number or a yes or no, which count as 1 and 0.
+    pub fn number(&self) -> Option<f64> {
+        let value = self.value()?;
+        value
+            .downcast::<CFBoolean>()
+            .map(|on| f64::from(u8::from(bool::from(on))))
+            .or_else(|| value.downcast::<CFNumber>()?.to_f64())
+    }
+
+    /// The value, if it is a yes or no.
+    pub fn flag(&self) -> Option<bool> {
+        self.number().map(|number| number != 0.0)
     }
 }
 
@@ -163,7 +152,9 @@ impl Element {
         }
         let element = Self { raw, deadline };
         // SAFETY: a live element whose type was checked above.
-        check(unsafe { AXUIElementSetMessagingTimeout(element.as_ref(), MESSAGING_TIMEOUT) })?;
+        check(unsafe {
+            AXUIElementSetMessagingTimeout(element.as_ref(), MESSAGING_TIMEOUT.as_secs_f32())
+        })?;
         Ok(element)
     }
 
@@ -300,17 +291,21 @@ impl Element {
         let [role, title, description, position, size, children] = values.as_slice() else {
             return Err(unexpected());
         };
-        let text_of = |attribute: &Attribute| attribute.value().and_then(text);
         Ok(Node {
-            role: text_of(role),
-            title: text_of(title),
-            description: text_of(description),
+            role: role.text(),
+            title: title.text(),
+            description: description.text(),
             frame: frame(position.value(), size.value()),
-            children: children
-                .value()
-                .map(|value| elements(value, self.deadline))
-                .unwrap_or_default(),
+            children: self.listed_in(children),
         })
+    }
+
+    /// The elements that an attribute of this one lists.
+    pub fn listed_in(&self, attribute: &Attribute) -> Vec<Self> {
+        attribute
+            .value()
+            .map(|value| elements(value, self.deadline))
+            .unwrap_or_default()
     }
 
     /// This app's element at a position in points.
@@ -403,6 +398,11 @@ impl Element {
         // SAFETY: a live element, whose type was checked when it was adopted.
         check(unsafe { AXUIElementSetMessagingTimeout(element.as_ref(), timeout.as_secs_f32()) })?;
         Ok(element)
+    }
+
+    /// The element that an attribute of this one names.
+    pub fn named_in(&self, attribute: &Attribute) -> Option<Self> {
+        Self::adopt(attribute.value()?.clone(), self.deadline).ok()
     }
 
     /// Whether the app lets others change this attribute.
@@ -533,7 +533,8 @@ fn elements(value: &CFType, deadline: Instant) -> Vec<Element> {
         .unwrap_or_default()
 }
 
-fn frame(position: Option<&CFType>, size: Option<&CFType>) -> Option<Frame> {
+/// The frame that a position and a size make.
+pub fn frame(position: Option<&CFType>, size: Option<&CFType>) -> Option<Frame> {
     let [x, y] = pair(position?, kAXValueTypeCGPoint)?;
     let [w, h] = pair(size?, kAXValueTypeCGSize)?;
     Some(Frame { x, y, w, h })

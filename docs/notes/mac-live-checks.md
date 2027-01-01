@@ -66,7 +66,21 @@ cargo test --locked -p hamnava-platform-macos live_ci_ -- --ignored --test-threa
 |---|---|---|
 | `live_ci_both_permissions_are_granted` | Both permissions, as above | pass |
 
-More tests come here as the code is written.
+## Part 3: live tests that use the controls
+
+Only once the code for them is on the branch you were given; say "not there" otherwise. The command of Part 2 runs every test whose name starts with `live_ci_`: hands off while it runs, windows open and close by themselves. Run each of the others by its name, when the person has done what the table says:
+
+```bash
+cargo test --locked -p hamnava-platform-macos NAME -- --ignored --test-threads=1 --nocapture
+```
+
+Copy the counts and times that a test prints, also when it passes.
+
+| Test | Before you run it | Expected |
+|---|---|---|
+| `live_ci_reads_textedit` | nothing; it opens a TextEdit window of its own | pass |
+| `live_ci_reads_the_same_keys_twice` | nothing, as above | pass |
+| `live_wakes_chrome` | save work, quit Chrome, open it again with any web page, and leave it in front | pass, the second read under 400 ms |
 
 ## Clean up
 
@@ -75,7 +89,7 @@ Do this at the end, also when the probe was stopped half-way. For a Claude Code 
 1. Is a password prompt still open? Click **Cancel**. It can stay open after the probe has ended or was killed.
 2. Quit the Electron app from question 3 and open it again. That switches its accessibility switch off.
 3. Look at System Settings, Privacy & Security, **Automation**. After "Don't Allow", the program the commands run in has an entry **System Events** there, switched off. Leave it off, unless that program should control System Events; macOS will not ask again by itself.
-4. Switch off the permissions that were off before the start (step 4 above): **Accessibility** and **Screen & System Audio Recording**. Do this last, after Part 2.
+4. Switch off the permissions that were off before the start (step 4 above): **Accessibility** and **Screen & System Audio Recording**. Do this last, after Part 2 and Part 3.
 5. Close the apps that were opened only for this.
 
 ## Answers
@@ -99,6 +113,9 @@ Replace "not run". Copy the `answer N:` lines as they are; put long ones under t
 | 8 | not run |
 | 9 | not run |
 | `live_ci_both_permissions_are_granted` | not run |
+| `live_ci_reads_textedit` | not run |
+| `live_ci_reads_the_same_keys_twice` | not run |
+| `live_wakes_chrome` | not run |
 | Anything unexpected | |
 
 ## Report back

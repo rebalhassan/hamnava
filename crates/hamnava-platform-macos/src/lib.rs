@@ -34,11 +34,15 @@ mod text;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod elements;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod frame;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod hotkey;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod input;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod input_safety;
+#[cfg(all(test, target_os = "macos"))]
+mod live;
 
 use hamnava_platform::{
     AppLauncher, BackendProbe, Capability, CapabilityStatus, HotkeyRegistrar, InputInjector,

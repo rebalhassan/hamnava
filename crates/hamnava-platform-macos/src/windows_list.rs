@@ -26,7 +26,8 @@ use hamnava_platform::{
     InputSafetySnapshot, MonitorBounds, PlatformError, WindowManager, WindowSummary,
 };
 
-use crate::ax::{frontmost, is_own, items, require_permission, within, Element, Frame};
+use crate::ax::{frontmost, is_own, items, require_permission, within, Element};
+use crate::frame::Frame;
 
 /// Window control through `CoreGraphics` and Accessibility.
 #[derive(Debug, Default)]
@@ -54,7 +55,8 @@ fn unavailable(message: &str) -> PlatformError {
     PlatformError::Unavailable(message.into())
 }
 
-fn parse_id(id: &str) -> Option<(i32, u32)> {
+/// Process id and window number.
+pub fn parse_id(id: &str) -> Option<(i32, u32)> {
     let (pid, number) = id.split_once(':')?;
     let pid = pid.parse().ok().filter(|pid| *pid > 0)?;
     Some((pid, number.parse().ok()?))
@@ -171,6 +173,42 @@ fn foreground_id(deadline: Instant) -> Result<Option<String>, PlatformError> {
     Ok(listed(&on_screen()?, pid, &window)?.map(Window::id))
 }
 
+/// The Accessibility window behind a listed window of `pid`.
+///
+/// ASSUMPTION, question 5 of `docs/notes/mac-live-checks.md`: an open Save panel
+/// is matched by its frame like any window, and the app names it as the focused
+/// window when it does not list it.
+pub fn ax_window(
+    windows: &[Window],
+    pid: i32,
+    number: u32,
+    deadline: Instant,
+) -> Result<Element, PlatformError> {
+    let app = Element::application(pid, deadline)?;
+    let is_it = |window: &Element| {
+        Ok::<_, PlatformError>(
+            listed(windows, pid, window)?.is_some_and(|found| found.number == number),
+        )
+    };
+    let mut matches = Vec::new();
+    for window in app.elements(kAXWindowsAttribute)? {
+        if is_it(&window)? {
+            matches.push(window);
+        }
+    }
+    if matches.is_empty() {
+        if let Some(window) = app.element(kAXFocusedWindowAttribute)? {
+            if is_it(&window)? {
+                matches.push(window);
+            }
+        }
+    }
+    match matches.pop() {
+        Some(only) if matches.is_empty() => Ok(only),
+        _ => Err(unavailable("that window can't be told apart from another")),
+    }
+}
+
 fn focus_window(pid: i32, number: u32, deadline: Instant) -> Result<(), PlatformError> {
     let windows = on_screen()?;
     let target = windows
@@ -183,15 +221,7 @@ fn focus_window(pid: i32, number: u32, deadline: Instant) -> Result<(), Platform
         return Ok(());
     }
     let app = Element::application(pid, deadline)?;
-    let mut matches = Vec::new();
-    for window in app.elements(kAXWindowsAttribute)? {
-        if listed(&windows, pid, &window)?.is_some_and(|found| found.number == number) {
-            matches.push(window);
-        }
-    }
-    let [window] = matches.as_slice() else {
-        return Err(unavailable("that window can't be told apart from another"));
-    };
+    let window = ax_window(&windows, pid, number, deadline)?;
     // Apps may refuse any one of these and still end up in front, so the check
     // below decides, not their results.
     let _ = window.set_true(kAXMainAttribute);
