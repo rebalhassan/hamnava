@@ -422,13 +422,15 @@ pub fn run(ipc_trigger: tokio::sync::mpsc::Receiver<()>) -> anyhow::Result<()> {
             hamnava_platform::watch_captures(move |phase| {
                 windows::around_own_capture(&capture_app, phase);
             });
+            // Before the panel, whose page may ask for Settings at once: a request that
+            // arrived while this was being built would build a second window.
+            windows::settings::create_settings_window(app.handle(), !first_launch)?;
             let panel = windows::panel::create_panel_window(app.handle())?;
             windows::follow::start(app.handle());
             windows::draw::create_draw_window(app.handle())?;
             windows::driving::create_driving_window(app.handle())?;
             windows::permission::create_permission_window(app.handle())?;
             windows::snip::create_snip_window(app.handle())?;
-            windows::settings::create_settings_window(app.handle(), !first_launch)?;
             tracing::info!(label = %panel.label(), "panel window created and shown");
             app.state::<std::sync::Arc<speech::NativeVisibility>>()
                 .observe(
