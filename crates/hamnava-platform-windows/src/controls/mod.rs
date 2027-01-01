@@ -3,6 +3,7 @@ mod act;
 mod point;
 mod read;
 mod row;
+mod web;
 mod worker;
 
 use std::time::Duration;
@@ -443,6 +444,132 @@ $item.Add_TextChanged({ $row.AccessibleName = $item.Text })
         let count = named(&after, "Count", ControlRole::Edit);
         assert_eq!(count.value.as_deref(), Some("1"));
         assert_eq!(press().await.unwrap(), ActOutcome::Sent);
+    }
+
+    /// Each field counts its own input events in the title. The last ones are
+    /// editors that look like an empty or a plain field in every way they can.
+    const PAGE: &str = "<!doctype html><title>TITLE</title>
+<input aria-label='input'><input aria-label='input full' value=old>
+<textarea aria-label='area'></textarea><textarea aria-label='area full'>old</textarea>
+<div contenteditable role=textbox aria-label='editor'></div>
+<div contenteditable role=textbox aria-label='editor full'>old</div>
+<div contenteditable role=textbox aria-multiline=false aria-invalid=false aria-label='editor single'></div>
+<div contenteditable role=textbox aria-multiline=false aria-invalid=false aria-label='editor single full'>old</div>
+<ul><li><span>Anna</span> <button>Delete</button></ul>
+<script>const n={};for(const e of document.querySelectorAll('[aria-label]'))e.addEventListener('input',()=>{
+const k=e.getAttribute('aria-label').replaceAll(' ','_');n[k]=(n[k]||0)+1;
+if(k=='area_full')document.querySelector('span').textContent='Ben';
+document.title='TITLE'+Object.entries(n).map(([k,v])=>' '+k+'='+v).join('')+' .'})</script>";
+
+    /// A browser with a profile of its own, so none of the user's windows is
+    /// touched. Ending it ends its helpers, and the profile is removed.
+    struct OwnBrowser(Option<OwnWindow>, std::path::PathBuf);
+    impl Drop for OwnBrowser {
+        fn drop(&mut self) {
+            drop(self.0.take());
+            for _ in 0..50 {
+                if std::fs::remove_dir_all(&self.1).is_ok() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+
+    fn open_page(title: &str) -> OwnBrowser {
+        let folder = std::env::temp_dir().join(title.replace(' ', "-"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let page = folder.join("page.html");
+        std::fs::write(&page, PAGE.replace("TITLE", title)).unwrap();
+        let browser = [
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        ]
+        .into_iter()
+        .find(|path| std::path::Path::new(path).exists())
+        .expect("needs Chrome or Edge");
+        let mut profile = std::ffi::OsString::from("--user-data-dir=");
+        profile.push(folder.join("profile"));
+        let child = std::process::Command::new(browser)
+            .arg(profile)
+            .args(["--no-first-run", "--no-default-browser-check"])
+            // A covered window would show no controls.
+            .arg("--disable-features=CalculateNativeWinOcclusion")
+            .arg("--new-window")
+            .arg(&page)
+            .spawn()
+            .unwrap();
+        OwnBrowser(Some(OwnWindow(child)), folder)
+    }
+
+    async fn title_of(id: &str) -> String {
+        let windows = WindowsWindowManager.list().await.unwrap();
+        let window = windows.into_iter().find(|window| window.id == id);
+        window.map(|window| window.title).unwrap_or_default()
+    }
+
+    #[tokio::test]
+    #[ignore = "Opens a browser window with a profile of its own"]
+    async fn live_a_page_hears_of_every_fill() {
+        let title = format!("Hamnava page test {}", std::process::id());
+        let _own = open_page(&title);
+        let mut id = None;
+        for _ in 0..300 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let windows = WindowsWindowManager.list().await.unwrap();
+            id = windows.into_iter().find(|w| w.title.starts_with(&title));
+            if id.is_some() {
+                break;
+            }
+        }
+        let id = id.expect("the page did not open").id;
+        let source = WindowsControls::new();
+        let read = source.read(&id).await.unwrap();
+        report("page", &read);
+        let delete = aim(&read, named(&read, "Delete", ControlRole::Button));
+        let pressed = source.act(&delete, ControlVerb::Press, None).await;
+        assert_eq!(pressed.unwrap(), ActOutcome::Sent, "the row is the same");
+        // The browser's own address bar comes first and is no page.
+        let bar = read.nodes.iter().find(|n| n.role == ControlRole::Edit);
+        let bar = aim(&read, bar.unwrap());
+        assert_ne!(bar.name, "input");
+        let filled = source.act(&bar, ControlVerb::Fill, Some("new")).await;
+        assert_eq!(filled.unwrap(), ActOutcome::Confirmed);
+        for name in [
+            "input",
+            "input full",
+            "area",
+            "area full",
+            "editor",
+            "editor full",
+            "editor single",
+            "editor single full",
+        ] {
+            let field = aim(&read, named(&read, name, ControlRole::Edit));
+            let started = std::time::Instant::now();
+            let filled = source.act(&field, ControlVerb::Fill, Some("new")).await;
+            let took = started.elapsed().as_millis();
+            let filled = filled.unwrap();
+            let heard = format!(" {}=1 ", name.replace(' ', "_"));
+            let mut counted = false;
+            for _ in 0..20 {
+                counted = title_of(&id).await.contains(&heard);
+                if counted || filled == ActOutcome::Unsupported {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            println!("{name}: {filled:?}, heard {counted}, {took} ms");
+            assert_eq!(counted, filled != ActOutcome::Unsupported, "{name}");
+            assert!(!name.starts_with("editor") || !counted);
+            if name.ends_with("full") && !name.starts_with("editor") {
+                assert_eq!(filled, ActOutcome::Confirmed, "{name}");
+            }
+        }
+        // The page gave the row another text when it heard of "area full".
+        let refused = source.act(&delete, ControlVerb::Press, None).await;
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("now a different one"), "{refused}");
     }
 
     #[tokio::test]

@@ -561,6 +561,8 @@ pub(super) struct Client {
     value: IUIAutomationCacheRequest,
     /// Leads from a control to the ones it is in.
     walker: IUIAutomationTreeWalker,
+    /// The same, with what apps hide as unimportant.
+    pub(super) raw: IUIAutomationTreeWalker,
     /// Matches only what is no password field.
     no_password: IUIAutomationCondition,
     /// Last, so that COM is left after every interface is gone.
@@ -597,9 +599,11 @@ impl Client {
             )?;
             subtree.SetTreeFilter(&shown)?;
             subtree.SetTreeScope(TreeScope_Subtree)?;
+            single.AddProperty(UIA_FrameworkIdPropertyId)?;
             let value = automation.CreateCacheRequest()?;
             value.AddProperty(UIA_ValueValuePropertyId)?;
             let walker = automation.ControlViewWalker()?;
+            let raw = automation.RawViewWalker()?;
             let no_password = automation
                 .CreatePropertyCondition(UIA_IsPasswordPropertyId, &VARIANT::from(false))?;
             Ok(Self {
@@ -608,6 +612,7 @@ impl Client {
                 single,
                 value,
                 walker,
+                raw,
                 no_password,
                 _apartment: apartment,
             })
@@ -672,7 +677,7 @@ impl Client {
 
     /// The text of a control already known to be no password field. The system
     /// checks that again in the same request that fetches the value.
-    fn value(&self, element: &IUIAutomationElement) -> Option<String> {
+    pub(super) fn value(&self, element: &IUIAutomationElement) -> Option<String> {
         // SAFETY: live interfaces; no match is an error and ends here.
         let found = unsafe {
             element.FindFirstBuildCache(TreeScope_Element, &self.no_password, &self.value)
