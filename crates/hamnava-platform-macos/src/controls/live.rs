@@ -399,10 +399,18 @@ async fn live_ci_a_press_that_opens_an_alert_is_sent_once() {
     assert_eq!(pressed, ActOutcome::Sent);
     let windows = wait(|| Some(form.windows()).filter(|windows| windows.len() > 1));
     assert!(windows.is_some(), "no alert opened");
-    // The button counts its presses in the title of its window.
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    let counts = |ending: &str| form.windows().iter().any(|w| w.title.ends_with(ending));
-    assert!(counts("asked 1") && !counts("asked 2"));
+    // The button counts its presses in the title of its window, which can follow late.
+    let shown = wait(|| Some(form.count("asked")).filter(|times| *times > 0));
+    println!("presses counted at first: {shown:?}");
+    assert!(shown.is_some(), "the press was not counted");
+    // A second press would be harmful, so it gets time to show.
+    let mut most = 0;
+    for _ in 0..30 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        most = most.max(form.count("asked"));
+    }
+    println!("most presses counted in 3 s: {most}");
+    assert_eq!(most, 1, "pressed more than once");
 }
 
 #[tokio::test]
