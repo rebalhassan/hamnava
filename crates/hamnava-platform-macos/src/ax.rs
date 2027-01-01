@@ -8,13 +8,13 @@ use std::time::{Duration, Instant};
 
 use accessibility_sys::{
     kAXChildrenAttribute, kAXDescriptionAttribute, kAXErrorAPIDisabled,
-    kAXErrorAttributeUnsupported, kAXErrorFailure, kAXErrorNoValue, kAXErrorSuccess,
-    kAXFocusedApplicationAttribute, kAXPositionAttribute, kAXRaiseAction, kAXRoleAttribute,
-    kAXSizeAttribute, kAXTitleAttribute, kAXValueTypeAXError, kAXValueTypeCGPoint,
-    kAXValueTypeCGSize, AXError, AXUIElementCopyActionNames, AXUIElementCopyAttributeValue,
-    AXUIElementCopyElementAtPosition, AXUIElementCopyMultipleAttributeValues,
-    AXUIElementCreateApplication, AXUIElementCreateSystemWide, AXUIElementGetPid,
-    AXUIElementGetTypeID, AXUIElementIsAttributeSettable, AXUIElementPerformAction, AXUIElementRef,
+    kAXErrorAttributeUnsupported, kAXErrorNoValue, kAXErrorSuccess, kAXFocusedApplicationAttribute,
+    kAXPositionAttribute, kAXRaiseAction, kAXRoleAttribute, kAXSizeAttribute, kAXTitleAttribute,
+    kAXValueTypeAXError, kAXValueTypeCGPoint, kAXValueTypeCGSize, AXError,
+    AXUIElementCopyActionNames, AXUIElementCopyAttributeValue, AXUIElementCopyElementAtPosition,
+    AXUIElementCopyMultipleAttributeValues, AXUIElementCreateApplication,
+    AXUIElementCreateSystemWide, AXUIElementGetPid, AXUIElementGetTypeID,
+    AXUIElementIsAttributeSettable, AXUIElementPerformAction, AXUIElementRef,
     AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout, AXValueCreate, AXValueGetTypeID,
     AXValueGetValue, AXValueRef, AXValueType,
 };
@@ -100,6 +100,10 @@ fn failed(error: AXError) -> PlatformError {
         return denied(Permission::Accessibility);
     }
     PlatformError::Unavailable(format!("accessibility query failed (error {error})"))
+}
+
+fn timed_out() -> PlatformError {
+    PlatformError::Unavailable("accessibility query timed out".into())
 }
 
 fn check(error: AXError) -> Result<(), PlatformError> {
@@ -194,9 +198,7 @@ impl Element {
 
     fn in_time(&self) -> Result<(), PlatformError> {
         if self.expired() {
-            Err(PlatformError::Unavailable(
-                "accessibility query timed out".into(),
-            ))
+            Err(timed_out())
         } else {
             Ok(())
         }
@@ -342,18 +344,18 @@ impl Element {
     /// Asks the app to turn a boolean attribute on.
     pub fn set_true(&self, name: &str) -> Result<(), PlatformError> {
         self.in_time()?;
-        self.set_bool(name, true).map_err(failed)
+        self.set_bool(name, true).map_err(Undone::error)
     }
 
     /// Asks the app to turn a boolean attribute on or off.
-    pub fn set_bool(&self, name: &str, on: bool) -> Result<(), AXError> {
+    pub fn set_bool(&self, name: &str, on: bool) -> Result<(), Undone> {
         self.set(name, &CFBoolean::from(on).as_CFType())
     }
 
-    /// Sends one value. The error is the raw code, or [`NOT_SENT`].
-    fn set(&self, name: &str, value: &CFType) -> Result<(), AXError> {
+    /// Sends one value.
+    fn set(&self, name: &str, value: &CFType) -> Result<(), Undone> {
         if self.expired() {
-            return Err(NOT_SENT);
+            return Err(Undone::NeverSent);
         }
         let name = CFString::new(name);
         // SAFETY: a live element, string and value for the whole call.
@@ -366,11 +368,10 @@ impl Element {
         })
     }
 
-    /// Does one action, once. The error is the raw code, or [`NOT_SENT`]: some
-    /// codes do not mean that nothing happened, and the caller has to know.
-    pub fn perform(&self, action: &str) -> Result<(), AXError> {
+    /// Does one action, once.
+    pub fn perform(&self, action: &str) -> Result<(), Undone> {
         if self.expired() {
-            return Err(NOT_SENT);
+            return Err(Undone::NeverSent);
         }
         let action = CFString::new(action);
         // SAFETY: a live element and string for the whole call.
@@ -380,7 +381,7 @@ impl Element {
     /// Asks the app to bring this window in front of its others.
     pub fn raise(&self) -> Result<(), PlatformError> {
         self.in_time()?;
-        self.perform(kAXRaiseAction).map_err(failed)
+        self.perform(kAXRaiseAction).map_err(Undone::error)
     }
 }
 
@@ -426,19 +427,22 @@ impl Element {
     }
 
     /// Asks the app to replace a text attribute.
-    pub fn set_text(&self, name: &str, text: &str) -> Result<(), AXError> {
+    pub fn set_text(&self, name: &str, text: &str) -> Result<(), Undone> {
         self.set(name, &CFString::new(text).as_CFType())
     }
 
     /// Asks the app to move and resize this window. The size goes first and
-    /// last: macOS limits it to the screen the window is on at that moment.
-    pub fn set_frame(&self, frame: Frame) -> Result<(), PlatformError> {
+    /// last: macOS limits it to the screen the window is on at that moment. A
+    /// window whose size is fixed is moved all the same, and the answer says so.
+    pub fn set_frame(&self, frame: Frame) -> Result<Placed, PlatformError> {
         self.in_time()?;
         let position = pack([frame.x, frame.y], kAXValueTypeCGPoint)?;
         let size = pack([frame.w, frame.h], kAXValueTypeCGSize)?;
-        self.set(kAXSizeAttribute, &size).map_err(failed)?;
-        self.set(kAXPositionAttribute, &position).map_err(failed)?;
-        self.set(kAXSizeAttribute, &size).map_err(failed)
+        let _ = self.set(kAXSizeAttribute, &size);
+        Ok(Placed {
+            moved: self.set(kAXPositionAttribute, &position),
+            resized: self.set(kAXSizeAttribute, &size),
+        })
     }
 
     /// The names of the actions this element offers.
@@ -460,15 +464,37 @@ impl Element {
     }
 }
 
-/// What a call returns when its time was up before it began, so nothing was
-/// sent. Never `kAXErrorCannotComplete`, which can follow an action that ran.
-const NOT_SENT: AXError = kAXErrorFailure;
+/// Why a change or an action was not reported as done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Undone {
+    /// The time was up before the call began, so nothing was sent.
+    NeverSent,
+    /// It was sent, and macOS answered with this code. With some codes the app
+    /// did it all the same, so the caller has to look before it tries again.
+    Answered(AXError),
+}
 
-const fn code(error: AXError) -> Result<(), AXError> {
+impl Undone {
+    pub fn error(self) -> PlatformError {
+        match self {
+            Self::NeverSent => timed_out(),
+            Self::Answered(code) => failed(code),
+        }
+    }
+}
+
+/// What became of a new frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Placed {
+    pub moved: Result<(), Undone>,
+    pub resized: Result<(), Undone>,
+}
+
+const fn code(error: AXError) -> Result<(), Undone> {
     if error == kAXErrorSuccess {
         Ok(())
     } else {
-        Err(error)
+        Err(Undone::Answered(error))
     }
 }
 
@@ -580,7 +606,9 @@ pub fn within(budget: Duration) -> Instant {
 
 #[cfg(test)]
 mod tests {
-    use accessibility_sys::{kAXErrorCannotComplete, kAXErrorInvalidUIElement, kAXPressAction};
+    use accessibility_sys::{
+        kAXErrorCannotComplete, kAXErrorFailure, kAXErrorInvalidUIElement, kAXPressAction,
+    };
     use core_foundation::base::kCFNull;
 
     use super::*;
@@ -647,10 +675,15 @@ mod tests {
             raw: CFString::new("").as_CFType(),
             deadline: Instant::now(),
         };
-        assert_eq!(late.perform(kAXPressAction), Err(NOT_SENT));
-        assert_eq!(late.set_text("AXValue", "x"), Err(NOT_SENT));
-        assert_eq!(late.set_bool("AXFocused", true), Err(NOT_SENT));
-        assert_ne!(NOT_SENT, kAXErrorCannotComplete);
+        let never = Err(Undone::NeverSent);
+        assert_eq!(late.perform(kAXPressAction), never);
+        assert_eq!(late.set_text("AXValue", "x"), never);
+        assert_eq!(late.set_bool("AXFocused", true), never);
+        // An answer from macOS is never taken for that.
+        assert_eq!(
+            code(kAXErrorFailure),
+            Err(Undone::Answered(kAXErrorFailure))
+        );
         assert!(late.many(&[kAXRoleAttribute]).is_err());
         assert!(late.settable("AXValue").is_err());
         assert!(late.actions().is_err());
