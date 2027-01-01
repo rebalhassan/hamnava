@@ -85,6 +85,10 @@ Copy the counts and times that a test prints, also when it passes.
 | `live_sets_the_volume_and_puts_it_back` | nothing; the volume changes for a moment | pass. "no volume control" is an answer too: say which sound output it is |
 | `live_opens_each_settings_page` | the person watches the Mac for 75 seconds. The test prints each page's name before it opens | every page is the one named; "apps" opens the Applications folder. Write down each one that is wrong |
 | `live_ci_reads_a_settings_page` | nothing; it opens System Settings | pass |
+| `live_ci_fills_textedit` | nothing | pass |
+| `live_ci_uses_every_kind_of_control` | nothing; it opens a small window of its own | pass |
+| `live_ci_presses_a_closed_menu_entry` | macOS in English | pass |
+| `live_ci_a_press_that_opens_an_alert_is_sent_once` | nothing; a window and an alert open and close by themselves | pass |
 | `live_ci_reads_text` | nothing; it opens a TextEdit window with two words | pass, with the number of lines and the time |
 
 ## Clean up
@@ -125,6 +129,10 @@ Replace "not run". Copy the `answer N:` lines as they are; put long ones under t
 | `live_sets_the_volume_and_puts_it_back` | not run |
 | `live_opens_each_settings_page` (pages that were wrong) | not run |
 | `live_ci_reads_a_settings_page` | not run |
+| `live_ci_fills_textedit` | not run |
+| `live_ci_uses_every_kind_of_control` | not run |
+| `live_ci_presses_a_closed_menu_entry` | not run |
+| `live_ci_a_press_that_opens_an_alert_is_sent_once` | not run |
 | `live_ci_reads_text` | not run |
 | Anything unexpected | |
 

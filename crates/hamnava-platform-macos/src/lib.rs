@@ -29,6 +29,8 @@ mod controls;
 mod system;
 #[allow(dead_code)]
 mod text;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod undone;
 #[cfg(target_os = "macos")]
 #[allow(dead_code)]
 mod volume;

@@ -1,10 +1,12 @@
 //! Reads real apps. Ignored, because they need a Mac with both permissions.
 use std::collections::HashSet;
 
-use hamnava_platform::{ControlRole, ControlSource, ControlVerb, WindowControls};
+use hamnava_platform::{
+    ActOutcome, ControlNode, ControlRole, ControlSource, ControlTarget, ControlVerb, WindowControls,
+};
 
 use super::MacControls;
-use crate::live::TextEdit;
+use crate::live::{wait, Form, TextEdit};
 use crate::windows_list::on_screen;
 
 fn report(what: &str, read: &WindowControls) {
@@ -75,4 +77,118 @@ async fn live_wakes_chrome() {
     let second = controls.read(&id).await.unwrap();
     report("second", &second);
     assert!(second.read_ms < 400, "{} ms", second.read_ms);
+}
+
+/// Does `verb` to the first control that `is_it` finds, and says how it ended.
+async fn act(
+    controls: &MacControls,
+    window_id: &str,
+    is_it: impl Fn(&ControlNode) -> bool,
+    verb: ControlVerb,
+    text: Option<&str>,
+) -> ActOutcome {
+    let read = controls.read(window_id).await.unwrap();
+    let node = read.nodes.iter().find(|node| is_it(node));
+    let node = node.expect("the control to use was not read");
+    let target = ControlTarget {
+        window_id: window_id.to_owned(),
+        key: node.key.clone(),
+        role: node.role,
+        name: node.name.clone(),
+    };
+    let started = std::time::Instant::now();
+    let outcome = controls.act(&target, verb, text).await.unwrap();
+    let ms = started.elapsed().as_millis();
+    println!("{:?} {verb:?}: {outcome:?} in {ms} ms", node.role);
+    outcome
+}
+
+fn can(role: ControlRole, verb: ControlVerb) -> impl Fn(&ControlNode) -> bool {
+    move |node| node.role == role && node.verbs.contains(&verb)
+}
+
+fn named(role: ControlRole, name: &'static str) -> impl Fn(&ControlNode) -> bool {
+    move |node| node.role == role && node.name == name
+}
+
+#[tokio::test]
+#[ignore = "live: opens a TextEdit window of its own"]
+async fn live_ci_fills_textedit() {
+    let window = TextEdit::open();
+    let controls = MacControls::new();
+    let field = can(ControlRole::Edit, ControlVerb::Fill);
+    let text = "hello\nsecond line";
+    let filled = act(
+        &controls,
+        &window.id(),
+        &field,
+        ControlVerb::Fill,
+        Some(text),
+    )
+    .await;
+    assert_eq!(filled, ActOutcome::Confirmed);
+    let read = controls.read(&window.id()).await.unwrap();
+    let value = read.nodes.iter().find(|node| field(node)).unwrap();
+    assert!(value.value.as_deref() == Some(text), "another text");
+}
+
+#[tokio::test]
+#[ignore = "live: opens a window of its own"]
+async fn live_ci_uses_every_kind_of_control() {
+    let form = Form::open();
+    let (controls, id) = (MacControls::new(), form.id());
+    for _ in 0..2 {
+        let is_box = named(ControlRole::CheckBox, "Box");
+        let toggled = act(&controls, &id, is_box, ControlVerb::Toggle, None).await;
+        assert_eq!(toggled, ActOutcome::Confirmed);
+    }
+    let two = named(ControlRole::Radio, "Two");
+    let chosen = act(&controls, &id, two, ControlVerb::Select, None).await;
+    assert_eq!(chosen, ActOutcome::Confirmed);
+    let field = can(ControlRole::Edit, ControlVerb::Fill);
+    let filled = act(&controls, &id, &field, ControlVerb::Fill, Some("new")).await;
+    assert_eq!(filled, ActOutcome::Confirmed);
+    let focused = act(&controls, &id, &field, ControlVerb::Focus, None).await;
+    assert_eq!(focused, ActOutcome::Confirmed);
+    // Last, because its open menu keeps the window busy.
+    let list = can(ControlRole::ComboBox, ControlVerb::Expand);
+    let opened = act(&controls, &id, list, ControlVerb::Expand, None).await;
+    assert_ne!(opened, ActOutcome::Unsupported);
+    let read = controls.read(&id).await.unwrap();
+    report("with an open menu", &read);
+    assert!(read.nodes.iter().any(|node| node.role == ControlRole::Menu));
+    let second = named(ControlRole::MenuItem, "Second");
+    let picked = act(&controls, &id, second, ControlVerb::Press, None).await;
+    assert_eq!(picked, ActOutcome::Sent);
+}
+
+#[tokio::test]
+#[ignore = "live: opens a TextEdit window of its own; macOS in English"]
+async fn live_ci_presses_a_closed_menu_entry() {
+    let window = TextEdit::open();
+    // The entry works on the app's front window, which has to be the test's own.
+    let front = on_screen().unwrap().into_iter().next();
+    let front = front.map(|front| format!("{}:{}", front.pid, front.number));
+    assert!(front == Some(window.id()), "another window is in front");
+    let entry = named(ControlRole::MenuItem, "Window > Minimize");
+    let controls = MacControls::new();
+    let pressed = act(&controls, &window.id(), entry, ControlVerb::Press, None).await;
+    assert_eq!(pressed, ActOutcome::Sent);
+    assert!(wait(|| window.frame().is_none().then_some(())).is_some());
+}
+
+#[tokio::test]
+#[ignore = "live: opens a window of its own"]
+async fn live_ci_a_press_that_opens_an_alert_is_sent_once() {
+    let form = Form::open();
+    let ask = named(ControlRole::Button, "Ask");
+    let controls = MacControls::new();
+    let pressed = act(&controls, &form.id(), ask, ControlVerb::Press, None).await;
+    assert_eq!(pressed, ActOutcome::Sent);
+    let windows = wait(|| Some(form.windows()).filter(|windows| windows.len() > 1));
+    assert!(windows.is_some(), "no alert opened");
+    // The button counts its presses in the title of its window.
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let counts = |ending: &str| form.windows().iter().any(|w| w.title.ends_with(ending));
+    assert!(counts("asked 1") && !counts("asked 2"));
 }

@@ -36,6 +36,8 @@ pub struct MacWindowManager;
 /// Another app's ordinary window, as `CoreGraphics` reports it.
 #[derive(Debug, Clone)]
 pub struct Window {
+    /// 0 is the normal one; menus and overlays are above it.
+    pub layer: i32,
     pub pid: i32,
     pub number: u32,
     pub app: String,
@@ -64,6 +66,13 @@ pub fn parse_id(id: &str) -> Option<(i32, u32)> {
 
 /// Visible windows on the normal layer, front to back, without our own.
 pub fn on_screen() -> Result<Vec<Window>, PlatformError> {
+    let mut windows = all_on_screen()?;
+    windows.retain(|window| window.layer == 0 && !is_own(window.pid));
+    Ok(windows)
+}
+
+/// Every visible window, front to back: menus, overlays and our own too.
+pub fn all_on_screen() -> Result<Vec<Window>, PlatformError> {
     let list = copy_window_info(
         kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
         kCGNullWindowID,
@@ -93,12 +102,13 @@ fn window(info: &CFDictionary) -> Option<Window> {
     let invisible = number_of(alpha)
         .and_then(|alpha| alpha.to_f64())
         .is_some_and(|alpha| alpha <= 0.0);
-    if number_of(layer)?.to_i32()? != 0 || invisible {
+    if invisible {
         return None;
     }
-    let pid = number_of(pid)?.to_i32().filter(|pid| !is_own(*pid))?;
+    let pid = number_of(pid)?.to_i32()?;
     let rect = CGRect::from_dict_representation(&field(info, bounds)?.downcast()?)?;
     Some(Window {
+        layer: number_of(layer)?.to_i32()?,
         pid,
         number: u32::try_from(number_of(number)?.to_i64()?).ok()?,
         app: text_of(app).filter(|app| !app.is_empty())?,
@@ -290,6 +300,7 @@ mod tests {
 
     fn at(number: u32, x: f64, title: &str) -> Window {
         Window {
+            layer: 0,
             pid: 7,
             number,
             app: "App".into(),

@@ -153,9 +153,10 @@ mod native {
         flip, half, level, media_data, near, saved_for, settings_url, visible_area, Saved, Screen,
         NEXT, PLAY, PREVIOUS,
     };
-    use crate::ax::{frame, require_permission, within, Attribute, Element, Undone};
+    use crate::ax::{frame, require_permission, within, Attribute, Element};
     use crate::controls::check_process;
     use crate::frame::Frame;
+    use crate::undone::Undone;
     use crate::volume;
     use crate::windows_list::{ax_window, on_screen, parse_id};
 

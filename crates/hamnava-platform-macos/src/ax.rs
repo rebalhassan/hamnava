@@ -8,13 +8,13 @@ use std::time::{Duration, Instant};
 
 use accessibility_sys::{
     kAXChildrenAttribute, kAXDescriptionAttribute, kAXErrorAPIDisabled,
-    kAXErrorAttributeUnsupported, kAXErrorCannotComplete, kAXErrorNoValue, kAXErrorSuccess,
-    kAXFocusedApplicationAttribute, kAXPositionAttribute, kAXRaiseAction, kAXRoleAttribute,
-    kAXSizeAttribute, kAXTitleAttribute, kAXValueTypeAXError, kAXValueTypeCGPoint,
-    kAXValueTypeCGSize, AXError, AXUIElementCopyActionNames, AXUIElementCopyAttributeValue,
-    AXUIElementCopyElementAtPosition, AXUIElementCopyMultipleAttributeValues,
-    AXUIElementCreateApplication, AXUIElementCreateSystemWide, AXUIElementGetPid,
-    AXUIElementGetTypeID, AXUIElementIsAttributeSettable, AXUIElementPerformAction, AXUIElementRef,
+    kAXErrorAttributeUnsupported, kAXErrorNoValue, kAXErrorSuccess, kAXFocusedApplicationAttribute,
+    kAXPositionAttribute, kAXRaiseAction, kAXRoleAttribute, kAXSizeAttribute, kAXTitleAttribute,
+    kAXValueTypeAXError, kAXValueTypeCGPoint, kAXValueTypeCGSize, AXError,
+    AXUIElementCopyActionNames, AXUIElementCopyAttributeValue, AXUIElementCopyElementAtPosition,
+    AXUIElementCopyMultipleAttributeValues, AXUIElementCreateApplication,
+    AXUIElementCreateSystemWide, AXUIElementGetPid, AXUIElementGetTypeID,
+    AXUIElementIsAttributeSettable, AXUIElementPerformAction, AXUIElementRef,
     AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout, AXValueCreate, AXValueGetTypeID,
     AXValueGetValue, AXValueRef, AXValueType,
 };
@@ -27,6 +27,7 @@ use hamnava_platform::PlatformError;
 
 use crate::frame::Frame;
 use crate::permissions::{denied, granted, Permission};
+use crate::undone::Undone;
 
 /// How long one call may wait for the other app.
 pub const MESSAGING_TIMEOUT: Duration = Duration::from_millis(250);
@@ -464,23 +465,7 @@ impl Element {
     }
 }
 
-/// Why a change or an action was not reported as done.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Undone {
-    /// The time was up before the call began, so nothing was sent.
-    NeverSent,
-    /// It was sent, and macOS answered with this code. With some codes the app
-    /// did it all the same, so the caller has to look before it tries again.
-    Answered(AXError),
-}
-
 impl Undone {
-    /// Whether the app may have done it all the same: it got the call, and only
-    /// its answer did not come in time.
-    pub const fn may_have_run(self) -> bool {
-        matches!(self, Self::Answered(code) if code == kAXErrorCannotComplete)
-    }
-
     pub fn error(self) -> PlatformError {
         match self {
             Self::NeverSent => timed_out(),
@@ -672,6 +657,20 @@ mod tests {
         assert_eq!(frame(Some(&position), Some(&size)), Some(expected));
         // A size is no position.
         assert_eq!(frame(Some(&size), Some(&size)), None);
+    }
+
+    #[test]
+    fn the_codes_are_those_of_macos() {
+        use crate::undone::{
+            ACTION_UNSUPPORTED, ATTRIBUTE_UNSUPPORTED, CANNOT_COMPLETE, INVALID_ELEMENT,
+        };
+        assert_eq!(INVALID_ELEMENT, kAXErrorInvalidUIElement);
+        assert_eq!(CANNOT_COMPLETE, kAXErrorCannotComplete);
+        assert_eq!(ATTRIBUTE_UNSUPPORTED, kAXErrorAttributeUnsupported);
+        assert_eq!(
+            ACTION_UNSUPPORTED,
+            accessibility_sys::kAXErrorActionUnsupported
+        );
     }
 
     #[test]

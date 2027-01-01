@@ -12,8 +12,9 @@ use hamnava_platform::{ControlKey, PlatformError, WindowControls};
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSRunningApplication;
 
+use super::act::refusal;
 use super::registry::{exited, Registry};
-use super::roles::{is_chromium, is_system_prompt, Field, WakeWatch};
+use super::roles::{is_chromium, Field, WakeWatch};
 use super::walk::{Entry, Facts, Found, Look, Place, Reading, Source, Value};
 use super::worker::Caller;
 use crate::ax::{frame, is_own, require_permission, within, Attribute, Element, MESSAGING_TIMEOUT};
@@ -215,17 +216,7 @@ pub(super) fn runs_chromium(pid: i32) -> bool {
 
 /// Refuses Hamnava itself and the programs that show system prompts.
 pub fn check_process(pid: i32) -> Result<(), PlatformError> {
-    if is_own(pid) {
-        return Err(unavailable("Hamnava does not use its own controls"));
-    }
-    refuse_prompt(&App::of(pid).program)
-}
-
-fn refuse_prompt(program: &str) -> Result<(), PlatformError> {
-    if is_system_prompt(program) {
-        return Err(unavailable("Hamnava does not use system prompts"));
-    }
-    Ok(())
+    refusal(is_own(pid), &App::of(pid).program).map_or(Ok(()), |why| Err(unavailable(why)))
 }
 
 /// A window another app shows.
@@ -242,7 +233,10 @@ impl Target {
             .into_iter()
             .find(|window| window.pid == pid && window.number == number)
             .ok_or_else(|| unavailable("the window is gone"))?;
-        refuse_prompt(&window.app)?;
+        // The program's path can be hidden from us; the window list has its name.
+        if let Some(why) = refusal(false, &window.app) {
+            return Err(unavailable(why));
+        }
         Ok(Self {
             window,
             app: App::of(pid),

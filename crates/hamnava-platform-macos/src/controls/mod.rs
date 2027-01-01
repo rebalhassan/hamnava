@@ -1,4 +1,5 @@
 //! Reads and uses app controls through Accessibility.
+mod act;
 #[cfg(target_os = "macos")]
 mod read;
 mod registry;
@@ -28,11 +29,14 @@ mod native {
         PlatformError, WindowControls,
     };
 
+    use super::act;
     use super::read::{unavailable, Session};
     use super::worker::{Failure, Worker};
 
     /// How long a caller waits for a read, a wake-up included.
     const READ_WAIT: Duration = Duration::from_secs(8);
+    /// How long a caller waits for an action, its checks and the look after it.
+    const ACT_WAIT: Duration = Duration::from_secs(3);
 
     /// The controls of other apps' windows.
     pub struct MacControls {
@@ -54,6 +58,24 @@ mod native {
             Failure::TimedOut | Failure::Unfinished => {
                 unavailable("the app did not show its controls in time")
             }
+        }
+    }
+
+    /// A wait that ends before the action prevents it. One that ends during it
+    /// leaves the result open, and a press then counts as sent, so that nobody
+    /// presses again.
+    fn act_result(
+        verb: ControlVerb,
+        result: Result<ActOutcome, Failure>,
+    ) -> Result<ActOutcome, PlatformError> {
+        match result {
+            Ok(outcome) => Ok(outcome),
+            Err(Failure::Refused(error)) => Err(error),
+            Err(Failure::TimedOut) => Err(unavailable(
+                "the app did not answer in time; nothing was done",
+            )),
+            Err(Failure::Unfinished) if verb == ControlVerb::Press => Ok(ActOutcome::Sent),
+            Err(Failure::Unfinished) => Err(act::unknown()),
         }
     }
 
@@ -85,11 +107,18 @@ mod native {
 
         async fn act(
             &self,
-            _target: &ControlTarget,
-            _verb: ControlVerb,
-            _text: Option<&str>,
+            target: &ControlTarget,
+            verb: ControlVerb,
+            text: Option<&str>,
         ) -> Result<ActOutcome, PlatformError> {
-            Ok(ActOutcome::Unsupported)
+            let (target, text) = (target.clone(), text.map(str::to_owned));
+            let result = self
+                .worker
+                .run(ACT_WAIT, move |session, caller| {
+                    act::act(session, &target, verb, text.as_deref(), caller)
+                })
+                .await;
+            act_result(verb, result)
         }
 
         async fn recognise_text(&self, window_id: &str) -> Result<Vec<ControlNode>, PlatformError> {
