@@ -17,7 +17,8 @@ use super::act::refusal;
 use super::registry::{exited, Registry};
 use super::roles::{is_chromium, is_password, Field, WakeWatch};
 use super::walk::{
-    clip_from, label_of, mark_equal_rows, Entry, Facts, Found, Look, Place, Reading, Source, Value,
+    clip_from, mark_equal_rows, says_now, Entry, Facts, Found, Look, Place, Reading, Says, Source,
+    Value,
 };
 use crate::ax::{frame, is_own, require_permission, within, Attribute, Element, MESSAGING_TIMEOUT};
 use crate::frame::Frame;
@@ -439,17 +440,31 @@ impl Session {
         let Place::Tree { row: Some(row), .. } = place else {
             return Ok(());
         };
-        let (entry, entry_place) = self.control(&window.id(), &row.key, element.deadline())?;
-        let clip = clip_around(&entry, window.frame)?;
-        let inside = is_in(element, &entry)?;
-        let label = label_of(&mut self.registry, look, entry, entry_place, clip);
-        if inside && row.is_still(label.as_deref(), frame) {
+        let now = self.row_now(window, element, &row.key, look)?;
+        if row.is_still(now.as_ref(), frame) {
             Ok(())
         } else {
             Err(unavailable(
                 "the list has changed there; read the window again",
             ))
         }
+    }
+
+    /// What the entry with this key says now. `None` when `element` is no longer in
+    /// it, or when something in it gives no answer.
+    fn row_now(
+        &mut self,
+        window: &Window,
+        element: &Element,
+        key: &ControlKey,
+        look: &Look,
+    ) -> Result<Option<Says>, PlatformError> {
+        let (entry, place) = self.control(&window.id(), key, element.deadline())?;
+        let clip = clip_around(&entry, window.frame)?;
+        if !is_in(element, &entry)? {
+            return Ok(None);
+        }
+        Ok(says_now(&mut self.registry, look, entry, place, clip))
     }
 
     /// Lets go of everything that belongs to processes that have ended.
@@ -610,11 +625,17 @@ impl Session {
         require_permission()?;
         let target = Target::open(window_id)?;
         let started = Instant::now();
-        let (element, place) = self.control(window_id, key, within(READ_TIME))?;
+        let (element, mut place) = self.control(window_id, key, within(READ_TIME))?;
         if self.registry.full() {
             return Err(unavailable("read the window again first"));
         }
         let look = look()?;
+        // What is read now belongs to what the entry shows now.
+        if let Place::Tree { row: Some(row), .. } = &mut place {
+            row.says = self
+                .row_now(&target.window, &element, &row.key, &look)?
+                .ok_or_else(|| unavailable("the list has changed there; read the window again"))?;
+        }
         let mut reading = Reading::new(&mut self.registry, &look);
         if matches!(place, Place::Tree { .. }) {
             let clip = clip_around(&element, target.window.frame)?;

@@ -127,33 +127,76 @@ pub(super) enum Place {
 /// Apps use the same elements again for other items, and "Delete" then has the
 /// same name in every one. Never one cell: its label can be the same in every row.
 ///
-/// Entries of one read with the same label are told apart by their place. An item
-/// that comes later and has the same label as the one before is not noticed.
+/// Entries of one read with the same label are told apart by their place. Where the
+/// label does not tell, an item that looks the same in every text is not noticed.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Row {
     pub(super) key: ControlKey,
-    /// Its name, or else the first text in it, as the core's map has it, or else the
-    /// names of its cells.
-    label: Rc<str>,
+    pub(super) says: Says,
     /// Where the control was, for an entry that its label does not tell apart. In
     /// points: two displays can share a pixel.
     frame: Option<Frame>,
-    /// Whether the label tells the entry apart from every other one of the read.
-    unique: bool,
+    /// Whether the label may belong to another entry too.
+    shared: bool,
+}
+
+/// What an entry says about its item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Says {
+    /// Its name, or else the first text in it, or else the names of its cells. What
+    /// has no letter comes last: a row number belongs to the place, not to the item.
+    label: Rc<str>,
+    /// The names of all cells and texts in it. A label can be a role or a state that
+    /// stays when the entry is used again for another item.
+    contents: Rc<str>,
 }
 
 impl Row {
-    /// Whether this is the same item, from the label the entry has now and the
-    /// place the control has now.
-    pub(super) fn is_still(&self, label: Option<&str>, frame: Option<Frame>) -> bool {
-        let Some(label) = label else {
+    /// Whether this is the same item, from what the entry says now and the place the
+    /// control has now.
+    pub(super) fn is_still(&self, now: Option<&Says>, frame: Option<Frame>) -> bool {
+        let Some(now) = now else {
             return false;
         };
-        let blank = self.label.trim().is_empty();
-        let same_label = *self.label == *label || (blank && label.trim().is_empty());
-        let same_place = || self.frame.is_some_and(|frame| frame.has_area()) && self.frame == frame;
-        same_label && ((self.unique && !blank) || same_place())
+        if self.says.label.trim() != now.label.trim() {
+            return false;
+        }
+        if self.shared || !has_letter(&self.says.label) {
+            self.says.contents == now.contents
+                && self.frame.is_some_and(|frame| frame.has_area())
+                && self.frame == frame
+        } else {
+            masked(&self.says.contents) == masked(&now.contents)
+        }
     }
+}
+
+fn has_letter(text: &str) -> bool {
+    text.chars().any(char::is_alphabetic)
+}
+
+/// A text with every run of digits made equal: a running time or a count makes no
+/// other item.
+fn masked(text: &str) -> String {
+    let mut masked = String::with_capacity(text.len());
+    let mut in_number = false;
+    for c in text.chars() {
+        if !c.is_numeric() {
+            masked.push(c);
+        } else if !in_number {
+            masked.push('0');
+        }
+        in_number = c.is_numeric();
+    }
+    masked
+}
+
+/// Which of two texts names a row: the earlier one, unless only the later one has a
+/// letter.
+fn naming<'text>(earlier: &'text str, later: Option<&'text str>) -> &'text str {
+    later
+        .filter(|later| has_letter(later) && !has_letter(earlier))
+        .unwrap_or(earlier)
 }
 
 /// One control, with what the walk needs to go on.
@@ -231,19 +274,26 @@ fn first_text<S: Source>(row: &Described<S>, place: &Place, look: &Look) -> Opti
             .collect()
     };
     let mut waiting = below(row, place);
+    // A text without a letter, such as a row number.
+    let mut number = None;
     for _ in 0..MAX_ROW {
-        let (element, place) = waiting.pop()?;
+        let Some((element, place)) = waiting.pop() else {
+            break;
+        };
         let Ok(Some(described)) = describe_alone(&element, &place, look) else {
             continue;
         };
         if let Some(text) = shown_text(&described.node) {
-            return Some(text.to_owned());
+            if has_letter(text) {
+                return Some(text.to_owned());
+            }
+            number.get_or_insert_with(|| text.to_owned());
         }
         if !described.node.password {
             waiting.extend(below(&described, &place));
         }
     }
-    None
+    number
 }
 
 const fn tree_parent(place: &Place) -> Option<ControlRole> {
@@ -781,14 +831,19 @@ impl<'read, S: Source> Reading<'read, S> {
 
     pub(super) fn finish(self) -> Found {
         let mut found = self.found;
-        name_rows(&mut found.nodes);
         note_rows(&found.nodes, &self.frames, &mut found.places);
+        name_rows(&mut found.nodes);
         found
     }
 }
 
-/// Gives each row without a name the first text inside it, as [`describe`] does.
+/// Gives each row without a name the first text inside it that has a letter, or else
+/// the first one, as [`describe`] does.
 fn name_rows(nodes: &mut [ControlNode]) {
+    let unnamed: Vec<bool> = nodes
+        .iter()
+        .map(|node| is_row(node.role) && node.name.is_empty())
+        .collect();
     for index in 0..nodes.len() {
         let Some(node) = nodes.get(index) else {
             return;
@@ -797,8 +852,13 @@ fn name_rows(nodes: &mut [ControlNode]) {
             continue;
         };
         let mut above = node.parent;
-        while let Some(parent) = above.and_then(|index| nodes.get_mut(index)) {
-            if is_row(parent.role) && parent.name.is_empty() {
+        while let Some(at) = above {
+            let Some(parent) = nodes.get_mut(at) else {
+                break;
+            };
+            if unnamed.get(at) == Some(&true)
+                && (parent.name.is_empty() || naming(&parent.name, Some(&text)) == text)
+            {
                 parent.name.clone_from(&text);
             }
             above = parent.parent;
@@ -833,34 +893,69 @@ fn entries(nodes: &[ControlNode]) -> Vec<bool> {
         .collect()
 }
 
-/// For each control its name, or else the first text in it, or else the names of
-/// the cells right in it.
-fn labels(nodes: &[ControlNode]) -> Vec<Rc<str>> {
+/// For each control what it says as an entry, from a read whose rows have no names
+/// from their texts yet.
+fn says(nodes: &[ControlNode], rows: &[Option<usize>]) -> Vec<Says> {
     let mut first: Vec<Option<&str>> = vec![None; nodes.len()];
     // Every control comes after the one it is in, so the first text comes last.
     for (at, node) in nodes.iter().enumerate().rev() {
-        let text = shown_text(node).or_else(|| first.get(at).copied().flatten());
+        let inner = first.get(at).copied().flatten();
+        let text = shown_text(node).map_or(inner, |own| Some(naming(own, inner)));
         let around = node.parent.and_then(|parent| first.get_mut(parent));
-        if let (Some(_), Some(around)) = (text, around) {
-            *around = text;
+        if let (Some(text), Some(around)) = (text, around) {
+            *around = Some(naming(text, *around));
         }
     }
-    let label = |(node, first): (&ControlNode, Option<&str>)| {
-        let name = Some(node.name.as_str()).filter(|name| !name.trim().is_empty());
-        name.or(first).map(Rc::from)
-    };
     let mut cells: Vec<Vec<&str>> = vec![Vec::new(); nodes.len()];
-    for node in nodes.iter().filter(|node| node.role == ControlRole::Other) {
-        let row = node.parent.and_then(|parent| cells.get_mut(parent));
-        if let Some(row) = row.filter(|_| !node.name.trim().is_empty()) {
-            row.push(&node.name);
+    let mut contents: Vec<Vec<&str>> = vec![Vec::new(); nodes.len()];
+    for (node, row) in nodes.iter().zip(rows) {
+        let name = Some(node.name.as_str()).filter(|name| !name.trim().is_empty());
+        let (is_cell, is_link) = (
+            node.role == ControlRole::Other,
+            node.role == ControlRole::Link,
+        );
+        let in_row = node.parent.and_then(|parent| cells.get_mut(parent));
+        if let (true, Some(name), Some(in_row)) = (is_cell, name, in_row) {
+            in_row.push(name);
+        }
+        // The text of a link can be missing, and its name is then all there is.
+        let text = shown_text(node).or_else(|| name.filter(|_| is_cell || is_link));
+        if let (Some(text), Some(row)) = (text, row.and_then(|row| contents.get_mut(row))) {
+            row.push(text);
         }
     }
-    let labels = nodes.iter().zip(first).map(label);
-    labels
-        .zip(cells)
-        .map(|(label, cells)| label.unwrap_or_else(|| Rc::from(cells.join(", "))))
+    let inside = first.into_iter().zip(cells).zip(contents);
+    nodes
+        .iter()
+        .zip(inside)
+        .map(|(node, ((first, cells), contents))| {
+            let cells = cells.join(", ");
+            let label = if node.name.trim().is_empty() {
+                first.map_or(cells.as_str(), |first| naming(first, Some(&cells)))
+            } else {
+                &node.name
+            };
+            Says {
+                label: label.into(),
+                // No text has this in it, so two can never read as one.
+                contents: contents.join("\n\u{1f}").into(),
+            }
+        })
         .collect()
+}
+
+/// For each control the nearest entry that it is in, or that it is.
+fn rows_around(nodes: &[ControlNode], entries: &[bool]) -> Vec<Option<usize>> {
+    let mut rows: Vec<Option<usize>> = Vec::with_capacity(nodes.len());
+    for (at, (node, is_entry)) in nodes.iter().zip(entries).enumerate() {
+        let around = node.parent.and_then(|parent| rows.get(parent).copied());
+        rows.push(if *is_entry {
+            Some(at)
+        } else {
+            around.flatten()
+        });
+    }
+    rows
 }
 
 /// Notes for each control the nearest entry that it is in.
@@ -869,25 +964,23 @@ fn note_rows(
     frames: &[Option<Frame>],
     places: &mut HashMap<ControlKey, Place>,
 ) {
-    let labels = labels(nodes);
-    let mut rows: Vec<Option<usize>> = Vec::with_capacity(nodes.len());
-    let all = nodes.iter().zip(frames).zip(entries(nodes));
-    for (at, ((node, frame), is_entry)) in all.enumerate() {
-        let around = node.parent.and_then(|parent| rows.get(parent).copied());
-        let nearest = if is_entry { Some(at) } else { around.flatten() };
-        rows.push(nearest);
-        let entry = nearest.and_then(|at| nodes.get(at).zip(labels.get(at)));
-        // Without one here, a part keeps the entry that a whole read found.
-        if let (Some((entry, label)), Some(Place::Tree { row, .. })) =
-            (entry, places.get_mut(&node.key))
-        {
+    let rows = rows_around(nodes, &entries(nodes));
+    let says = says(nodes, &rows);
+    for ((node, frame), nearest) in nodes.iter().zip(frames).zip(rows) {
+        let Some(Place::Tree { row, .. }) = places.get_mut(&node.key) else {
+            continue;
+        };
+        if let Some((entry, says)) = nearest.and_then(|at| nodes.get(at).zip(says.get(at))) {
             *row = Some(Row {
                 key: entry.key.clone(),
-                label: Rc::clone(label),
+                says: says.clone(),
                 frame: *frame,
                 // A cell or a column right in a table: its row gave no answer.
-                unique: entry.role != ControlRole::Other,
+                shared: entry.role == ControlRole::Other,
             });
+        } else if let Some(row) = row {
+            // A part inside an entry. The place it got is that of the part.
+            row.frame = *frame;
         }
     }
     mark_equal_rows(places);
@@ -901,34 +994,39 @@ pub(super) fn mark_equal_rows(places: &mut HashMap<ControlKey, Place>) {
     for place in places.values() {
         if let Place::Tree { row: Some(row), .. } = place {
             let key = first
-                .entry(Rc::clone(&row.label))
+                .entry(Rc::clone(&row.says.label))
                 .or_insert_with(|| row.key.clone());
             if *key != row.key {
-                shared.insert(Rc::clone(&row.label));
+                shared.insert(Rc::clone(&row.says.label));
             }
         }
     }
     for place in places.values_mut() {
         if let Place::Tree { row: Some(row), .. } = place {
-            row.unique &= !shared.contains(&row.label);
+            row.shared |= shared.contains(&row.says.label);
         }
     }
 }
 
-/// The label of an entry now, by the same rule as in a read. `None` when something
-/// in it gave no answer, which could be the label.
-pub(super) fn label_of<S: Source>(
+/// What an entry says now, by the same rule as in a read. `None` when something in it
+/// gave no answer, which could make the difference.
+pub(super) fn says_now<S: Source>(
     registry: &mut Registry<S>,
     look: &Look,
     entry: S,
     place: Place,
     clip: Option<Frame>,
-) -> Option<Rc<str>> {
+) -> Option<Says> {
     let mut reading = Reading::new(registry, look);
     reading.tree(entry, place, clip);
-    let found = reading.finish();
-    let label = labels(&found.nodes).into_iter().next();
-    label.filter(|_| !found.truncated)
+    let found = reading.found;
+    let mut entries = entries(&found.nodes);
+    // Some are entries only for the list around them, which is not read here.
+    if let Some(entry) = entries.first_mut() {
+        *entry = true;
+    }
+    let says = says(&found.nodes, &rows_around(&found.nodes, &entries));
+    says.into_iter().next().filter(|_| !found.truncated)
 }
 
 #[cfg(test)]
@@ -1396,6 +1494,143 @@ mod tests {
         }
     }
 
+    /// An entry with nothing in it but this.
+    fn saying(text: &str) -> Says {
+        let text: Rc<str> = text.trim().into();
+        Says {
+            label: Rc::clone(&text),
+            contents: text,
+        }
+    }
+
+    /// A row with a text in each cell, and a button in the last one.
+    fn cells(id: u64, texts: &[&str]) -> Fake {
+        let texts = (id + 10..).step_by(2).zip(texts);
+        let text = |(id, text): (u64, &&str)| {
+            let text = valued(id, "AXStaticText", Field::Absent, text);
+            holder(id + 1, "AXCell", vec![text])
+        };
+        let mut cells: Vec<_> = texts.map(text).collect();
+        let button = control(id + 1, "AXButton", "Delete");
+        cells.push(holder(id + 2, "AXCell", vec![button]));
+        holder(id, "AXRow", cells)
+    }
+
+    #[test]
+    fn a_row_number_or_a_role_does_not_prove_which_item_it_is() {
+        let here = frame(10.0, 10.0, 20.0, 20.0);
+        for (first, label) in [("1", "Anna"), ("Admin", "Admin")] {
+            let table = vec![
+                cells(100, &[first, "Anna", "5 min"]),
+                cells(200, &["2", "Carl", "7 min"]),
+            ];
+            let found = read(holder(1, "AXTable", table));
+            let kept = row_of(&found, 101).unwrap();
+            assert_eq!(&*kept.says.label, label);
+            let mut registry = Registry::default();
+            let look = look();
+            let mut is_still = |texts: &[&str]| {
+                let now = says_now(&mut registry, &look, cells(100, texts), TREE, None);
+                kept.is_still(now.as_ref(), here)
+            };
+            assert!(is_still(&[first, "Anna", "5 min"]));
+            assert!(is_still(&[first, "Anna", "16 min"]), "a running time");
+            assert!(!is_still(&[first, "Ben", "5 min"]));
+            assert!(!is_still(&[first, "Anna"]), "a cell is missing");
+        }
+    }
+
+    #[test]
+    fn a_row_of_numbers_has_to_be_the_same_in_every_one() {
+        let found = read(holder(1, "AXTable", vec![cells(100, &["1", "555 01"])]));
+        let kept = row_of(&found, 101).unwrap();
+        let (here, there) = (frame(10.0, 10.0, 20.0, 20.0), frame(10.0, 90.0, 20.0, 20.0));
+        let same = kept.says.clone();
+        assert!(kept.is_still(Some(&same), here));
+        assert!(!kept.is_still(Some(&same), there), "only its place tells");
+        let mut registry = Registry::default();
+        let other = cells(100, &["1", "555 02"]);
+        let other = says_now(&mut registry, &look(), other, TREE, None);
+        assert!(!kept.is_still(other.as_ref(), here));
+    }
+
+    #[test]
+    fn a_text_without_a_letter_names_a_row_only_when_nothing_else_does() {
+        let row = |texts: &[&str]| {
+            let place = Place::Tree {
+                parent: Some(ControlRole::Table),
+                web: false,
+                row: None,
+            };
+            let found = read(holder(1, "AXTable", vec![cells(100, texts)]));
+            let is_row = |node: &&ControlNode| node.role == ControlRole::ListItem;
+            let name = found.nodes.iter().find(is_row).unwrap().name.clone();
+            let before_an_action = describe(&cells(100, texts), &place, &look()).unwrap();
+            assert_eq!(before_an_action.node.name, name);
+            (name, row_of(&found, 100).unwrap().says.label.to_string())
+        };
+        let both = |name: &str| (name.to_owned(), name.to_owned());
+        assert_eq!(row(&["1", "Anna", "Ben"]), both("Anna"));
+        assert_eq!(row(&["1", "2"]), both("1"));
+        assert_eq!(row(&["", ""]), both(""));
+        let number = valued(11, "AXStaticText", Field::Absent, "1");
+        let named = holder(10, "AXRow", vec![number, control(12, "AXCell", "Anna")]);
+        let found = read(holder(1, "AXTable", vec![named]));
+        assert_eq!(&*row_of(&found, 10).unwrap().says.label, "Anna");
+    }
+
+    #[test]
+    fn the_name_of_a_link_or_the_value_of_a_cell_tells_an_item_too() {
+        let row = |link, value| {
+            let role = valued(11, "AXStaticText", Field::Absent, "Admin");
+            let value = valued(12, "AXTextField", Field::Absent, value);
+            holder(10, "AXRow", vec![role, value, control(13, "AXLink", link)])
+        };
+        let found = read(holder(1, "AXTable", vec![row("Anna", "x")]));
+        let kept = row_of(&found, 10).unwrap();
+        for (link, value, same) in [
+            ("Anna", "x", true),
+            ("Ben", "x", false),
+            ("Anna", "y", false),
+        ] {
+            let now = says_now(
+                &mut Registry::default(),
+                &look(),
+                row(link, value),
+                TREE,
+                None,
+            );
+            assert_eq!(kept.is_still(now.as_ref(), None), same, "{link} {value}");
+        }
+    }
+
+    #[test]
+    fn a_part_of_a_row_notes_where_each_control_is_itself() {
+        let (here, there) = (frame(10.0, 10.0, 20.0, 20.0), frame(50.0, 50.0, 9.0, 9.0));
+        let row = Row {
+            key: ControlKey(vec![1, 100]),
+            says: saying("Beta"),
+            frame: there,
+            shared: true,
+        };
+        let place = Place::Tree {
+            parent: Some(ControlRole::ListItem),
+            web: false,
+            row: Some(row),
+        };
+        let mut registry = Registry::default();
+        let look = look();
+        let mut reading = Reading::new(&mut registry, &look);
+        let cell = holder(2, "AXCell", vec![control(3, "AXButton", "Delete")]);
+        assert!(reading.tree(cell, place, None));
+        let found = reading.finish();
+        for id in [2, 3] {
+            let row = row_of(&found, id).unwrap();
+            assert!(row.is_still(Some(&saying("Beta")), here));
+            assert!(!row.is_still(Some(&saying("Beta")), there));
+        }
+    }
+
     #[test]
     fn a_control_knows_the_row_it_is_in() {
         let row = |id, name| {
@@ -1412,7 +1647,7 @@ mod tests {
         );
         let plain = control(3, "AXButton", "Delete");
         let found = read(holder(1, "AXWindow", vec![table, plain]));
-        let label = |id| row_of(&found, id).map(|row| &*row.label);
+        let label = |id| row_of(&found, id).map(|row| &*row.says.label);
         assert_eq!((label(12), label(22)), (Some("Alpha"), Some("Beta")));
         assert_eq!(label(20), Some("Beta"), "the row itself");
         assert_eq!((label(32), label(3), label(2)), (Some(""), None, None));
@@ -1432,7 +1667,7 @@ mod tests {
         };
         let list = holder(2, "AXList", vec![entry(10, "Alpha"), entry(20, "Beta")]);
         let found = read(holder(1, "AXWindow", vec![list]));
-        let label = |found: &Found, id| row_of(found, id).map(|row| row.label.to_string());
+        let label = |found: &Found, id| row_of(found, id).map(|row| row.says.label.to_string());
         assert_eq!(label(&found, 22), Some("Beta".into()));
         let row = |id| holder(id, "AXRow", vec![control(id + 1, "AXButton", "Delete")]);
         let boxed = holder(3, "AXGroup", vec![row(10), row(20)]);
@@ -1455,15 +1690,15 @@ mod tests {
         let kept = row_of(&found, 12).unwrap();
         let mut registry = Registry::default();
         let look = look();
-        let mut now = |row| label_of(&mut registry, &look, row, TREE, None);
-        assert!(kept.is_still(now(row("Alpha")).as_deref(), None));
+        let mut now = |row| says_now(&mut registry, &look, row, TREE, None);
+        assert!(kept.is_still(now(row("Alpha")).as_ref(), None));
         // The app uses the row's controls again for another item.
-        assert!(!kept.is_still(now(row("Beta")).as_deref(), None));
-        assert!(!kept.is_still(now(silent(10, None)).as_deref(), None));
+        assert!(!kept.is_still(now(row("Beta")).as_ref(), None));
+        assert!(!kept.is_still(now(silent(10, None)).as_ref(), None));
         // Something in it gave no answer, and that could be its label.
         let text = valued(11, "AXStaticText", Field::Absent, "Alpha");
         let unsure = holder(10, "AXRow", vec![silent(13, None), text]);
-        assert!(!kept.is_still(now(unsure).as_deref(), None));
+        assert!(!kept.is_still(now(unsure).as_ref(), None));
     }
 
     /// A row with its name in one cell and a button in another.
@@ -1487,18 +1722,18 @@ mod tests {
         for role in ["AXTable", "AXOutline"] {
             let found = read(holder(1, "AXWindow", vec![holder(2, role, rows.clone())]));
             let kept = row_of(&found, 12).unwrap();
-            assert_eq!((kept.key.0.get(1), &*kept.label), (Some(&10), "Alpha"));
+            assert_eq!((kept.key.0.get(1), &*kept.says.label), (Some(&10), "Alpha"));
             let mut registry = Registry::default();
             let look = look();
-            let mut now = |name| label_of(&mut registry, &look, two_cells(10, name), TREE, None);
+            let mut now = |name| says_now(&mut registry, &look, two_cells(10, name), TREE, None);
             let (here, there) = (frame(10.0, 10.0, 20.0, 20.0), frame(10.0, 90.0, 20.0, 20.0));
             // The same row, scrolled, and then used again for another item.
-            assert!(kept.is_still(now("Alpha").as_deref(), there));
-            assert!(!kept.is_still(now("Gamma").as_deref(), here));
+            assert!(kept.is_still(now("Alpha").as_ref(), there));
+            assert!(!kept.is_still(now("Gamma").as_ref(), here));
             // Two rows with one label: the place has to be the same too.
             let twin = row_of(&found, 22).unwrap();
-            assert!(twin.is_still(Some("Beta"), here));
-            assert!(!twin.is_still(Some("Beta"), there));
+            assert!(twin.is_still(Some(&saying("Beta")), here));
+            assert!(!twin.is_still(Some(&saying("Beta")), there));
         }
     }
 
@@ -1509,8 +1744,8 @@ mod tests {
         let table = holder(2, "AXTable", vec![silent(40, Some(vec![cell]))]);
         let found = read(holder(1, "AXWindow", vec![table]));
         let kept = row_of(&found, 42).unwrap();
-        assert!(!kept.is_still(Some("Open"), frame(10.0, 90.0, 20.0, 20.0)));
-        assert!(kept.is_still(Some("Open"), frame(10.0, 10.0, 20.0, 20.0)));
+        assert!(!kept.is_still(Some(&saying("Open")), frame(10.0, 90.0, 20.0, 20.0)));
+        assert!(kept.is_still(Some(&saying("Open")), frame(10.0, 10.0, 20.0, 20.0)));
     }
 
     #[test]
@@ -1518,7 +1753,7 @@ mod tests {
         let cells = |last| vec![control(11, "AXCell", "May"), control(12, "AXCell", last)];
         let row = |id, last| holder(id, "AXRow", cells(last));
         let found = read(holder(1, "AXTable", vec![row(10, "7")]));
-        assert_eq!(&*row_of(&found, 10).unwrap().label, "May, 7");
+        assert_eq!(&*row_of(&found, 10).unwrap().says.label, "May, 7");
     }
 
     #[test]
@@ -1526,18 +1761,21 @@ mod tests {
         // In points: two displays can share the pixels.
         let row = |frame| Row {
             key: ControlKey(Vec::new()),
-            label: "".into(),
+            says: saying(""),
             frame,
-            unique: true,
+            shared: false,
         };
         let (here, there) = (frame(5.0, 5.0, 20.0, 9.0), frame(6.0, 5.0, 20.0, 9.0));
-        assert!(row(here).is_still(Some(" "), here));
-        assert!(!row(here).is_still(Some(""), there));
-        assert!(!row(here).is_still(Some("Alpha"), here));
+        assert!(row(here).is_still(Some(&saying(" ")), here));
+        assert!(!row(here).is_still(Some(&saying("")), there));
+        assert!(!row(here).is_still(Some(&saying("Alpha")), here));
         assert!(!row(here).is_still(None, here));
-        assert!(!row(None).is_still(Some(""), None), "no place to compare");
+        assert!(
+            !row(None).is_still(Some(&saying("")), None),
+            "no place to compare"
+        );
         let empty = frame(5.0, 5.0, 0.0, 0.0);
-        assert!(!row(empty).is_still(Some(""), empty));
+        assert!(!row(empty).is_still(Some(&saying("")), empty));
     }
 
     #[test]
