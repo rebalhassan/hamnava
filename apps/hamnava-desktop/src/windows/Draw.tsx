@@ -120,6 +120,33 @@ function hide(generation: number): void {
   void invoke("draw_hide", { generation }).catch(() => console.warn("Could not hide the drawing overlay."));
 }
 
+/** Installs one scene's keyframes. An inline <style> would do in development, but
+ * the release CSP blocks those, and the pointer would jump instead of gliding. */
+function useKeyframes(css: string): void {
+  useLayoutEffect(() => {
+    if (!css || !("adoptedStyleSheets" in document)) return;
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(css);
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    return () => {
+      document.adoptedStyleSheets = document.adoptedStyleSheets.filter((each) => each !== sheet);
+    };
+  }, [css]);
+}
+
+/** The pointer's route and click presses, as keyframes named after the scene. */
+function keyframesFor(scene: Scene, plan: ReturnType<typeof timeline>): string {
+  const percent = (time: number): string => `${100 * time / Math.max(1, plan.duration)}%`;
+  const route = plan.frames.map(frame => `${percent(frame.time)} { transform: ${translate(frame.point)}; }`).join("\n");
+  const presses = plan.cues.flatMap((cue, i) => scene.shapes[i].kind === "click" ? [
+    `${percent(cue.actionAtMs)} { transform: scale(1); }`,
+    `${percent(cue.actionAtMs + cue.actionMs * 80 / 460)} { transform: scale(0.82); }`,
+    `${percent(cue.actionAtMs + cue.actionMs * 160 / 460)} { transform: scale(1); }`,
+  ] : []).join("\n");
+  return `@keyframes draw-route-${scene.generation} { ${route} }
+@keyframes draw-press-${scene.generation} { 0% { transform: scale(1); } ${presses} 100% { transform: scale(1); } }`;
+}
+
 /** Shared, display-only SVG overlay. Animation runs in the webview, not native IPC. */
 export function Draw(): JSX.Element | null {
   const [scene, setScene] = useState<Scene | null>(null);
@@ -188,17 +215,11 @@ export function Draw(): JSX.Element | null {
     void invoke("draw_route", { generation: scene.generation, scale: scene.scale, holdMs: scene.hold_ms, frames })
       .catch(() => console.warn("Could not send the pointer route to the pet."));
   }, [scene, plan]);
+  useKeyframes(useMemo(() => scene && plan ? keyframesFor(scene, plan) : "", [scene, plan]));
   if (!scene || !plan) return null;
 
   const routeName = `draw-route-${scene.generation}`;
   const pressName = `draw-press-${scene.generation}`;
-  const percent = (time: number): string => `${100 * time / Math.max(1, plan.duration)}%`;
-  const route = plan.frames.map(frame => `${percent(frame.time)} { transform: ${translate(frame.point)}; }`).join("\n");
-  const presses = plan.cues.flatMap((cue, i) => scene.shapes[i].kind === "click" ? [
-    `${percent(cue.actionAtMs)} { transform: scale(1); }`,
-    `${percent(cue.actionAtMs + cue.actionMs * 80 / 460)} { transform: scale(0.82); }`,
-    `${percent(cue.actionAtMs + cue.actionMs * 160 / 460)} { transform: scale(1); }`,
-  ] : []).join("\n");
   const spots = plan.cues.flatMap((cue, i) => scene.shapes[i].kind === "spotlight" && scene.shapes[i].points.length > 0
     ? [spotFor(scene.shapes[i], cue, i, scene)] : []);
   const final = plan.finalPointer;
@@ -212,8 +233,6 @@ export function Draw(): JSX.Element | null {
 
   return (
     <svg key={scene.generation} className="draw-layer" data-leaving={leaving} viewBox={`0 0 ${scene.width} ${scene.height}`} preserveAspectRatio="none" aria-hidden="true">
-      <style>{`@keyframes ${routeName} { ${route} }
-        @keyframes ${pressName} { 0% { transform: scale(1); } ${presses} 100% { transform: scale(1); } }`}</style>
       {spots.length > 0 && <Spotlight spots={spots} scene={scene} />}
       {scene.shapes.map((shape, i) => {
         const cue = plan.cues[i];
