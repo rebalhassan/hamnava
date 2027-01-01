@@ -291,6 +291,9 @@ enum Agreement {
     Different,
 }
 
+/// Any large odd number will do; the values are fingerprints already.
+const BASE: u64 = 0x9E37_79B9_7F4A_7C15;
+
 /// Fingerprints of the values inside a control.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Contents {
@@ -324,6 +327,8 @@ struct Tree<'src> {
     size: Vec<usize>,
     /// `values` in that order.
     in_order: Vec<Option<u64>>,
+    /// Fingerprints of the first ones of `in_order`, from none to all.
+    sums: Vec<u64>,
     /// What the values inside each control are, and which of them were read.
     contents: Vec<Contents>,
     groups: HashMap<Place<'src>, Vec<usize>>,
@@ -411,7 +416,14 @@ impl<'src> Tree<'src> {
                 *entry = *value;
             }
         }
+        let mut sums = vec![0_u64];
+        let mut sum = 0_u64;
+        for value in &in_order {
+            sum = sum.wrapping_mul(BASE).wrapping_add(value.unwrap_or(1));
+            sums.push(sum);
+        }
         Self {
+            sums,
             contents: contents(&values, &outer, hasher),
             values,
             names: names_inside(&nodes, &outer, hasher),
@@ -484,6 +496,36 @@ impl<'src> Tree<'src> {
         self.contents.get(at).copied()
     }
 
+    /// A fingerprint of the values in this range of `in_order`.
+    fn sum(&self, range: &Range<usize>) -> u64 {
+        let until = |at: usize| self.sums.get(at).copied().unwrap_or_default();
+        let length = u32::try_from(range.len()).unwrap_or(u32::MAX);
+        until(range.end).wrapping_sub(until(range.start).wrapping_mul(BASE.wrapping_pow(length)))
+    }
+
+    /// How many values are the same before the first different one, or nothing
+    /// if all are. Halves the range each time instead of walking it: a change
+    /// deep down is looked for from every control around it.
+    fn same_until(&self, ours: Range<usize>, other: &Self, theirs: usize) -> Option<usize> {
+        let same = |length: usize| {
+            self.sum(&(ours.start..ours.start + length)) == other.sum(&(theirs..theirs + length))
+        };
+        if same(ours.len()) {
+            return None;
+        }
+        // The first `low` are the same, the first `high` are not.
+        let (mut low, mut high) = (0, ours.len());
+        while high - low > 1 {
+            let middle = low + (high - low) / 2;
+            if same(middle) {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        Some(low)
+    }
+
     /// Compares what is inside two controls; with `own` also their own values.
     fn agreement(&self, at: usize, other: &Self, index: usize, own: bool) -> Agreement {
         if self.names(at) != other.names(index) {
@@ -498,23 +540,20 @@ impl<'src> Tree<'src> {
             return Agreement::Different;
         }
         let skip = usize::from(!own);
-        let pairs = self
-            .in_order
-            .get(ours)
-            .into_iter()
-            .flatten()
-            .zip(other.in_order.get(theirs).into_iter().flatten())
-            .skip(skip);
+        let (mut a, mut b) = (ours.start + skip, theirs.start + skip);
         let (mut conflicts, mut unknown) = (0, 0);
-        for pair in pairs {
-            match pair {
-                (Some(ours), Some(theirs)) if ours != theirs => conflicts += 1,
-                (None, Some(_)) | (Some(_), None) => unknown += 1,
-                _ => {}
+        while let Some(same) = self.same_until(a..ours.end, other, b) {
+            let value = |tree: &Self, at: usize| tree.in_order.get(at).copied().flatten();
+            if value(self, a + same).is_some() && value(other, b + same).is_some() {
+                conflicts += 1;
+            } else {
+                unknown += 1;
             }
             if conflicts > 1 {
                 return Agreement::Different;
             }
+            a += same + 1;
+            b += same + 1;
         }
         match (conflicts, unknown) {
             (0, 0) => Agreement::Same,
@@ -1828,6 +1867,44 @@ mod tests {
             nodes[5_001].value = Some("b".to_owned());
             assert_eq!(map.apply(window("1", nodes)).changed.len(), 1);
             assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn values_are_compared_like_one_by_one(
+            pairs in proptest::collection::vec(
+                (proptest::option::of(0..3_u8), proptest::option::of(0..3_u8)),
+                0..12,
+            ),
+        ) {
+            let read = |values: Vec<Option<u8>>| {
+                let mut nodes = vec![node(1, None, ControlRole::Group, "")];
+                for value in values {
+                    let mut field = node(2, Some(0), ControlRole::Edit, "Key");
+                    field.value = value.map(|value| value.to_string());
+                    nodes.push(field);
+                }
+                nodes
+            };
+            let (old, new): (Vec<_>, Vec<_>) = pairs.iter().copied().unzip();
+            let (old, new) = (read(old), read(new));
+            let hasher = RandomState::new();
+            let (old, new) = (
+                Tree::read(&old, false, &hasher),
+                Tree::read(&new, false, &hasher),
+            );
+            let count = |both: bool| {
+                let differ = pairs.iter().filter(|(a, b)| a != b);
+                differ.filter(|(a, b)| (a.is_some() && b.is_some()) == both).count()
+            };
+            let expected = match (count(true), count(false)) {
+                (0, 0) => Agreement::Same,
+                (0, _) => Agreement::Unknown,
+                (1, 0) => Agreement::OneValue,
+                _ => Agreement::Different,
+            };
+            proptest::prop_assert_eq!(old.agreement(0, &new, 0, false), expected);
         }
     }
 
