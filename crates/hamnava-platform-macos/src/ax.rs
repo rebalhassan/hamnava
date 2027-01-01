@@ -402,6 +402,11 @@ impl Element {
         Ok(element)
     }
 
+    /// Until when its calls are made.
+    pub const fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
     /// The element that an attribute of this one names.
     pub fn named_in(&self, attribute: &Attribute) -> Option<Self> {
         Self::adopt(attribute.value()?.clone(), self.deadline).ok()

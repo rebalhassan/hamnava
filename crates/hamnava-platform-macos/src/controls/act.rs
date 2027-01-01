@@ -247,23 +247,25 @@ mod native {
     }
 
     pub(in super::super) fn act(
-        session: &Session,
+        session: &mut Session,
         target: &ControlTarget,
         verb: ControlVerb,
         text: Option<&str>,
         caller: &Caller,
     ) -> Result<ActOutcome, PlatformError> {
         require_permission()?;
-        open_window(&target.window_id)?;
+        let window = open_window(&target.window_id)?;
         let (element, place) =
             session.control(&target.window_id, &target.key, within(CHECK_TIME))?;
         let pid = element.pid()?;
         check_process(pid)?;
-        let seen = describe(&element, &place, &look()?)
-            .ok_or_else(|| unavailable("that control is gone"))?;
+        let look = look()?;
+        let seen =
+            describe(&element, &place, &look).ok_or_else(|| unavailable("that control is gone"))?;
         if !check(&seen.node, target, verb)? || has_to_be_typed(&place, verb) {
             return Ok(ActOutcome::Unsupported);
         }
+        session.check_row(&window, &element, &place, &seen.node.bounds, &look)?;
         let ready = Ready {
             element,
             place,
@@ -542,7 +544,11 @@ mod tests {
 
     #[test]
     fn a_field_in_a_page_is_always_typed_into() {
-        let place = |web| Place::Tree { parent: None, web };
+        let place = |web| Place::Tree {
+            parent: None,
+            web,
+            row: None,
+        };
         assert!(has_to_be_typed(&place(true), ControlVerb::Fill));
         assert!(!has_to_be_typed(&place(false), ControlVerb::Fill));
         assert!(!has_to_be_typed(&place(true), ControlVerb::Press));

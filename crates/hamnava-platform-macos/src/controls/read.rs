@@ -9,14 +9,14 @@ use accessibility_sys::{
     kAXWindowsAttribute,
 };
 use hamnava_platform::worker::Caller;
-use hamnava_platform::{ControlKey, PlatformError, WindowControls};
+use hamnava_platform::{ControlKey, MonitorBounds, PlatformError, WindowControls};
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSRunningApplication;
 
 use super::act::refusal;
 use super::registry::{exited, Registry};
 use super::roles::{is_chromium, is_password, Field, WakeWatch};
-use super::walk::{clip_from, Entry, Facts, Found, Look, Place, Reading, Source, Value};
+use super::walk::{clip_from, label_of, Entry, Facts, Found, Look, Place, Reading, Source, Value};
 use crate::ax::{frame, is_own, require_permission, within, Attribute, Element, MESSAGING_TIMEOUT};
 use crate::frame::Frame;
 use crate::geometry::displays;
@@ -289,6 +289,19 @@ fn clip_around(element: &Element, window: Frame) -> Option<Frame> {
     Some(window)
 }
 
+/// Whether an element is the other one or somewhere in it.
+fn is_in(element: &Element, outer: &Element) -> Result<bool, PlatformError> {
+    let mut next = Some(element.clone());
+    for _ in 0..MAX_ABOVE {
+        match next {
+            Some(element) if element == *outer => return Ok(true),
+            Some(element) => next = element.element("AXParent")?,
+            None => break,
+        }
+    }
+    Ok(false)
+}
+
 /// The app's menus that are open now and not part of its menu bar.
 ///
 /// In native windows an open menu is inside the control that opened it, where the
@@ -355,6 +368,7 @@ pub(super) struct Session {
 const TREE: Place = Place::Tree {
     parent: None,
     web: false,
+    row: None,
 };
 
 pub(super) fn look() -> Result<Look, PlatformError> {
@@ -381,6 +395,32 @@ impl Session {
         let place = known.places.get(key).ok_or_else(gone)?;
         let element = self.registry.get(key).ok_or_else(gone)?;
         Ok((element.until(deadline, MESSAGING_TIMEOUT)?, place.clone()))
+    }
+
+    /// Refuses a control in a list whose entry now shows another item than when it
+    /// was read. `bounds` is where the control is now.
+    pub(super) fn check_row(
+        &mut self,
+        window: &Window,
+        element: &Element,
+        place: &Place,
+        bounds: &MonitorBounds,
+        look: &Look,
+    ) -> Result<(), PlatformError> {
+        let Place::Tree { row: Some(row), .. } = place else {
+            return Ok(());
+        };
+        let (entry, entry_place) = self.control(&window.id(), &row.key, element.deadline())?;
+        let clip = clip_around(&entry, window.frame);
+        let inside = is_in(element, &entry)?;
+        let label = label_of(&mut self.registry, look, entry, entry_place, clip);
+        if inside && row.is_still(label.as_deref(), bounds) {
+            Ok(())
+        } else {
+            Err(unavailable(
+                "the list has changed there; read the window again",
+            ))
+        }
     }
 
     /// Lets go of everything that belongs to processes that have ended.

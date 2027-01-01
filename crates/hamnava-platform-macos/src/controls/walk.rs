@@ -1,6 +1,7 @@
 //! Turns an app's elements into the controls of a window. Pure: it sees an
 //! element only through [`Source`], so it is tested on made-up ones.
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use hamnava_platform::{
     ControlKey, ControlNode, ControlOrigin, ControlRole, ControlVerb, MonitorBounds,
@@ -107,6 +108,8 @@ pub(super) enum Place {
         parent: Option<ControlRole>,
         /// Inside a web page.
         web: bool,
+        /// The entry of a list, table or outline that it is, or is in.
+        row: Option<Row>,
     },
     /// The menu bar itself.
     MenuBar,
@@ -118,6 +121,33 @@ pub(super) enum Place {
         /// Whether it is on the screen, which an entry of a closed menu is not.
         shown: bool,
     },
+}
+
+/// An entry of a list, table or outline, as it was when a control in it was read.
+/// Apps use the same elements again for other items, and "Delete" then has the
+/// same name in every one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Row {
+    pub(super) key: ControlKey,
+    /// Its name, or else the first text in it, as the core's map has it.
+    label: Rc<str>,
+    /// Where the control was, for an entry without a label.
+    bounds: MonitorBounds,
+}
+
+impl Row {
+    /// Whether this is the same item, from the label the entry has now and the
+    /// place the control has now.
+    pub(super) fn is_still(&self, label: Option<&str>, bounds: &MonitorBounds) -> bool {
+        let Some(label) = label else {
+            return false;
+        };
+        if self.label.trim().is_empty() && label.trim().is_empty() {
+            self.bounds.width > 0 && self.bounds == *bounds
+        } else {
+            *self.label == *label
+        }
+    }
 }
 
 /// One control, with what the walk needs to go on.
@@ -223,6 +253,10 @@ fn inside<S>(described: &Described<S>, place: &Place) -> Place {
         parent: Some(described.node.role),
         web: matches!(place, Place::Tree { web: true, .. })
             || described.node.role == ControlRole::Document,
+        row: match place {
+            Place::Tree { row, .. } => row.clone(),
+            _ => None,
+        },
     }
 }
 
@@ -714,6 +748,7 @@ impl<'read, S: Source> Reading<'read, S> {
     pub(super) fn finish(self) -> Found {
         let mut found = self.found;
         name_rows(&mut found.nodes);
+        note_rows(&found.nodes, &mut found.places);
         found
     }
 }
@@ -737,10 +772,89 @@ fn name_rows(nodes: &mut [ControlNode]) {
     }
 }
 
+/// Which controls are entries of a list, table or outline; the same rule as in
+/// the core's map.
+fn entries(nodes: &[ControlNode]) -> Vec<bool> {
+    // Whether a control has something in it, and nothing but entries.
+    let mut inside: Vec<Option<bool>> = vec![None; nodes.len()];
+    for node in nodes {
+        if let Some(only) = node.parent.and_then(|parent| inside.get_mut(parent)) {
+            *only = Some(only.unwrap_or(true) && is_row(node.role));
+        }
+    }
+    let role = |at: usize| nodes.get(at).map(|node| node.role);
+    nodes
+        .iter()
+        .zip(inside)
+        .map(|(node, inside)| {
+            let in_list = matches!(
+                node.parent.and_then(role),
+                Some(ControlRole::List | ControlRole::Tree | ControlRole::Table)
+            );
+            // Some lists keep all their entries in one plain box.
+            let is_box =
+                matches!(node.role, ControlRole::Group | ControlRole::Pane) && inside == Some(true);
+            is_row(node.role) || (in_list && !is_box)
+        })
+        .collect()
+}
+
+/// For each control its name, or else the first text in it.
+fn labels(nodes: &[ControlNode]) -> Vec<Rc<str>> {
+    let mut first: Vec<Option<&str>> = vec![None; nodes.len()];
+    // Every control comes after the one it is in, so the first text comes last.
+    for (at, node) in nodes.iter().enumerate().rev() {
+        let text = shown_text(node).or_else(|| first.get(at).copied().flatten());
+        let around = node.parent.and_then(|parent| first.get_mut(parent));
+        if let (Some(_), Some(around)) = (text, around) {
+            *around = text;
+        }
+    }
+    let label = |(node, first): (&ControlNode, Option<&str>)| {
+        let name = Some(node.name.as_str()).filter(|name| !name.trim().is_empty());
+        Rc::from(name.or(first).unwrap_or_default())
+    };
+    nodes.iter().zip(first).map(label).collect()
+}
+
+/// Notes for each control the nearest entry that it is in.
+fn note_rows(nodes: &[ControlNode], places: &mut HashMap<ControlKey, Place>) {
+    let labels = labels(nodes);
+    let mut rows: Vec<Option<usize>> = Vec::with_capacity(nodes.len());
+    for (at, (node, is_entry)) in nodes.iter().zip(entries(nodes)).enumerate() {
+        let around = node.parent.and_then(|parent| rows.get(parent).copied());
+        let nearest = if is_entry { Some(at) } else { around.flatten() };
+        rows.push(nearest);
+        let entry = nearest.and_then(|at| nodes.get(at).zip(labels.get(at)));
+        // Without one here, a part keeps the entry that a whole read found.
+        if let (Some((entry, label)), Some(Place::Tree { row, .. })) =
+            (entry, places.get_mut(&node.key))
+        {
+            *row = Some(Row {
+                key: entry.key.clone(),
+                label: Rc::clone(label),
+                bounds: node.bounds,
+            });
+        }
+    }
+}
+
+/// The label of an entry now, by the same rule as in a read.
+pub(super) fn label_of<S: Source>(
+    registry: &mut Registry<S>,
+    look: &Look,
+    entry: S,
+    place: Place,
+    clip: Option<Frame>,
+) -> Option<Rc<str>> {
+    let mut reading = Reading::new(registry, look);
+    reading.tree(entry, place, clip);
+    labels(&reading.finish().nodes).into_iter().next()
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
-    use std::rc::Rc;
 
     use super::super::roles::Field;
     use super::*;
@@ -885,6 +999,7 @@ mod tests {
     const TREE: Place = Place::Tree {
         parent: None,
         web: false,
+        row: None,
     };
 
     fn read(root: Fake) -> Found {
@@ -1017,6 +1132,7 @@ mod tests {
         let place = Place::Tree {
             parent: Some(ControlRole::Table),
             web: false,
+            row: None,
         };
         let again = describe(&row(10, "one"), &place, &look()).unwrap();
         assert_eq!(again.node.name, "one");
@@ -1182,6 +1298,103 @@ mod tests {
         assert!(found.nodes.len() <= MAX_NODES);
     }
 
+    fn row_of(found: &Found, id: i32) -> Option<&Row> {
+        let mut places = found.places.iter();
+        let (_, place) = places.find(|(key, _)| key.0.get(1) == Some(&id))?;
+        match place {
+            Place::Tree { row, .. } => row.as_ref(),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_control_knows_the_row_it_is_in() {
+        let row = |id, name| {
+            let inside = vec![
+                valued(id + 1, "AXStaticText", Field::Absent, name),
+                control(id + 2, "AXButton", "Delete"),
+            ];
+            holder(id, "AXRow", vec![holder(id + 3, "AXCell", inside)])
+        };
+        let table = holder(
+            2,
+            "AXTable",
+            vec![row(10, "Alpha"), row(20, "Beta"), row(30, " ")],
+        );
+        let plain = control(3, "AXButton", "Delete");
+        let found = read(holder(1, "AXWindow", vec![table, plain]));
+        let label = |id| row_of(&found, id).map(|row| &*row.label);
+        assert_eq!((label(12), label(22)), (Some("Alpha"), Some("Beta")));
+        assert_eq!(label(20), Some("Beta"), "the row itself");
+        assert_eq!((label(32), label(3), label(2)), (Some(""), None, None));
+        let number = |id| row_of(&found, id).unwrap().key.0.get(1).copied();
+        assert_eq!(number(22), Some(20));
+    }
+
+    #[test]
+    fn any_entry_of_a_list_is_a_row_but_a_box_around_entries_is_not() {
+        let entry = |id, name| {
+            let text = valued(id + 1, "AXStaticText", Field::Absent, name);
+            holder(
+                id,
+                "AXGroup",
+                vec![text, control(id + 2, "AXButton", "Delete")],
+            )
+        };
+        let list = holder(2, "AXList", vec![entry(10, "Alpha"), entry(20, "Beta")]);
+        let found = read(holder(1, "AXWindow", vec![list]));
+        let label = |found: &Found, id| row_of(found, id).map(|row| row.label.to_string());
+        assert_eq!(label(&found, 22), Some("Beta".into()));
+        let row = |id| holder(id, "AXRow", vec![control(id + 1, "AXButton", "Delete")]);
+        let boxed = holder(3, "AXGroup", vec![row(10), row(20)]);
+        let found = read(holder(
+            1,
+            "AXWindow",
+            vec![holder(2, "AXList", vec![boxed])],
+        ));
+        assert_eq!(label(&found, 3), None);
+        assert!(label(&found, 21).is_some());
+    }
+
+    #[test]
+    fn a_row_is_read_again_for_its_label() {
+        let row = |name| {
+            let text = valued(11, "AXStaticText", Field::Absent, name);
+            holder(10, "AXRow", vec![text, control(12, "AXButton", "Delete")])
+        };
+        let found = read(holder(1, "AXTable", vec![row("Alpha")]));
+        let kept = row_of(&found, 12).unwrap();
+        let mut registry = Registry::default();
+        let look = look();
+        let mut now = |row| label_of(&mut registry, &look, row, TREE, None);
+        assert!(kept.is_still(now(row("Alpha")).as_deref(), &NOWHERE));
+        // The app uses the row's controls again for another item.
+        assert!(!kept.is_still(now(row("Beta")).as_deref(), &NOWHERE));
+        assert!(!kept.is_still(now(silent(10, None)).as_deref(), &NOWHERE));
+    }
+
+    #[test]
+    fn a_row_without_a_label_has_to_be_in_the_same_place() {
+        let at = |x, width| MonitorBounds {
+            x,
+            width,
+            ..NOWHERE
+        };
+        let row = |bounds| Row {
+            key: ControlKey(Vec::new()),
+            label: "".into(),
+            bounds,
+        };
+        assert!(row(at(5, 20)).is_still(Some(" "), &at(5, 20)));
+        assert!(!row(at(5, 20)).is_still(Some(""), &at(6, 20)));
+        assert!(!row(at(5, 20)).is_still(Some("Alpha"), &at(5, 20)));
+        assert!(!row(at(5, 20)).is_still(None, &at(5, 20)));
+        assert!(
+            !row(NOWHERE).is_still(Some(""), &NOWHERE),
+            "no place to compare"
+        );
+    }
+
     #[test]
     fn a_page_counts_once_something_is_in_it() {
         assert!(!read(holder(1, "AXWebArea", vec![])).page);
@@ -1190,6 +1403,7 @@ mod tests {
         let inside = Place::Tree {
             parent: Some(ControlRole::Document),
             web: true,
+            row: None,
         };
         assert!(page.places.values().any(|place| *place == inside));
     }
