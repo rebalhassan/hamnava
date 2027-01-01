@@ -1,7 +1,9 @@
 //! Text recognition on this device, for windows whose controls cannot be read.
 //!
-//! The picture stays in memory, is overwritten after use and never leaves
-//! this computer. What was read is never logged.
+//! The picture stays in memory and never leaves this computer, and what was
+//! read is never logged. The pixels are overwritten after use, with one
+//! exception: if Windows is slow to let go of the picture after a reading was
+//! cancelled, its pixels may be released without being overwritten.
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -16,7 +18,7 @@ use windows::Media::Ocr::{OcrEngine, OcrResult};
 use windows::Win32::System::WinRT::IMemoryBufferByteAccess;
 use windows_sys::Win32::{
     Foundation::{BOOL, HWND, LPARAM, RECT},
-    Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS},
+    Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS},
     UI::WindowsAndMessaging::{
         EnumWindows, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic,
         IsWindowVisible, GWL_EXSTYLE, WS_EX_TRANSPARENT,
@@ -127,7 +129,7 @@ fn read(window: usize, deadline: Instant) -> Result<Vec<Line>, PlatformError> {
         return Ok(Vec::new());
     };
     let longest = OcrEngine::MaxImageDimension().map_err(winrt_error)?;
-    let (shot, area) = capture(window, deadline)?;
+    let (shot, area, mut covers) = capture(window, deadline)?;
     let (scale, width, height) = fitted((area.width, area.height), longest);
     let picture = Picture::new(width, height).map_err(winrt_error)?;
     picture
@@ -137,7 +139,9 @@ fn read(window: usize, deadline: Instant) -> Result<Vec<Line>, PlatformError> {
     let result = run(&engine, &picture, deadline)?;
     drop(picture);
     let lines = lines_of(&result, (width, height), scale, area).map_err(winrt_error)?;
-    Ok(uncovered(lines, &own_windows()?))
+    // Windows may have moved while the text was being read.
+    covers.extend(windows_over(window)?);
+    Ok(uncovered(lines, &covers))
 }
 
 /// The recogniser for the user's languages, or none when none is installed.
@@ -277,9 +281,12 @@ impl Drop for Shot {
     }
 }
 
-/// The window's pixels and the part of the screen they show: the window
-/// clipped to the monitor it is mostly on.
-fn capture(window: HWND, deadline: Instant) -> Result<(Shot, MonitorBounds), PlatformError> {
+/// The window's pixels, the part of the screen they show (the window clipped
+/// to the monitor it is mostly on), and what covered it at that moment.
+fn capture(
+    window: HWND,
+    deadline: Instant,
+) -> Result<(Shot, MonitorBounds, Vec<MonitorBounds>), PlatformError> {
     let turn = hamnava_platform::capture_turn();
     if Instant::now() >= deadline {
         return Err(too_slow());
@@ -306,10 +313,12 @@ fn capture(window: HWND, deadline: Instant) -> Result<(Shot, MonitorBounds), Pla
         area.width,
         area.height,
     );
+    let covers = windows_over(window);
     drop(turn);
     let image = image.map_err(xcap_error)?;
     let size = image.dimensions();
     let shot = Shot(image.into_raw());
+    let covers = covers?;
     if size != (area.width, area.height) {
         return Err(unavailable("the capture has the wrong size"));
     }
@@ -317,7 +326,7 @@ fn capture(window: HWND, deadline: Instant) -> Result<(Shot, MonitorBounds), Pla
     if front_bounds(window)? != bounds {
         return Err(unavailable("the window moved while it was read"));
     }
-    Ok((shot, area))
+    Ok((shot, area, covers))
 }
 
 /// Image pixels per screen pixel, and the image size, so that no side is
@@ -387,7 +396,9 @@ fn draw(
     }
 }
 
-/// The bitmap Windows reads, overwritten and released when dropped.
+/// The bitmap Windows reads, overwritten and released when dropped. While a
+/// cancelled recognition still holds it, it cannot be overwritten and is only
+/// released.
 struct Picture(SoftwareBitmap);
 
 impl Picture {
@@ -434,7 +445,9 @@ impl Drop for Picture {
     }
 }
 
-/// Recognises the text, or cancels at the deadline.
+/// Recognises the text, or cancels at the deadline. If Windows has not stopped
+/// [`CANCEL_GRACE`] later, the pixels may be released without being
+/// overwritten.
 fn run(
     engine: &OcrEngine,
     picture: &Picture,
@@ -549,7 +562,7 @@ fn to_screen(line: MonitorBounds, scale: f64, window: MonitorBounds) -> MonitorB
 }
 
 /// Drops lines whose centre is inside one of `covers`: a click there would
-/// land on Hamnava.
+/// land on another window.
 fn uncovered(mut lines: Vec<Line>, covers: &[MonitorBounds]) -> Vec<Line> {
     lines.retain(|line| {
         let (left, top, right, bottom) = edges(line.bounds);
@@ -568,12 +581,69 @@ const fn takes_clicks(ex_style: u32) -> bool {
     ex_style & WS_EX_TRANSPARENT == 0
 }
 
-/// Where Hamnava's own windows would take a click.
-fn own_windows() -> Result<Vec<MonitorBounds>, PlatformError> {
+/// One top-level window, as far as it matters for clicks.
+#[derive(Clone, Copy)]
+struct Seen {
+    window: usize,
+    process: u32,
+    visible: bool,
+    /// Hidden by Windows although it counts as visible, such as a window on
+    /// another virtual desktop.
+    cloaked: bool,
+    ex_style: u32,
+    /// None when it has no area.
+    bounds: Option<MonitorBounds>,
+}
+
+/// Where another process's window, Hamnava's included, would take a click
+/// meant for `target`. None when `target` is not among the windows.
+fn covering(front_to_back: &[Seen], target: usize) -> Option<Vec<MonitorBounds>> {
+    let place = front_to_back
+        .iter()
+        .position(|seen| seen.window == target)?;
+    let process = front_to_back.get(place)?.process;
+    Some(
+        front_to_back
+            .iter()
+            .take(place)
+            .filter(|seen| {
+                seen.process != process
+                    && seen.visible
+                    && !seen.cloaked
+                    && takes_clicks(seen.ex_style)
+            })
+            .filter_map(|seen| seen.bounds)
+            .collect(),
+    )
+}
+
+/// What covers `target` now.
+fn windows_over(target: HWND) -> Result<Vec<MonitorBounds>, PlatformError> {
+    covering(&top_level_windows()?, target as usize)
+        .ok_or_else(|| unavailable("window is no longer available"))
+}
+
+fn is_cloaked(window: HWND) -> bool {
+    let mut cloaked = 0_u32;
+    // SAFETY: `cloaked` is writable and 4 bytes long, as this attribute
+    // needs; the call validates the handle.
+    let status = unsafe {
+        DwmGetWindowAttribute(
+            window,
+            DWMWA_CLOAKED.unsigned_abs(),
+            (&raw mut cloaked).cast(),
+            4,
+        )
+    };
+    status >= 0 && cloaked != 0
+}
+
+/// Every top-level window, front to back.
+fn top_level_windows() -> Result<Vec<Seen>, PlatformError> {
     unsafe extern "system" fn collect(window: HWND, data: LPARAM) -> BOOL {
         let mut process = 0;
         // SAFETY: EnumWindows supplies the handle; `process` is writable.
-        let (visible, style) = unsafe {
+        let (visible, ex_style) = unsafe {
             GetWindowThreadProcessId(window, &raw mut process);
             (
                 IsWindowVisible(window) != 0,
@@ -582,19 +652,23 @@ fn own_windows() -> Result<Vec<MonitorBounds>, PlatformError> {
         };
         // Extended styles are the low 32 bits.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let style = style as u32;
-        if visible && process == std::process::id() && takes_clicks(style) {
-            if let Some(bounds) = visible_bounds(window) {
-                // SAFETY: `data` is the Vec below, borrowed by nothing else
-                // during the synchronous enumeration.
-                unsafe { &mut *(data as *mut Vec<MonitorBounds>) }.push(bounds);
-            }
-        }
+        let ex_style = ex_style as u32;
+        let seen = Seen {
+            window: window as usize,
+            process,
+            visible,
+            cloaked: is_cloaked(window),
+            ex_style,
+            bounds: visible_bounds(window),
+        };
+        // SAFETY: `data` is the Vec below, borrowed by nothing else during
+        // the synchronous enumeration.
+        unsafe { &mut *(data as *mut Vec<Seen>) }.push(seen);
         1
     }
-    let mut found: Vec<MonitorBounds> = Vec::new();
+    let mut found: Vec<Seen> = Vec::new();
     // SAFETY: the Vec outlives the synchronous enumeration, and the callback
-    // does not keep its pointer.
+    // does not keep its pointer. Windows go from front to back.
     if unsafe { EnumWindows(Some(collect), (&raw mut found) as LPARAM) } == 0 {
         return Err(std::io::Error::last_os_error().into());
     }
@@ -671,6 +745,94 @@ mod tests {
         assert!(!takes_clicks(WS_EX_TRANSPARENT | WS_EX_TOPMOST));
         assert!(takes_clicks(WS_EX_TOPMOST));
         assert!(takes_clicks(0));
+    }
+
+    const TARGET: usize = 1;
+
+    /// A visible window of another app over the line at (150, 190).
+    const fn other_app() -> Seen {
+        Seen {
+            window: 2,
+            process: 20,
+            visible: true,
+            cloaked: false,
+            ex_style: WS_EX_TOPMOST,
+            bounds: Some(rect(100, 100, 200, 200)),
+        }
+    }
+
+    const fn target() -> Seen {
+        Seen {
+            window: TARGET,
+            process: 10,
+            ex_style: 0,
+            bounds: Some(rect(0, 0, 1000, 800)),
+            ..other_app()
+        }
+    }
+
+    /// How many lines stay when the screen holds these windows.
+    fn kept(front_to_back: &[Seen]) -> usize {
+        let covers = covering(front_to_back, TARGET).unwrap();
+        uncovered(vec![line(rect(150, 190, 100, 20))], &covers).len()
+    }
+
+    #[test]
+    fn another_apps_window_in_front_drops_the_line() {
+        assert_eq!(kept(&[other_app(), target()]), 0);
+    }
+
+    #[test]
+    fn windows_that_cannot_take_the_click_drop_nothing() {
+        let click_through = Seen {
+            ex_style: WS_EX_TRANSPARENT,
+            ..other_app()
+        };
+        let cloaked = Seen {
+            cloaked: true,
+            ..other_app()
+        };
+        let hidden = Seen {
+            visible: false,
+            ..other_app()
+        };
+        let empty = Seen {
+            bounds: None,
+            ..other_app()
+        };
+        for window in [click_through, cloaked, hidden, empty] {
+            assert_eq!(kept(&[window, target()]), 1);
+        }
+    }
+
+    #[test]
+    fn the_targets_own_popup_stays_readable() {
+        let popup = Seen {
+            process: target().process,
+            ..other_app()
+        };
+        assert_eq!(kept(&[popup, target()]), 1);
+    }
+
+    #[test]
+    fn a_window_behind_the_target_drops_nothing() {
+        assert_eq!(kept(&[target(), other_app()]), 1);
+    }
+
+    #[test]
+    fn a_target_that_is_gone_has_no_known_covers() {
+        assert!(covering(&[other_app()], TARGET).is_none());
+    }
+
+    #[test]
+    fn covers_from_before_and_after_reading_both_count() {
+        let first = line(rect(0, 0, 10, 10));
+        let second = line(rect(100, 0, 10, 10));
+        let free = line(rect(200, 0, 10, 10));
+        let covers = [rect(0, 0, 20, 20), rect(90, 0, 30, 20)];
+        let kept = uncovered(vec![first, second, free], &covers);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].bounds.x, 200);
     }
 
     #[test]
