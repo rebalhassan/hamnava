@@ -284,29 +284,53 @@ fn text_for(field: Option<&str>, text: &str) -> Option<String> {
 /// Whether a field's name says that it takes a password or a code.
 fn is_private_field(name: &str) -> bool {
     /// Found anywhere in the name, with its spaces and signs left out.
-    const PARTS: [&str; 7] = [
+    const PARTS: [&str; 12] = [
         "password",
         "passcode",
+        "passphrase",
+        "passwd",
         "onetimecode",
         "verificationcode",
         "securitycode",
+        "authenticator",
         "cvv",
         "cvc",
+        "گذرواژه",
+        "پسورد",
     ];
-    /// Whole words only: "Shipping" and "Footprint" hold these letters too.
-    const WORDS: [&str; 2] = ["pin", "otp"];
-    let words: Vec<String> = name
-        .split(|c: char| c.is_whitespace() || c.is_ascii_punctuation())
-        .map(|word| {
-            word.chars()
-                .filter(char::is_ascii_alphanumeric)
-                .map(|c| c.to_ascii_lowercase())
-                .collect()
-        })
-        .collect();
+    /// Whole words only: "Shipping", "Footprint" and the Persian word for
+    /// cryptocurrency hold some of these letters too.
+    const WORDS: [&str; 5] = ["pin", "otp", "2fa", "csc", "رمز"];
+    let words = name_words(name);
     let joined = words.concat();
     PARTS.iter().any(|part| joined.contains(part))
-        || words.iter().any(|word| WORDS.contains(&word.as_str()))
+        || words
+            .iter()
+            // Persian joins the parts of one word with a zero-width non-joiner.
+            .chain(&name_words(&name.replace('\u{200c}', " ")))
+            .any(|word| WORDS.contains(&word.as_str()))
+}
+
+/// The words of a name in lower case, with their English and Persian letters
+/// and digits only, so that no invisible character can hide one.
+fn name_words(name: &str) -> Vec<String> {
+    let is_persian = |c| {
+        matches!(
+            c,
+            '\u{620}'..='\u{63f}' | '\u{641}'..='\u{64a}' | '\u{671}'..='\u{6d3}'
+        )
+    };
+    name.split(|c: char| {
+        c.is_whitespace() || c.is_ascii_punctuation() || matches!(c, '،' | '؛' | '؟')
+    })
+    .map(|word| {
+        word.chars()
+            .filter(|c| c.is_ascii_alphanumeric() || is_persian(*c))
+            .map(|c| c.to_ascii_lowercase())
+            .collect()
+    })
+    .filter(|word: &String| !word.is_empty())
+    .collect()
 }
 
 /// `text` on one short line in quotes. Its own curly quotes become straight
@@ -577,6 +601,35 @@ mod tests {
                 "Type text"
             };
             assert_eq!(lines(&calls).last().unwrap(), expected, "{before:?}");
+        }
+    }
+
+    #[test]
+    fn the_names_of_private_fields_are_known_in_english_and_persian() {
+        for name in [
+            "Passphrase",
+            "passwd",
+            "2FA code",
+            "Authenticator code",
+            "CSC",
+            "\u{631}\u{645}\u{632}",
+            "\u{631}\u{645}\u{632} \u{639}\u{628}\u{648}\u{631}",
+            "\u{631}\u{645}\u{632}\u{200c}\u{639}\u{628}\u{648}\u{631}",
+            "\u{6af}\u{630}\u{631}\u{648}\u{627}\u{698}\u{647}",
+            "\u{6af}\u{630}\u{631}\u{200c}\u{648}\u{627}\u{698}\u{647}",
+            "\u{67e}\u{633}\u{648}\u{631}\u{62f}",
+        ] {
+            assert!(is_private_field(name), "{name:?}");
+        }
+        for name in [
+            "Shipping address",
+            "Footprint",
+            "Room 2 fabric",
+            // Cryptocurrency: it starts with the Persian word for "password".
+            "\u{631}\u{645}\u{632}\u{627}\u{631}\u{632}",
+            "\u{646}\u{627}\u{645}",
+        ] {
+            assert!(!is_private_field(name), "{name:?}");
         }
     }
 
