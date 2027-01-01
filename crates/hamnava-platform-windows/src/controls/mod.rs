@@ -2,6 +2,7 @@
 mod act;
 mod point;
 mod read;
+mod row;
 mod worker;
 
 use std::time::Duration;
@@ -385,6 +386,63 @@ $form.Add_Shown({ $tools.Show($form) })
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         panic!("the press opened no dialog");
+    }
+
+    /// Rows that stay while they show another item, as recycled ones do. The
+    /// text in the first field is the name of the row.
+    const RECYCLED: &str = "
+Add-Type -AssemblyName System.Windows.Forms
+$form = New-Object Windows.Forms.Form
+$form.Text = $env:HAMNAVA_TEST_TITLE
+$item = New-Object Windows.Forms.TextBox
+$item.AccessibleName = 'Item'
+$form.Controls.Add($item)
+$count = New-Object Windows.Forms.TextBox
+$count.AccessibleName = 'Count'
+$count.Text = '0'
+$count.Top = 30
+$form.Controls.Add($count)
+$row = New-Object Windows.Forms.Panel
+$row.AccessibleRole = 'ListItem'
+$row.AccessibleName = 'Anna'
+$row.Top = 60
+$delete = New-Object Windows.Forms.Button
+$delete.AccessibleName = 'Delete'
+$delete.Add_Click({ $count.Text = [string](1 + [int]$count.Text) })
+$row.Controls.Add($delete)
+$form.Controls.Add($row)
+$item.Add_TextChanged({ $row.AccessibleName = $item.Text })
+[void]$form.ShowDialog()
+";
+
+    #[tokio::test]
+    #[ignore = "Opens a small window of its own"]
+    async fn live_a_recycled_row_is_refused() {
+        let title = format!("Hamnava row test {}", std::process::id());
+        let (_own, id) = open_window(RECYCLED, &title).await;
+        let source = WindowsControls::new();
+        let read = source.read(&id).await.unwrap();
+        assert_eq!(named(&read, "Anna", ControlRole::ListItem).name, "Anna");
+        let delete = aim(&read, named(&read, "Delete", ControlRole::Button));
+        let item = aim(&read, named(&read, "Item", ControlRole::Edit));
+        let press = || async {
+            let started = std::time::Instant::now();
+            let pressed = source.act(&delete, ControlVerb::Press, None).await;
+            println!("press in a row: {} ms", started.elapsed().as_millis());
+            pressed
+        };
+        assert_eq!(press().await.unwrap(), ActOutcome::Sent);
+        let filled = source.act(&item, ControlVerb::Fill, Some("Ben")).await;
+        assert_eq!(filled.unwrap(), ActOutcome::Confirmed);
+        let refused = press().await.unwrap_err().to_string();
+        assert!(refused.contains("now a different one"), "{refused}");
+        // The same identities, and the count shows one press.
+        let after = source.read(&id).await.unwrap();
+        let again = named(&after, "Delete", ControlRole::Button);
+        assert_eq!(again.key, delete.key);
+        let count = named(&after, "Count", ControlRole::Edit);
+        assert_eq!(count.value.as_deref(), Some("1"));
+        assert_eq!(press().await.unwrap(), ActOutcome::Sent);
     }
 
     #[tokio::test]

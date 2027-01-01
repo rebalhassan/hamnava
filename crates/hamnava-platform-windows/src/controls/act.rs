@@ -17,7 +17,8 @@ use windows::{
     },
 };
 
-use super::read::{describe, failed, fits, unavailable, Seen, Session};
+use super::read::{corner_of, describe, failed, fits, unavailable, Seen, Session};
+use super::row::different;
 use super::worker::Caller;
 
 /// `UIA_E_TIMEOUT` as the signed code that errors carry.
@@ -40,10 +41,11 @@ pub(super) fn act(
     text: Option<&str>,
     caller: &Caller,
 ) -> Result<ActOutcome, PlatformError> {
-    let (client, element) = session.control(&target.window_id, &target.key)?;
+    let (client, control) = session.control(&target.window_id, &target.key)?;
     // SAFETY: live interfaces; the result is the same control with fresh properties.
     let (element, process) = unsafe {
-        element
+        control
+            .element
             .BuildUpdatedCache(&client.single)
             .and_then(|fresh| fresh.CachedProcessId().map(|process| (fresh, process)))
     }
@@ -55,20 +57,27 @@ pub(super) fn act(
     if !check(&seen, target, verb)? {
         return Ok(ActOutcome::Unsupported);
     }
+    let gate = Gate {
+        caller,
+        same_row: &|| match &control.row {
+            Some(row) => client.same_row(&element, &target.key, row, corner(&target.window_id)?),
+            None => Ok(()),
+        },
+    };
     match verb {
-        ControlVerb::Press => press(&element, caller),
+        ControlVerb::Press => press(&element, &gate),
         ControlVerb::Fill => fill(
             &element,
             text.ok_or_else(|| unavailable("no text to fill"))?,
-            caller,
+            &gate,
         ),
-        ControlVerb::Toggle => toggle(&element, caller),
-        ControlVerb::Select => select(&element, caller),
-        ControlVerb::Expand => open(&element, true, caller),
-        ControlVerb::Collapse => open(&element, false, caller),
+        ControlVerb::Toggle => toggle(&element, &gate),
+        ControlVerb::Select => select(&element, &gate),
+        ControlVerb::Expand => open(&element, true, &gate),
+        ControlVerb::Collapse => open(&element, false, &gate),
         ControlVerb::Focus => {
             // SAFETY: live element; no pointers.
-            sent(once(caller, || unsafe { element.SetFocus() })?)?;
+            sent(once(&gate, || unsafe { element.SetFocus() })?)?;
             Ok(confirm(|| {
                 // SAFETY: read-only property of the same live element.
                 unsafe { element.CurrentHasKeyboardFocus() }.map(BOOL::as_bool)
@@ -88,7 +97,7 @@ fn check(seen: &Seen, target: &ControlTarget, verb: ControlVerb) -> Result<bool,
         node.key != target.key
     };
     if moved || node.role != target.role || node.name != target.name {
-        return Err(unavailable("that control is now a different one"));
+        return Err(different());
     }
     if !node.enabled {
         return Err(unavailable("that control is disabled"));
@@ -123,12 +132,28 @@ fn broke_off(error: &windows::core::Error) -> bool {
         || [CALL_CUT_OFF, RPC_E_DISCONNECTED, RPC_E_SERVER_DIED, GONE].contains(&error.code())
 }
 
-/// Makes the one call that changes something, unless the caller has left.
+/// What is looked at right before the one call that changes something.
+struct Gate<'run> {
+    caller: &'run Caller,
+    /// Whether the row of a list still shows the same item.
+    same_row: &'run dyn Fn() -> Result<(), PlatformError>,
+}
+
+fn corner(window_id: &str) -> Result<(i32, i32), PlatformError> {
+    let window = window_id
+        .parse::<usize>()
+        .map_err(|_| unavailable("invalid window identifier"))?;
+    corner_of(window as _)
+}
+
+/// Makes the one call that changes something, unless the row shows another item
+/// or the caller has left.
 fn once(
-    caller: &Caller,
+    gate: &Gate<'_>,
     call: impl FnOnce() -> windows::core::Result<()>,
 ) -> Result<windows::core::Result<()>, PlatformError> {
-    if caller.begin_action() {
+    (gate.same_row)()?;
+    if gate.caller.begin_action() {
         Ok(call())
     } else {
         Err(unavailable("nobody waits any more; nothing was done"))
@@ -176,12 +201,12 @@ fn confirm(done: impl Fn() -> windows::core::Result<bool>) -> ActOutcome {
     ActOutcome::Sent
 }
 
-fn press(element: &IUIAutomationElement, caller: &Caller) -> Result<ActOutcome, PlatformError> {
+fn press(element: &IUIAutomationElement, gate: &Gate<'_>) -> Result<ActOutcome, PlatformError> {
     let Some(pattern) = pattern::<IUIAutomationInvokePattern>(element, UIA_InvokePatternId)? else {
         return Ok(ActOutcome::Unsupported);
     };
     // SAFETY: live pattern; called exactly once, whatever it returns.
-    press_outcome(once(caller, || unsafe { pattern.Invoke() })?)
+    press_outcome(once(gate, || unsafe { pattern.Invoke() })?)
 }
 
 /// Text fields give line breaks back as `\r\n`, `\n` or `\r`.
@@ -193,21 +218,21 @@ fn same_text(one: &str, other: &str) -> bool {
 fn fill(
     element: &IUIAutomationElement,
     text: &str,
-    caller: &Caller,
+    gate: &Gate<'_>,
 ) -> Result<ActOutcome, PlatformError> {
     let Some(pattern) = pattern::<IUIAutomationValuePattern>(element, UIA_ValuePatternId)? else {
         return Ok(ActOutcome::Unsupported);
     };
     let value = BSTR::from(text);
     // SAFETY: live pattern; the string outlives the call.
-    sent(once(caller, || unsafe { pattern.SetValue(&value) })?)?;
+    sent(once(gate, || unsafe { pattern.SetValue(&value) })?)?;
     Ok(confirm(|| {
         // SAFETY: live pattern of a field just checked to be no password.
         unsafe { pattern.CurrentValue() }.map(|value| same_text(&value.to_string(), text))
     }))
 }
 
-fn toggle(element: &IUIAutomationElement, caller: &Caller) -> Result<ActOutcome, PlatformError> {
+fn toggle(element: &IUIAutomationElement, gate: &Gate<'_>) -> Result<ActOutcome, PlatformError> {
     let Some(pattern) = pattern::<IUIAutomationTogglePattern>(element, UIA_TogglePatternId)? else {
         return Ok(ActOutcome::Unsupported);
     };
@@ -215,21 +240,21 @@ fn toggle(element: &IUIAutomationElement, caller: &Caller) -> Result<ActOutcome,
     let before = unsafe { pattern.CurrentToggleState() }
         .map_err(|error| failed("that control cannot be used", &error))?;
     // SAFETY: live pattern; called exactly once.
-    sent(once(caller, || unsafe { pattern.Toggle() })?)?;
+    sent(once(gate, || unsafe { pattern.Toggle() })?)?;
     Ok(confirm(|| {
         // SAFETY: live pattern; read-only.
         unsafe { pattern.CurrentToggleState() }.map(|state| state != before)
     }))
 }
 
-fn select(element: &IUIAutomationElement, caller: &Caller) -> Result<ActOutcome, PlatformError> {
+fn select(element: &IUIAutomationElement, gate: &Gate<'_>) -> Result<ActOutcome, PlatformError> {
     let Some(pattern) =
         pattern::<IUIAutomationSelectionItemPattern>(element, UIA_SelectionItemPatternId)?
     else {
         return Ok(ActOutcome::Unsupported);
     };
     // SAFETY: live pattern; no pointers.
-    sent(once(caller, || unsafe { pattern.Select() })?)?;
+    sent(once(gate, || unsafe { pattern.Select() })?)?;
     Ok(confirm(|| {
         // SAFETY: live pattern; read-only.
         unsafe { pattern.CurrentIsSelected() }.map(BOOL::as_bool)
@@ -239,7 +264,7 @@ fn select(element: &IUIAutomationElement, caller: &Caller) -> Result<ActOutcome,
 fn open(
     element: &IUIAutomationElement,
     open: bool,
-    caller: &Caller,
+    gate: &Gate<'_>,
 ) -> Result<ActOutcome, PlatformError> {
     let Some(pattern) =
         pattern::<IUIAutomationExpandCollapsePattern>(element, UIA_ExpandCollapsePatternId)?
@@ -260,7 +285,7 @@ fn open(
         return Ok(ActOutcome::Confirmed);
     }
     // SAFETY: live pattern; exactly one call is made.
-    sent(once(caller, || unsafe {
+    sent(once(gate, || unsafe {
         if open {
             pattern.Expand()
         } else {
@@ -287,17 +312,34 @@ mod tests {
     #[test]
     fn nothing_is_called_once_the_caller_has_left() {
         let calls = std::cell::Cell::new(0);
-        let call = |caller: &Caller| {
-            once(caller, || {
+        let caller = Caller::default();
+        let gate = Gate {
+            caller: &caller,
+            same_row: &|| Ok(()),
+        };
+        let call = || {
+            once(&gate, || {
                 calls.set(calls.get() + 1);
                 Ok(())
             })
         };
-        let caller = Caller::default();
-        assert!(call(&caller).is_ok());
-        let error = call(&caller).unwrap_err();
+        assert!(call().is_ok());
+        let error = call().unwrap_err();
         assert!(error.to_string().contains("nothing was done"));
         assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn nothing_is_called_when_the_row_shows_another_item() {
+        let caller = Caller::default();
+        let gate = Gate {
+            caller: &caller,
+            same_row: &|| Err(different()),
+        };
+        let error = once(&gate, || panic!("called")).unwrap_err();
+        assert!(error.to_string().contains("now a different one"));
+        // It is looked at before the claim, so that nothing counts as sent.
+        assert!(caller.begin_action());
     }
 
     #[test]
