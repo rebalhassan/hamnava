@@ -62,6 +62,14 @@ pub trait PlatformBackend: Send + Sync {
     fn windows(&self) -> Option<Box<dyn WindowManager>> {
         None
     }
+    /// Returns direct reading and use of app controls where supported.
+    fn controls(&self) -> Option<Box<dyn crate::ControlSource>> {
+        None
+    }
+    /// Returns the fixed system commands where supported.
+    fn system(&self) -> Option<Box<dyn crate::SystemControl>> {
+        None
+    }
     /// Whether native keyboard/pointer input requires verified field inspection.
     fn requires_input_safety(&self) -> bool {
         false
