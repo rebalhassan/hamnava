@@ -118,6 +118,8 @@ impl WakeWatch {
 struct Facts {
     kind: UIA_CONTROLTYPE_ID,
     dialog: bool,
+    /// It is shown by a browser, also by one that is a part of another app.
+    browser: bool,
     /// None when the app does not report it.
     password: Option<bool>,
     invoke: bool,
@@ -176,15 +178,23 @@ impl Facts {
             .unwrap_or_else(|| self.kind == UIA_EditControlTypeId)
     }
 
+    /// In a web page the name of a link is its text, and its value is only the
+    /// address. A page can have hundreds of them, and each value is a request.
+    fn is_web_link(&self) -> bool {
+        self.browser && self.kind == UIA_HyperlinkControlTypeId
+    }
+
     /// Only when the app said it is no password.
     fn may_read_value(&self) -> bool {
-        self.value && self.password == Some(false)
+        self.value && self.password == Some(false) && !self.is_web_link()
     }
 
     /// What a row knows of the value before it is read. The value of a tick box
-    /// only says whether it is ticked, and ticking it makes no other row.
+    /// only says whether it is ticked, and ticking it makes no other row. Two rows
+    /// of a web page that differ only in the address of a link are not told
+    /// apart.
     fn row_value(&self) -> Value {
-        if !self.value {
+        if !self.value || self.is_web_link() {
             Value::Without
         } else if !self.may_read_value() {
             Value::Closed
@@ -253,10 +263,15 @@ fn shown(role: ControlRole, text: String) -> Option<String> {
     (role != ControlRole::Link || !is_address(&text)).then(|| capped(text))
 }
 
-/// Whether the text begins with a scheme, such as `https:`. In "Order: Anna" a
-/// space follows, which only scripts have there.
+/// Whether the text begins with `www.` or a scheme, such as `https:`. In "Order:
+/// Anna" a space follows, which only scripts have there.
 fn is_address(text: &str) -> bool {
-    let Some((scheme, rest)) = text.trim_start().split_once(':') else {
+    let text = text.trim_start();
+    let www = text.get(..4);
+    if www.is_some_and(|start| start.eq_ignore_ascii_case("www.")) {
+        return true;
+    }
+    let Some((scheme, rest)) = text.split_once(':') else {
         return false;
     };
     scheme.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -390,9 +405,13 @@ pub(super) fn describe(element: &IUIAutomationElement) -> windows::core::Result<
                 .is_ok_and(windows::Win32::Foundation::BOOL::as_bool),
         )
     };
+    // SAFETY: as above. Chromium says "Chrome" in every app that it is a part of.
+    let browser = unsafe { element.CachedFrameworkId() }
+        .is_ok_and(|name| name == "Chrome" || name == "Gecko");
     let facts = Facts {
         kind,
         dialog: has(UIA_IsDialogPropertyId) || class == "#32770",
+        browser,
         password: flag(element, UIA_IsPasswordPropertyId),
         invoke: has(UIA_IsInvokePatternAvailablePropertyId),
         // A title bar offers its title as text to change, which does nothing.
@@ -627,6 +646,7 @@ impl Client {
             for property in CACHED {
                 single.AddProperty(property)?;
             }
+            single.AddProperty(UIA_FrameworkIdPropertyId)?;
             let subtree = single.Clone()?;
             // What is off the screen stays in the app: on a long page that is
             // nearly everything, and sending it is what takes the time.
@@ -637,7 +657,6 @@ impl Client {
             )?;
             subtree.SetTreeFilter(&shown)?;
             subtree.SetTreeScope(TreeScope_Subtree)?;
-            single.AddProperty(UIA_FrameworkIdPropertyId)?;
             single.AddProperty(UIA_NativeWindowHandlePropertyId)?;
             let value = automation.CreateCacheRequest()?;
             value.AddProperty(UIA_ValueValuePropertyId)?;
@@ -845,8 +864,8 @@ impl Snapshot {
     }
 }
 
-/// Puts the nodes whose value matters most to the front. Links come last, as a
-/// page can have hundreds of them.
+/// Puts the nodes whose value matters most to the front. Links come last, as
+/// most of their values are addresses.
 fn sort_valued(nodes: &[ControlNode], valued: &mut [usize]) {
     let mut in_parent: HashMap<Option<usize>, usize> = HashMap::new();
     let order: HashMap<usize, (u8, usize)> = valued
@@ -1258,6 +1277,28 @@ mod tests {
     }
 
     #[test]
+    fn the_value_of_a_link_in_a_web_page_is_not_even_requested() {
+        let link = |browser, password| Facts {
+            browser,
+            password,
+            value: true,
+            ..facts(UIA_HyperlinkControlTypeId)
+        };
+        for password in [Some(false), Some(true), None] {
+            assert!(!link(true, password).may_read_value());
+            assert!(link(true, password).row_value() == Value::Without);
+        }
+        assert!(link(false, Some(false)).may_read_value());
+        assert!(link(false, Some(false)).row_value() == Value::Unread);
+        let field = Facts {
+            browser: true,
+            value: true,
+            ..facts(UIA_EditControlTypeId)
+        };
+        assert!(field.row_value() == Value::Unread, "only links");
+    }
+
+    #[test]
     fn a_tick_does_not_make_a_row_another_one() {
         let tick = Facts {
             value: true,
@@ -1279,12 +1320,22 @@ mod tests {
             "file:///c:/a.txt",
             "javascript: open()",
             "ms-settings:display",
+            "www.example.com/a",
+            " WWW.example.com",
         ] {
             assert_eq!(link(address), None, "{address}");
             let text = shown(ControlRole::Edit, address.into());
             assert_eq!(text.as_deref(), Some(address));
         }
-        for text in ["Anna", "Order: Anna", "12:30", "Anna & Ben: 2", ":", ""] {
+        for text in [
+            "Anna",
+            "Order: Anna",
+            "12:30",
+            "Anna & Ben: 2",
+            "www",
+            ":",
+            "",
+        ] {
             assert_eq!(link(text).as_deref(), Some(text));
         }
     }
@@ -1539,7 +1590,7 @@ mod tests {
         let mut valued = vec![3, 4, 5, 6, 7, 8, 9];
         sort_valued(&nodes, &mut valued);
         assert_eq!(valued, [9, 3, 6, 4, 7, 5, 8]);
-        // A page can have hundreds of links.
+        // Most links only have an address.
         nodes[3].role = ControlRole::Link;
         sort_valued(&nodes, &mut valued);
         assert_eq!(valued, [9, 6, 4, 7, 5, 8, 3]);

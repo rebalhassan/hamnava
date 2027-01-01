@@ -83,7 +83,8 @@ impl Print {
 /// The value of a control, as far as its row needs it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Value {
-    /// It has none, or only says whether a box is ticked.
+    /// It has none, or one that is no matter of the row: whether a box is ticked,
+    /// or the address of a link in a web page.
     Without,
     /// It was left out, or the app did not tell.
     Unread,
@@ -112,7 +113,7 @@ struct Level {
     /// The names of the cells or inner entries on the way up to the row, nearest
     /// first.
     within: Vec<Print>,
-    /// The names of all cells and texts in the row. A label can belong to the
+    /// The names of all cells, links and texts in the row. A label can belong to the
     /// place, such as a row number, and stay when the row shows another item.
     contents: Print,
     /// The first values in the row. Some tables name their cells by the place, and
@@ -310,7 +311,10 @@ fn contents(nodes: &[ControlNode], names: &[Print], row: usize) -> Print {
     let said: Vec<Print> = said(nodes, row)
         .filter_map(|at| Some((at, nodes.get(at)?, *names.get(at)?)))
         .filter(|(at, node, _)| {
-            let counts = matches!(node.role, ControlRole::Text | ControlRole::ListItem);
+            let counts = matches!(
+                node.role,
+                ControlRole::Text | ControlRole::Link | ControlRole::ListItem
+            );
             (*at == row || counts) && !is_blank(&node.name)
         })
         .map(|(.., name)| name)
@@ -968,6 +972,31 @@ mod tests {
         // What may be a password by now stays closed.
         now[3] = Value::Closed;
         assert_eq!(to_read(&row, &now[1..], &[known, known, known]), [3, 4]);
+    }
+
+    #[test]
+    fn links_of_a_web_page_do_not_bind_a_row_to_its_place() {
+        let nodes = tree(&[
+            (None, Role::List, "Mails"),
+            (Some(0), Role::ListItem, "Mail of Anna"),
+            (Some(1), Role::Link, "Anna"),
+            (Some(1), Role::Button, "Delete"),
+            (Some(0), Role::ListItem, "Mail of Ben"),
+            (Some(4), Role::Link, "Ben"),
+            (Some(4), Role::Button, "Delete"),
+        ]);
+        let mut scrolled = nodes.clone();
+        for node in &mut scrolled {
+            node.bounds.y -= 30;
+        }
+        // The links have no value here, as `Facts::row_value` says.
+        for at in [2, 3] {
+            assert!(same(&nodes, &scrolled, at, 1));
+        }
+        let now = values(&nodes);
+        assert_eq!(to_read(&cut(&nodes, 1), &now[1..], &[]), [0_usize; 0]);
+        let reused = renamed(&scrolled, &[(2, "Ben")]);
+        assert!(!same(&nodes, &reused, 3, 1));
     }
 
     #[test]
