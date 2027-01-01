@@ -5,10 +5,9 @@
 use std::time::Duration;
 
 use hamnava_agent::ledger::LedgerStore;
-use hamnava_agent::policy::rules::PolicyFile;
 use hamnava_agent::{
-    evaluate, visible_name, AgentLoop, AgentProvider, ClickButton, ClickCount, ControlAction,
-    ControlState, PolicyDecision, ToolCall,
+    looks_like_secret, visible_name, AgentLoop, AgentProvider, ClickButton, ClickCount,
+    ControlAction, ControlState, ToolCall,
 };
 use hamnava_platform::SystemCommand;
 
@@ -318,21 +317,7 @@ fn quoted(text: &str) -> String {
 
 /// `text` in quotes; `None` when it shows nothing or looks like a secret.
 fn shown_text(text: &str) -> Option<String> {
-    let shown = visible_name(text);
-    // Checked whole, before it was shortened, and as the user would read it.
-    (!shown.is_empty() && !is_secret(text) && !is_secret(&shown)).then(|| quoted(text))
-}
-
-/// Whether the policy refuses to type `text` as a secret. With this fixed
-/// context no other rule blocks typing. An unreadable policy hides the text.
-fn is_secret(text: &str) -> bool {
-    let typing = ToolCall::TypeText { text: text.into() };
-    PolicyFile::load_bundled().map_or(true, |policy| {
-        matches!(
-            evaluate(&typing, &super::policy_context(), &policy),
-            PolicyDecision::Blocked { .. }
-        )
-    })
+    (!visible_name(text).is_empty() && !looks_like_secret(text)).then(|| quoted(text))
 }
 
 #[cfg(test)]
@@ -340,6 +325,7 @@ mod tests {
     use super::*;
     use crate::agent_wiring::MemoryLedgerStore;
     use hamnava_agent::ledger::Ledger;
+    use hamnava_agent::policy::rules::PolicyFile;
     use hamnava_agent::{AgentError, AgentLoopLimits, PlanStream, PlannedCall, ToolSchema};
     use hamnava_memory::SqliteSchemaMigrator;
     use serde_json::json;
@@ -448,8 +434,9 @@ mod tests {
     #[test]
     fn a_secret_is_never_shown() {
         let hidden = KEY.replace("API", "A\u{200b}PI");
-        let late = format!("{} {KEY}", "word ".repeat(20));
-        for text in [KEY, hidden.as_str(), late.as_str()] {
+        let joined = KEY.replace("API", "A\u{200d}PI");
+        let late = format!("{} {joined}", "word ".repeat(20));
+        for text in [KEY, hidden.as_str(), joined.as_str(), late.as_str()] {
             assert_steps(&[
                 (
                     "use_control",

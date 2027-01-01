@@ -5,10 +5,32 @@ use crate::policy::rules::{MatchPredicate, PolicyFile, Rule, RuleAction};
 use crate::policy::{PolicyContext, PolicyDecision, RiskLevel};
 use crate::tool::{ControlAction, ToolCall};
 
+/// Whether `text` looks like a password, key or card number.
+///
 /// Known secret-shaped substrings, mirroring the redaction pattern set
 /// used by `hamnava-memory` (SEC-44 sibling check). Kept local and small
 /// deliberately — this is a hard block, not a generalized secret scanner.
-fn looks_like_secret(text: &str) -> bool {
+///
+/// Invisible characters inside a secret do not hide it. Pass the whole text,
+/// not a shortened one.
+///
+/// # Examples
+/// ```
+/// use hamnava_agent::looks_like_secret;
+/// assert!(looks_like_secret("pass\u{200b}word: hunter2"));
+/// assert!(!looks_like_secret("notes.txt"));
+/// ```
+#[must_use]
+pub fn looks_like_secret(text: &str) -> bool {
+    // Line breaks stay: without them, two words would become one.
+    let visible: String = text
+        .chars()
+        .filter(|c| c.is_whitespace() || !is_invisible(*c))
+        .collect();
+    has_secret_shape(text) || has_secret_shape(&visible)
+}
+
+fn has_secret_shape(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     let card_like = text.chars().filter(char::is_ascii_digit).count() >= 13 && text.len() <= 24;
     has_sk_key(text) || lower.contains("api_key") || lower.contains("password:") || card_like
@@ -493,6 +515,24 @@ mod tests {
 
     mod controls;
     mod stage2_tools;
+
+    #[test]
+    fn invisible_characters_do_not_hide_a_secret() {
+        for text in [
+            "sk-ant-\u{200d}api03-abcdefghijklmnop",
+            "s\u{200b}k-ant-api03-abcdefghijklmnop",
+            "pass\u{200c}word: x",
+            "4111\u{2060}1111\u{2060}1111\u{2060}1111",
+            // Visible only as it stands: joined up, the key would not start a word.
+            "x\u{200b}sk-ant-api03-abcdefghijklmnop",
+            "desk\nsk-ant-api03-abcdefghijklmnop",
+        ] {
+            assert!(looks_like_secret(text), "{text:?}");
+        }
+        assert!(!looks_like_secret(
+            "\u{645}\u{6cc}\u{200c}\u{62e} task-list"
+        ));
+    }
 
     #[test]
     fn a_visible_name_keeps_a_joiner_only_between_visible_characters() {
