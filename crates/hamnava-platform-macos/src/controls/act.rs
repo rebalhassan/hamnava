@@ -10,8 +10,15 @@ fn unavailable(reason: impl Into<String>) -> PlatformError {
     PlatformError::Unavailable(reason.into())
 }
 
-fn unknown() -> PlatformError {
-    unavailable("the app did not answer; the result is unknown")
+/// An action may have been done. Every such case goes through here.
+fn unknown(why: &str) -> PlatformError {
+    unavailable(format!("{why}; the result is unknown"))
+}
+
+const NO_ANSWER: &str = "the app did not answer";
+
+fn left() -> PlatformError {
+    unavailable("nobody waits any more; nothing was done")
 }
 
 /// Why no control of this process may be used or read. Another process than the
@@ -48,9 +55,7 @@ fn sent(result: Result<(), Undone>) -> Result<ActOutcome, PlatformError> {
         Err(Undone::NeverSent) => Err(unavailable(
             "the app did not answer in time; nothing was done",
         )),
-        Err(Undone::Answered(code)) => Err(unavailable(format!(
-            "the app reported an error ({code}); look at the window before trying again"
-        ))),
+        Err(Undone::Answered(code)) => Err(unknown(&format!("the app reported an error ({code})"))),
     }
 }
 
@@ -98,6 +103,54 @@ fn allowed(
     Ok(offered && !has_to_be_typed(place, verb))
 }
 
+/// Whether apps notice a text that is put over the selected one.
+///
+/// OPEN QUESTION, measured by `live_ci_an_app_notices_a_fill`. Until that test has
+/// passed on a Mac, every field is left to real typing. A value that is set instead
+/// is not noticed: a text field on GitHub's Mac showed the new text, and its own
+/// handler was not called.
+pub(super) const APPS_NOTICE: bool = false;
+
+/// What filling needs of a text field. Apps do not notice a new value, so its text
+/// is replaced as by typing.
+trait Typed {
+    fn focus(&self) -> Result<(), Undone>;
+    /// The length of its text. `None` when text cannot be put in this way.
+    fn length(&self) -> Result<Option<usize>, PlatformError>;
+    fn select(&self, length: usize) -> Result<(), Undone>;
+    /// Start and length of what is selected.
+    fn selected(&self) -> Option<[usize; 2]>;
+    /// Puts the new text over the selected one.
+    fn replace(&self) -> Result<(), Undone>;
+}
+
+/// Replaces the whole text. The focus is the first step that changes something, so
+/// a step without an answer after it leaves the result open. `Unsupported` is only
+/// given while the text is still the old one.
+fn type_over(field: &impl Typed) -> Result<ActOutcome, PlatformError> {
+    match field.focus() {
+        Ok(()) => {}
+        Err(undone) if undone.may_have_run() => return Err(unknown(NO_ANSWER)),
+        Err(undone) => return sent(Err(undone)),
+    }
+    let Some(length) = field.length()? else {
+        return Ok(ActOutcome::Unsupported);
+    };
+    match field.select(length) {
+        Ok(()) => {}
+        Err(undone) if undone.is_unsupported() => return Ok(ActOutcome::Unsupported),
+        Err(_) => return Err(unknown(NO_ANSWER)),
+    }
+    // Otherwise the new text would end up in the middle of the old one.
+    if field.selected() != Some([0, length]) {
+        return Ok(ActOutcome::Unsupported);
+    }
+    match field.replace() {
+        Err(Undone::NeverSent) => Err(unknown(NO_ANSWER)),
+        result => sent(result),
+    }
+}
+
 fn same_text(one: &str, other: &str) -> bool {
     let plain = |text: &str| text.replace("\r\n", "\n").replace('\r', "\n");
     plain(one) == plain(other)
@@ -132,7 +185,7 @@ fn once(
     if begin() {
         sent(call())
     } else {
-        Err(unavailable("nobody waits any more; nothing was done"))
+        Err(left())
     }
 }
 
@@ -176,7 +229,7 @@ pub(super) fn act_result(
             "the app did not answer in time; nothing was done",
         )),
         Err(Failure::Unfinished) if verb == ControlVerb::Press => Ok(ActOutcome::Sent),
-        Err(Failure::Unfinished) => Err(unknown()),
+        Err(Failure::Unfinished) => Err(unknown(NO_ANSWER)),
     }
 }
 
@@ -226,6 +279,8 @@ fn step(ways: &Ways, open: bool, now: Option<bool>) -> Option<Step> {
 
 #[cfg(target_os = "macos")]
 pub(super) use native::act;
+#[cfg(all(test, target_os = "macos"))]
+pub(super) use native::measure_fill;
 
 #[cfg(target_os = "macos")]
 mod native {
@@ -236,8 +291,11 @@ mod native {
     use hamnava_platform::{ActOutcome, ControlTarget, ControlVerb, PlatformError};
 
     use super::super::read::{check_process, look, open_window, Session};
-    use super::super::walk::{describe, Described, Place};
-    use super::{allowed, confirm, filled, once, step, toggled, unavailable, unsure, Step, Ways};
+    use super::super::walk::{describe, Described, Place, Value};
+    use super::{
+        allowed, confirm, filled, left, once, step, toggled, type_over, unavailable, unknown,
+        unsure, Step, Typed, Ways, APPS_NOTICE, NO_ANSWER,
+    };
     use crate::ax::{require_permission, within, Element, MESSAGING_TIMEOUT};
     use crate::undone::Undone;
     use crate::windows_list::{focused_id, Window};
@@ -317,6 +375,75 @@ mod native {
         }
     }
 
+    /// A field that is being filled. All steps share the time of one action.
+    struct Filling<'fill> {
+        place: &'fill Place,
+        element: Element,
+        text: &'fill str,
+    }
+
+    impl Typed for Filling<'_> {
+        fn focus(&self) -> Result<(), Undone> {
+            self.element.set_bool("AXFocused", true)
+        }
+
+        fn length(&self) -> Result<Option<usize>, PlatformError> {
+            let open = |_| unknown(NO_ANSWER);
+            let look = look().map_err(open)?;
+            let now =
+                describe(&self.element, self.place, &look).ok_or_else(|| unknown(NO_ANSWER))?;
+            // macOS can only tell now that it has the keyboard.
+            if now.node.password {
+                return Err(unavailable("that may be a password field"));
+            }
+            for name in ["AXSelectedTextRange", "AXSelectedText"] {
+                if !self.element.settable(name).map_err(open)? {
+                    return Ok(None);
+                }
+            }
+            Ok(match now.value {
+                Some(Value::Text(text)) => Some(text.encode_utf16().count()),
+                Some(Value::Absent) => Some(0),
+                _ => None,
+            })
+        }
+
+        fn select(&self, length: usize) -> Result<(), Undone> {
+            self.element.select(0, length)
+        }
+
+        fn selected(&self) -> Option<[usize; 2]> {
+            self.element.selected()
+        }
+
+        fn replace(&self) -> Result<(), Undone> {
+            self.element.set_text("AXSelectedText", self.text)
+        }
+    }
+
+    /// Fills a field of a test's own window, by typing over its text or else by
+    /// setting its value, to see what the app notices.
+    #[cfg(test)]
+    pub(in super::super) fn measure_fill(
+        session: &Session,
+        target: &ControlTarget,
+        text: &str,
+        typed: bool,
+    ) -> Result<ActOutcome, PlatformError> {
+        let (element, place) =
+            session.control(&target.window_id, &target.key, within(ACTION_TIME))?;
+        if typed {
+            let place = &place;
+            type_over(&Filling {
+                place,
+                element,
+                text,
+            })
+        } else {
+            super::sent(element.set_text("AXValue", text))
+        }
+    }
+
     impl Ready<'_> {
         fn once(
             &self,
@@ -342,10 +469,18 @@ mod native {
         }
 
         fn fill(&self, text: &str) -> Result<ActOutcome, PlatformError> {
-            if !self.element.settable("AXValue")? {
+            if !APPS_NOTICE || !self.element.settable("AXValue")? {
                 return Ok(ActOutcome::Unsupported);
             }
-            let outcome = self.once(|element| element.set_text("AXValue", text))?;
+            let filling = Filling {
+                place: &self.place,
+                element: self.element.until(within(ACTION_TIME), ACTION_TIME)?,
+                text,
+            };
+            if !self.caller.begin_action() {
+                return Err(left());
+            }
+            let outcome = type_over(&filling)?;
             Ok(self.confirm(outcome, |now| {
                 filled(text, now.value.as_ref(), now.node.password)
             }))
@@ -587,6 +722,99 @@ mod tests {
         assert!(!allowed(ControlVerb::Press, Ok(())).unwrap(), "clicked");
         assert!(allowed(fill, changed()).is_err());
         assert!(allowed(ControlVerb::Press, changed()).is_err());
+    }
+
+    /// A field that answers as told, and notes what was asked of it.
+    struct Fake {
+        focus: Result<(), Undone>,
+        length: Option<usize>,
+        select: Result<(), Undone>,
+        selected: Option<[usize; 2]>,
+        replace: Result<(), Undone>,
+        asked: std::cell::RefCell<Vec<&'static str>>,
+    }
+
+    impl Typed for Fake {
+        fn focus(&self) -> Result<(), Undone> {
+            self.asked.borrow_mut().push("focus");
+            self.focus
+        }
+        fn length(&self) -> Result<Option<usize>, PlatformError> {
+            Ok(self.length)
+        }
+        fn select(&self, length: usize) -> Result<(), Undone> {
+            assert_eq!(Some(length), self.length);
+            self.asked.borrow_mut().push("select");
+            self.select
+        }
+        fn selected(&self) -> Option<[usize; 2]> {
+            self.selected
+        }
+        fn replace(&self) -> Result<(), Undone> {
+            self.asked.borrow_mut().push("replace");
+            self.replace
+        }
+    }
+
+    fn fake() -> Fake {
+        Fake {
+            focus: Ok(()),
+            length: Some(3),
+            select: Ok(()),
+            selected: Some([0, 3]),
+            replace: Ok(()),
+            asked: std::cell::RefCell::default(),
+        }
+    }
+
+    #[test]
+    fn a_text_is_replaced_only_when_all_of_it_is_selected() {
+        let field = fake();
+        assert_eq!(type_over(&field).unwrap(), ActOutcome::Sent);
+        assert_eq!(*field.asked.borrow(), ["focus", "select", "replace"]);
+        for selected in [None, Some([0, 2]), Some([1, 3])] {
+            let field = Fake { selected, ..fake() };
+            assert_eq!(type_over(&field).unwrap(), ActOutcome::Unsupported);
+            assert!(!field.asked.borrow().contains(&"replace"));
+        }
+        let field = Fake {
+            length: None,
+            ..fake()
+        };
+        assert_eq!(type_over(&field).unwrap(), ActOutcome::Unsupported);
+        assert_eq!(*field.asked.borrow(), ["focus"]);
+    }
+
+    #[test]
+    fn a_failure_after_the_first_step_leaves_the_result_open() {
+        let error = |field: Fake| type_over(&field).unwrap_err().to_string();
+        for undone in [Undone::NeverSent, Undone::Answered(CANNOT_COMPLETE)] {
+            let select = error(Fake {
+                select: Err(undone),
+                ..fake()
+            });
+            assert!(select.contains("unknown"), "{select}");
+        }
+        let late = error(Fake {
+            replace: Err(Undone::NeverSent),
+            ..fake()
+        });
+        assert!(late.contains("unknown"), "{late}");
+        let first = error(Fake {
+            focus: Err(Undone::NeverSent),
+            ..fake()
+        });
+        assert!(first.contains("nothing was done"), "{first}");
+        let silent = error(Fake {
+            focus: Err(Undone::Answered(CANNOT_COMPLETE)),
+            ..fake()
+        });
+        assert!(silent.contains("unknown"), "{silent}");
+        let sent = Fake {
+            replace: Err(Undone::Answered(CANNOT_COMPLETE)),
+            ..fake()
+        };
+        assert_eq!(type_over(&sent).unwrap(), ActOutcome::Sent);
     }
 
     #[test]

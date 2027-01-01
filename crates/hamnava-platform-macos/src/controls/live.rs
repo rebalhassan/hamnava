@@ -1,10 +1,13 @@
 //! Reads real apps. Ignored, because they need a Mac with both permissions.
 use std::collections::HashSet;
 
+use hamnava_platform::worker::Caller;
 use hamnava_platform::{
     ActOutcome, ControlNode, ControlRole, ControlSource, ControlTarget, ControlVerb, WindowControls,
 };
 
+use super::act::{measure_fill, APPS_NOTICE};
+use super::read::Session;
 use super::MacControls;
 use crate::geometry::{displays, rect_to_bounds};
 use crate::live::{wait, Form, TextEdit};
@@ -108,15 +111,19 @@ async fn live_leaves_fields_of_a_page_to_typing() {
             .iter()
             .find(|node| node.name == name && node.verbs.contains(&ControlVerb::Fill));
         let node = node.expect("a field of the test page was not read");
-        let target = ControlTarget {
-            window_id: id.clone(),
-            key: node.key.clone(),
-            role: node.role,
-            name: node.name.clone(),
-        };
+        let target = target_of(&id, node);
         let filled = controls.act(&target, ControlVerb::Fill, Some("x")).await;
         println!("{name}: {filled:?}");
         assert_eq!(filled.unwrap(), ActOutcome::Unsupported);
+    }
+}
+
+fn target_of(window_id: &str, node: &ControlNode) -> ControlTarget {
+    ControlTarget {
+        window_id: window_id.to_owned(),
+        key: node.key.clone(),
+        role: node.role,
+        name: node.name.clone(),
     }
 }
 
@@ -130,12 +137,7 @@ async fn target(
     for _ in 0..2 {
         let read = controls.read(window_id).await.unwrap();
         if let Some(node) = read.nodes.iter().find(|node| is_it(node)) {
-            return ControlTarget {
-                window_id: window_id.to_owned(),
-                key: node.key.clone(),
-                role: node.role,
-                name: node.name.clone(),
-            };
+            return target_of(window_id, node);
         }
         report("the control to use is not in", &read);
         let entries = read.nodes.iter().filter(|node| node.name.contains(" > "));
@@ -196,7 +198,10 @@ async fn live_ci_fills_textedit() {
         Some(text),
     )
     .await;
-    assert_eq!(filled, ActOutcome::Confirmed);
+    assert_eq!(filled, FILLED);
+    if !APPS_NOTICE {
+        return;
+    }
     let read = controls.read(&window.id()).await.unwrap();
     let value = read.nodes.iter().find(|node| field(node)).unwrap();
     assert!(value.value.as_deref() == Some(text), "another text");
@@ -217,7 +222,7 @@ async fn live_ci_uses_every_kind_of_control() {
     assert_eq!(chosen, ActOutcome::Confirmed);
     let field = can(ControlRole::Edit, ControlVerb::Fill);
     let filled = act(&controls, &id, &field, ControlVerb::Fill, Some("new")).await;
-    assert_eq!(filled, ActOutcome::Confirmed);
+    assert_eq!(filled, FILLED);
     let focused = act(&controls, &id, &field, ControlVerb::Focus, None).await;
     assert_eq!(focused, ActOutcome::Confirmed);
     // Last, because its open menu keeps the window busy.
@@ -250,23 +255,122 @@ async fn live_ci_selecting_a_row_lets_go_of_the_other() {
     assert_eq!((state("Alpha"), state("Beta")), (Some(false), Some(true)));
 }
 
+/// How a fill ends: fields are left to typing until apps are known to notice one.
+const FILLED: ActOutcome = if APPS_NOTICE {
+    ActOutcome::Confirmed
+} else {
+    ActOutcome::Unsupported
+};
+
+/// Fills the field with this value in a new window, and says whether its app noticed:
+/// whether each of `counts` went up within a second.
+fn notices(value: &str, counts: &[&str], typed: bool) -> bool {
+    let form = Form::open_more();
+    let mut session = Session::default();
+    let read = session.read(&form.id(), &Caller::default()).unwrap();
+    let is_it = |node: &&ControlNode| {
+        node.role == ControlRole::Edit && node.value.as_deref() == Some(value)
+    };
+    let node = read.nodes.iter().find(is_it).expect("the field is missing");
+    let outcome = measure_fill(&session, &target_of(&form.id(), node), "new", typed);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let counted: Vec<_> = counts.iter().map(|what| (what, form.count(what))).collect();
+    println!("{value}, typed over: {typed}: {outcome:?}, noticed: {counted:?}");
+    matches!(outcome, Ok(ActOutcome::Sent)) && counted.iter().all(|(_, times)| *times > 0)
+}
+
+/// Says for a text field and a text view which way of filling the app notices: by
+/// the handler that apps use, and by a bound value.
+#[test]
+#[ignore = "live: opens windows of its own"]
+fn live_ci_an_app_notices_a_fill() {
+    let fields: [(&str, &[&str]); 2] = [("bound", &["changed", "bound"]), ("page", &["viewed"])];
+    let noticed = fields.map(|(value, counts)| {
+        let direct = notices(value, counts, false);
+        let typed = notices(value, counts, true);
+        println!("{value}: a new value is noticed: {direct}, text typed over: {typed}");
+        typed
+    });
+    assert_eq!(noticed, [true, true], "keep APPS_NOTICE false");
+}
+
+/// The button "Delete" in the row with this name.
+fn delete_in(window_id: &str, read: &WindowControls, row: &str) -> ControlTarget {
+    let in_row = |node: &ControlNode| {
+        let mut above = node.parent;
+        while let Some(parent) = above.and_then(|at| read.nodes.get(at)) {
+            if parent.role == ControlRole::ListItem {
+                return parent.name == row;
+            }
+            above = parent.parent;
+        }
+        false
+    };
+    let mut nodes = read.nodes.iter();
+    let button = nodes.find(|node| node.name == "Delete" && in_row(node));
+    target_of(window_id, button.expect("no button in that row"))
+}
+
 #[tokio::test]
 #[ignore = "live: opens a window of its own"]
-async fn live_ci_an_app_notices_a_direct_fill() {
-    let form = Form::open();
+async fn live_ci_presses_a_button_in_a_row_only_while_the_row_is_the_same() {
+    let form = Form::open_more();
     let (controls, id) = (MacControls::new(), form.id());
-    let field = can(ControlRole::Edit, ControlVerb::Fill);
-    let filled = act(&controls, &id, field, ControlVerb::Fill, Some("new")).await;
-    assert_eq!(filled, ActOutcome::Confirmed);
-    // The field's own handler counts in the window's title.
-    let noticed = wait(|| {
-        let windows = form.windows();
-        let mut titles = windows.iter().map(|window| &window.title);
-        titles
-            .any(|title| title.contains("changed 1"))
-            .then_some(())
+    let read = controls.read(&id).await.unwrap();
+    let (first, second) = (
+        delete_in(&id, &read, "Alpha"),
+        delete_in(&id, &read, "Beta"),
+    );
+    let pressed = act_on(&controls, &first, ControlVerb::Press, None).await;
+    assert_eq!(pressed, ActOutcome::Sent);
+    assert!(wait(|| (form.count("removed") == 1).then_some(())).is_some());
+    // Both rows now show another item, and the second button looks as before.
+    let refused = controls.act(&second, ControlVerb::Press, None).await;
+    println!("in a changed row: {refused:?}");
+    assert!(refused.is_err());
+    assert_eq!(form.count("removed"), 1, "the wrong item was used");
+}
+
+#[tokio::test]
+#[ignore = "live: opens a window of its own"]
+async fn live_ci_refuses_a_password_field_and_a_disabled_button() {
+    let form = Form::open_more();
+    let (controls, id) = (MacControls::new(), form.id());
+    let password = target(&controls, &id, |node| node.password).await;
+    let off = target(&controls, &id, named(ControlRole::Button, "Off")).await;
+    let filled = controls.act(&password, ControlVerb::Fill, Some("x")).await;
+    let pressed = controls.act(&off, ControlVerb::Press, None).await;
+    println!("password field: {filled:?}, disabled button: {pressed:?}");
+    assert!(filled.is_err() && pressed.is_err());
+    assert_eq!(form.count("used"), 0);
+}
+
+#[tokio::test]
+#[ignore = "live: opens a window of its own"]
+async fn live_ci_menus_belong_to_an_open_sheet() {
+    let form = Form::open_more();
+    let (controls, id) = (MacControls::new(), form.id());
+    let entry = || named(ControlRole::MenuItem, "Tools > Use");
+    let pressed = act(&controls, &id, entry(), ControlVerb::Press, None).await;
+    assert_eq!(pressed, ActOutcome::Sent);
+    assert!(wait(|| (form.count("used") == 1).then_some(())).is_some());
+
+    let button = named(ControlRole::Button, "Sheet");
+    act(&controls, &id, button, ControlVerb::Press, None).await;
+    let sheet = wait(|| {
+        let mut windows = form.windows().into_iter();
+        windows.find(|window| window.title == "Hamnava live sheet")
     });
-    assert!(noticed.is_some(), "the app was not told of the new text");
+    let sheet = sheet.expect("the sheet did not open").id();
+    // Until it has slid down.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let behind = target(&controls, &id, entry()).await;
+    let refused = controls.act(&behind, ControlVerb::Press, None).await;
+    println!("for the window behind the sheet: {refused:?}");
+    assert!(refused.is_err());
+    let pressed = act(&controls, &sheet, entry(), ControlVerb::Press, None).await;
+    assert_eq!(pressed, ActOutcome::Sent);
+    assert!(wait(|| (form.count("used") == 2).then_some(())).is_some());
 }
 
 #[tokio::test]

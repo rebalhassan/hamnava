@@ -235,7 +235,7 @@ impl Drop for Finder {
 const FORM: &str = r"
 ObjC.import('Cocoa');
 function run(args) {
-    const [title, x, y, through, level] = args;
+    const [title, x, y, through, level, more] = args;
     const app = $.NSApplication.sharedApplication;
     app.setActivationPolicy($.NSApplicationActivationPolicyRegular);
     const window = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
@@ -245,11 +245,16 @@ function run(args) {
         window.contentView.addSubview(view);
         return view;
     };
-    let [asked, changed] = [0, 0];
+    let [asked, changed, viewed, bound, removed, used] = [0, 0, 0, 0, 0, 0];
     const count = () => {
-        window.title = title + ' changed ' + changed + ' asked ' + asked;
+        window.title = title + ' changed ' + changed + ' asked ' + asked + ' viewed ' + viewed
+            + ' bound ' + bound + ' removed ' + removed + ' used ' + used;
     };
-    const rows = ['Alpha', 'Beta'];
+    let rows = ['Alpha', 'Beta'];
+    const model = $.NSMutableDictionary.alloc.init;
+    model.setObjectForKey($('bound'), $('text'));
+    let last = 'bound';
+    let [items, sheet] = [null, null];
     ObjC.registerSubclass({
         name: 'HamnavaAsker',
         methods: {
@@ -265,6 +270,44 @@ function run(args) {
                 changed += 1;
                 count();
             } },
+            'textDidChange:': { types: ['void', ['id']], implementation: () => {
+                viewed += 1;
+                count();
+            } },
+            'look:': { types: ['void', ['id']], implementation: () => {
+                const text = ObjC.unwrap(model.objectForKey($('text')));
+                if (text !== last) {
+                    last = text;
+                    bound += 1;
+                    count();
+                }
+            } },
+            'remove:': { types: ['void', ['id']], implementation: () => {
+                removed += 1;
+                count();
+                rows = ['Gamma', 'Delta'];
+                items.reloadData;
+            } },
+            'use:': { types: ['void', ['id']], implementation: () => {
+                used += 1;
+                count();
+            } },
+            'sheet:': { types: ['void', ['id']], implementation: () => {
+                window.beginSheetCompletionHandler(sheet, null);
+            } },
+            'tableView:viewForTableColumn:row:': {
+                types: ['id', ['id', 'id', 'long']],
+                implementation: (table, column, row) => {
+                    const name = ObjC.unwrap(column.identifier) === 'name';
+                    const view = name
+                        ? $.NSTextField.labelWithString($(rows[row]))
+                        : $.NSButton.buttonWithTitleTargetAction($('Delete'), asker, 'remove:');
+                    view.frame = $.NSMakeRect(0, 0, 90, 24);
+                    const cell = $.NSTableCellView.alloc.initWithFrame($.NSMakeRect(0, 0, 90, 24));
+                    cell.addSubview(view);
+                    return cell;
+                },
+            },
             'numberOfRowsInTableView:': { types: ['long', ['id']], implementation: () => rows.length },
             'tableView:objectValueForTableColumn:row:': {
                 types: ['id', ['id', 'id', 'long']],
@@ -291,6 +334,49 @@ function run(args) {
     const scroll = add($.NSScrollView.alloc.init, 20, 190, 220, 100);
     scroll.documentView = table;
     table.reloadData;
+    if (more === 'yes') {
+        window.setContentSize($.NSMakeSize(640, 300));
+        const field = add($.NSTextField.textFieldWithString($('bound')), 340, 20, 200, 24);
+        field.bindToObjectWithKeyPathOptions($('value'), model, $('text'),
+            $({ NSContinuouslyUpdatesValue: true }));
+        field.delegate = asker;
+        const area = add($.NSScrollView.alloc.init, 340, 55, 200, 40);
+        const text = $.NSTextView.alloc.initWithFrame($.NSMakeRect(0, 0, 200, 40));
+        text.string = $('page');
+        text.delegate = asker;
+        area.documentView = text;
+        add($.NSSecureTextField.alloc.init, 340, 105, 200, 24);
+        add($.NSButton.buttonWithTitleTargetAction($('Off'), asker, 'use:'), 340, 135, 100, 30)
+            .enabled = false;
+        add($.NSButton.buttonWithTitleTargetAction($('Sheet'), asker, 'sheet:'), 450, 135, 100, 30);
+        items = $.NSTableView.alloc.initWithFrame($.NSMakeRect(0, 0, 220, 80));
+        items.rowHeight = 26;
+        for (const name of ['name', 'tools']) {
+            const column = $.NSTableColumn.alloc.initWithIdentifier($(name));
+            column.width = 100;
+            items.addTableColumn(column);
+        }
+        items.dataSource = asker;
+        items.delegate = asker;
+        add($.NSScrollView.alloc.init, 340, 190, 240, 100).documentView = items;
+        items.reloadData;
+        sheet = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
+            $.NSMakeRect(0, 0, 200, 80), 1, $.NSBackingStoreBuffered, false);
+        sheet.title = 'Hamnava live sheet';
+        const bar = $.NSMenu.alloc.init;
+        for (const name of ['Test', 'Tools']) {
+            const menu = $.NSMenu.alloc.initWithTitle($(name));
+            const entry = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('Use'), 'use:', $(''));
+            entry.target = asker;
+            menu.addItem(entry);
+            const holder = $.NSMenuItem.alloc.init;
+            holder.submenu = menu;
+            bar.addItem(holder);
+        }
+        app.mainMenu = bar;
+        $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(
+            0.1, asker, 'look:', null, true);
+    }
     window.title = title;
     window.level = Number(level);
     window.ignoresMouseEvents = through === 'yes';
@@ -313,12 +399,31 @@ impl Form {
         Self::open_at(200, 200, false, 0)
     }
 
+    /// Opens it with more in it: a bound field "bound", a text view "page", a
+    /// password field, a button "Off" that is disabled, a button "Sheet" that opens a
+    /// sheet, a menu "Tools" with "Use", and a table whose rows have a button
+    /// "Delete" in a cell of its own. That button gives both rows other names.
+    pub fn open_more() -> Self {
+        Self::start(200, 200, false, 0, true)
+    }
+
     /// Opens it with its top left corner at a point, in points.
     pub fn open_at(x: i32, y: i32, click_through: bool, level: i32) -> Self {
+        Self::start(x, y, click_through, level, false)
+    }
+
+    fn start(x: i32, y: i32, click_through: bool, level: i32, more: bool) -> Self {
+        let more = if more { "yes" } else { "no" };
         let through = if click_through { "yes" } else { "no" };
         let mut child = Command::new("/usr/bin/osascript")
             .args(["-l", "JavaScript", "-e", FORM, "Hamnava live test"])
-            .args([&x.to_string(), &y.to_string(), through, &level.to_string()])
+            .args([
+                &x.to_string(),
+                &y.to_string(),
+                through,
+                &level.to_string(),
+                more,
+            ])
             .stdin(Stdio::null())
             .spawn()
             .unwrap();
@@ -338,6 +443,15 @@ impl Form {
 
     pub fn id(&self) -> String {
         format!("{}:{}", self.window.pid, self.window.number)
+    }
+
+    /// How often something happened in it, from its title. Zero until something did.
+    pub fn count(&self, what: &str) -> u32 {
+        let windows = self.windows();
+        let own = windows.iter().find(|one| one.number == self.window.number);
+        let mut words = own.map_or("", |own| &own.title).split(' ');
+        words.find(|word| *word == what);
+        words.next().and_then(|n| n.parse().ok()).unwrap_or(0)
     }
 
     /// Its windows now, alerts included, on any layer.

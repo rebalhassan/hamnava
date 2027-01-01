@@ -10,7 +10,7 @@ use accessibility_sys::{
     kAXChildrenAttribute, kAXDescriptionAttribute, kAXErrorAPIDisabled,
     kAXErrorAttributeUnsupported, kAXErrorNoValue, kAXErrorSuccess, kAXFocusedApplicationAttribute,
     kAXPositionAttribute, kAXRaiseAction, kAXRoleAttribute, kAXSizeAttribute, kAXTitleAttribute,
-    kAXValueTypeAXError, kAXValueTypeCGPoint, kAXValueTypeCGSize, AXError,
+    kAXValueTypeAXError, kAXValueTypeCFRange, kAXValueTypeCGPoint, kAXValueTypeCGSize, AXError,
     AXUIElementCopyActionNames, AXUIElementCopyAttributeValue, AXUIElementCopyElementAtPosition,
     AXUIElementCopyMultipleAttributeValues, AXUIElementCreateApplication,
     AXUIElementCreateSystemWide, AXUIElementGetPid, AXUIElementGetTypeID,
@@ -437,6 +437,17 @@ impl Element {
         self.set(name, &CFString::new(text).as_CFType())
     }
 
+    /// Asks the app to select a part of the text, in UTF-16 units.
+    pub fn select(&self, start: usize, length: usize) -> Result<(), Undone> {
+        let range = range_value(start, length).ok_or(Undone::NeverSent)?;
+        self.set("AXSelectedTextRange", &range)
+    }
+
+    /// The start and length of the selected text, in UTF-16 units.
+    pub fn selected(&self) -> Option<[usize; 2]> {
+        range_in(&self.attribute("AXSelectedTextRange").ok()??)
+    }
+
     /// Asks the app to move and resize this window. The size goes first and
     /// last: macOS limits it to the screen the window is on at that moment. A
     /// window whose size is fixed is moved all the same, and the answer says so.
@@ -573,6 +584,39 @@ fn pack(pair: [f64; 2], kind: AXValueType) -> Result<CFType, PlatformError> {
     }
     // SAFETY: a created, non-null object that we now own.
     Ok(unsafe { CFType::wrap_under_create_rule(value as CFTypeRef) })
+}
+
+/// Packs a `CFRange`, which is two signed sizes.
+fn range_value(start: usize, length: usize) -> Option<CFType> {
+    let range = [isize::try_from(start).ok()?, isize::try_from(length).ok()?];
+    // SAFETY: a `CFRange` has exactly the size and layout of `range`, which macOS
+    // copies during the call.
+    let value = unsafe { AXValueCreate(kAXValueTypeCFRange, range.as_ptr().cast()) };
+    if value.is_null() {
+        return None;
+    }
+    // SAFETY: a created, non-null object that we now own.
+    Some(unsafe { CFType::wrap_under_create_rule(value as CFTypeRef) })
+}
+
+/// The reverse of [`range_value`].
+fn range_in(value: &CFType) -> Option<[usize; 2]> {
+    // SAFETY: takes no arguments and returns a constant.
+    if value.type_of() != unsafe { AXValueGetTypeID() } {
+        return None;
+    }
+    let mut range = [0_isize; 2];
+    // SAFETY: the type was checked; macOS writes only when the value holds a
+    // `CFRange`, which has exactly the size and layout of `range`.
+    let ok = unsafe {
+        AXValueGetValue(
+            value.as_CFTypeRef() as AXValueRef,
+            kAXValueTypeCFRange,
+            range.as_mut_ptr().cast(),
+        )
+    };
+    let [start, length] = range;
+    ok.then_some([usize::try_from(start).ok()?, usize::try_from(length).ok()?])
 }
 
 /// Unpacks a `CGPoint` or `CGSize`, both of which are two doubles.
