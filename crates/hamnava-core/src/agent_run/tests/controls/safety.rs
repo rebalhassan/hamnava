@@ -932,6 +932,45 @@ async fn a_named_control_of_the_window_is_gone_though_menus_are_cut() {
 }
 
 #[tokio::test]
+async fn a_menu_entry_that_went_once_is_not_gone_when_menus_are_cut() {
+    // It went in a complete read and can have come back since.
+    let mut without = with_menus(&["File > New"]);
+    without.menus_cut = false;
+    let reads = vec![
+        with_menus(&[]),
+        without.clone(),
+        without,
+        with_menus(&["File > New"]),
+    ];
+    let first = vec![vec![use_control("File > New", "press")]];
+    let outcome = gone_after(reads, first, "File > New").await;
+    assert!(!outcome.contains("confirmed"), "{outcome}");
+}
+
+#[tokio::test]
+async fn a_control_that_went_in_another_window_says_nothing_about_this_one() {
+    let mut without = with_menus(&["Save"]);
+    without.menus_cut = false;
+    let fake = FakeControls::default()
+        .then_read("editor", Ok(with_menus(&[])))
+        .then_read("editor", Ok(without));
+    let mut cut = with_menus(&["Save"]);
+    cut.window_id = "mail".into();
+    let fake = fake.then_read("mail", Ok(cut)).with_window("mail", "mail");
+    let batches = vec![
+        vec![use_control("Save", "press")],
+        vec![
+            ("focus_window", json!({"window_id": "mail"})),
+            wait_for("Save", "gone", 200),
+        ],
+    ];
+    let run = run_batches(fake, FocusOptions::default(), "editor", batches).await;
+    assert!(run.outcome(0).contains("pressed #2"));
+    let outcome = run.outcome(2);
+    assert!(outcome.contains("menus"), "{outcome}");
+}
+
+#[tokio::test]
 async fn a_name_that_a_menu_entry_has_by_now_is_not_gone_with_the_menus() {
     let named = |with_button: bool, without: &[&str]| {
         let mut read = with_menus(without);
