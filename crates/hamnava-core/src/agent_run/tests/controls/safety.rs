@@ -475,6 +475,41 @@ async fn a_control_of_the_window_keeps_the_strict_rule() {
 }
 
 #[tokio::test]
+async fn what_cannot_be_selected_directly_is_clicked() {
+    for (role, click) in [
+        (ControlRole::ListItem, Ok(true)),
+        (ControlRole::Tab, Ok(true)),
+        (ControlRole::Radio, Ok(false)),
+    ] {
+        let row = with(app(), |nodes| nodes[1].role = role);
+        let mut fake = FakeControls::of(row).acting(Ok(ActOutcome::Unsupported));
+        fake.takes_click = Some(click);
+        let run = steps(fake, vec![use_control("Save", "select")]).await;
+        assert_eq!(run.acts(), ["act:editor:Select:Save:None"]);
+        assert_eq!(run.clicks(), usize::from(click == Ok(true)));
+        if click == Ok(true) {
+            assert_eq!(run.outcome(0), "executed: sent: clicked #2");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_list_that_keeps_changing_is_tried_once() {
+    let changed = "the list has changed there; read the window again";
+    let fake = (0..5).fold(FakeControls::of(app()), |fake, _| {
+        fake.acting(Err(changed.into()))
+    });
+    let run = steps(fake, vec![use_control("Save", "select")]).await;
+    assert_eq!(run.acts().len(), 1);
+    assert_eq!(run.clicks(), 0);
+    let outcome = run.outcome(0);
+    assert!(
+        outcome.contains(changed) && outcome.contains("Nothing was done"),
+        "{outcome}"
+    );
+}
+
+#[tokio::test]
 async fn the_last_question_before_a_click_is_who_gets_it() {
     for calls in [use_control("Save", "press"), click_on("Cancel")] {
         let fake = FakeControls::of(app()).acting(Ok(ActOutcome::Unsupported));
@@ -649,40 +684,64 @@ async fn a_plan_that_only_waits_and_reads_leaves_the_mouse_to_the_user() {
     }
 }
 
+fn with_hand(mut fake: FakeControls) -> FakeControls {
+    fake.hand = Some(Arc::new(Mutex::new((10.0, 10.0))));
+    fake
+}
+
 #[tokio::test]
 async fn taking_the_mouse_stops_a_window_command() {
-    // Also when the lookup is over before the mouse is looked at again.
-    for ends_with_grab in [false, true] {
-        let ran_after = commands_after_a_grab(ends_with_grab).await;
-        assert!(ran_after <= GRABS_BEFORE_OR_AT_THE_LAST_LOOK, "{ran_after}");
-    }
+    let maximize = || vec![system("maximize", None)];
+    let calm = steps(FakeControls::of(app()), maximize()).await;
+    let lists = calm.fake.lists.lock().unwrap().clone();
+    // While the window to change is looked for; two more looks follow.
+    let mut fake = with_hand(FakeControls::of(app()));
+    fake.grab_at_look = lists.iter().rev().nth(2).copied();
+    let run = steps(fake, maximize()).await;
+    assert_eq!(run.fake.logged("grab").len(), 1);
+    assert_eq!(run.fake.logged("system:"), [] as [String; 0]);
 }
 
-/// How many window commands still ran, with a grab at each look in turn.
-async fn commands_after_a_grab(ends_with_grab: bool) -> usize {
-    let mut runs = tokio::task::JoinSet::new();
-    for look in 1..=24 {
-        let mut fake = FakeControls::of(app());
-        fake.hand = Some(Arc::new(Mutex::new((10.0, 10.0))));
-        fake.hand_is_new = true;
-        fake.ends_with_grab = ends_with_grab;
-        fake.grab_at_look = Some(look);
-        let calls = vec![vec![system("maximize", None)]];
-        runs.spawn(run_batches(fake, FocusOptions::default(), "editor", calls));
-    }
-    let runs = runs.join_all().await;
-    runs.iter()
-        .filter(|run| {
-            let log = run.fake.log.lock().unwrap();
-            let at = |start: &str| log.iter().position(|line| line.starts_with(start));
-            at("grab").is_some_and(|grab| at("system:").is_some_and(|ran| ran > grab))
-        })
-        .count()
+#[tokio::test]
+async fn taking_the_mouse_during_a_window_command_stops_the_next_step() {
+    let mut fake = with_hand(FakeControls::of(app()));
+    fake.grab_at_act = true;
+    let run = steps(
+        fake,
+        vec![system("maximize", None), use_control("Save", "press")],
+    )
+    .await;
+    assert_eq!(run.fake.logged("system:").len(), 1);
+    assert_eq!(run.acts(), [] as [String; 0]);
 }
 
-/// Four looks come before the step itself, when nothing is known about the
-/// pointer here. During the last look of all it comes too late.
-const GRABS_BEFORE_OR_AT_THE_LAST_LOOK: usize = 5;
+#[tokio::test]
+async fn taking_the_mouse_right_before_the_pointer_moves_stops_that() {
+    // It takes two reads to find it, so the place of the pointer is known.
+    let later = with(app(), |nodes| nodes.retain(|node| node.name != "Save"));
+    let mut fake = FakeControls::of(later).then("editor", app());
+    fake = with_hand(fake.acting(Ok(ActOutcome::Unsupported)));
+    fake.grab_at_hit = true;
+    let run = steps(fake, vec![use_control("Save", "press")]).await;
+    assert!(!run.fake.logged("grab").is_empty());
+    assert_eq!(run.fake.logged("move"), [] as [String; 0]);
+    assert_eq!(run.clicks(), 0);
+}
+
+#[tokio::test]
+async fn nothing_is_typed_after_a_last_moment_change() {
+    // Both happen with the read that finds the keyboard in the field.
+    let focused = || typed_field(Ok(ActOutcome::Confirmed)).with_window("mail", "mail");
+    let mut other_window = focused();
+    other_window.front_after_read = Some((2, "mail".into()));
+    let mut grabbed = with_hand(focused());
+    grabbed.grab_at_read = Some(2);
+    for fake in [other_window, grabbed] {
+        let run = steps(fake, vec![fill("File name", "a.txt")]).await;
+        assert_eq!(run.acts().len(), 2);
+        assert_eq!(run.run.events, [] as [String; 0]);
+    }
+}
 
 // What a result says.
 

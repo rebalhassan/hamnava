@@ -3291,6 +3291,9 @@ mod tests {
             if let Some(front) = fake.and_then(|fake| fake.front_after_hit.clone()) {
                 *self.foreground.lock().unwrap() = front;
             }
+            if let Some(fake) = fake {
+                fake.grab_at_hit().await;
+            }
             Ok(fake.and_then(|fake| fake.hit))
         }
         async fn focus(&self, id: &str) -> Result<(), PlatformError> {

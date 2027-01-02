@@ -76,10 +76,14 @@ pub(super) struct FakeControls {
     looked_at: Arc<AtomicUsize>,
     /// The user takes the mouse while the first action is tried.
     grab_at_act: bool,
+    /// The same while the system is asked what is at a point.
+    grab_at_hit: bool,
     /// The user takes the mouse with that read.
     grab_at_read: Option<usize>,
     /// The same with that look at the windows.
     grab_at_look: Option<usize>,
+    /// The looks at the list of windows before the first system command.
+    lists: Arc<Mutex<Vec<usize>>>,
     /// How often a source was started.
     pub starts: Arc<AtomicUsize>,
 }
@@ -157,7 +161,17 @@ impl FakeControls {
 
     /// The user takes the mouse while the windows are listed.
     pub(super) async fn grab_while_looking(&self) {
+        if self.logged("system:").is_empty() {
+            let look = self.looks.load(Ordering::SeqCst);
+            self.lists.lock().unwrap().push(look);
+        }
         if self.grab_at_look == Some(self.looks.load(Ordering::SeqCst)) {
+            self.grab().await;
+        }
+    }
+
+    pub(super) async fn grab_at_hit(&self) {
+        if self.grab_at_hit {
             self.grab().await;
         }
     }
@@ -355,6 +369,9 @@ impl SystemControl for FakeSystem {
     ) -> Result<ActOutcome, PlatformError> {
         let line = format!("system:{command:?}:{window_id:?}");
         self.0.log.lock().unwrap().push(line);
+        if self.0.grab_at_act {
+            self.0.grab().await;
+        }
         self.0.used(window_id, &self.1);
         if let Some(front) = &self.0.front_after_act {
             self.1.lock().unwrap().clone_from(front);
@@ -939,7 +956,10 @@ async fn a_long_or_many_line_text_is_not_typed() {
         let fake = FakeControls::of(app()).acting(Ok(ActOutcome::Unsupported));
         let run = steps(fake, vec![fill("File name", &text)]).await;
         assert_eq!(run.run.events.len(), 0);
-        assert!(run.outcome(0).contains("type it in parts"));
+        // A second fill would replace the first part, so another way is named.
+        for part in ["one line of 200 characters", "use type_text", "may send"] {
+            assert!(run.outcome(0).contains(part), "{}", run.outcome(0));
+        }
     }
 }
 

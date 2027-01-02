@@ -200,7 +200,7 @@ impl Actuator {
         // Enter or Tab would leave the field, or send what is in it.
         if text.chars().count() > MAX_TYPED || text.chars().any(char::is_control) {
             return Err(
-                "this field cannot be filled directly; type it in parts. Nothing was done.".into(),
+                "This field only takes typing, and that goes for one line of 200 characters at most. Nothing was done. For more, press the field and use type_text for each part of a line; it adds to what is there. For a new line, use press_keys with Shift+Enter or Enter; Enter may send a form.".into(),
             );
         }
         let not_typed = |reason: String| format!("Nothing was typed into the field: {reason}");
@@ -221,13 +221,24 @@ impl Actuator {
         if focused.map_err(not_typed)? != ActOutcome::Confirmed {
             return Err(not_typed("it may not have the keyboard.".into()));
         }
-        tokio::time::sleep(super::REACT).await;
-        let keyboard = self
-            .safety
-            .capture_keyboard_target(aim.window.id.clone())
-            .await
-            .map_err(not_typed)?;
-        if !controls.has_keyboard(aim, &keyboard.focus_id).await {
+        self.unless_taken(async {
+            tokio::time::sleep(super::REACT).await;
+            Ok(())
+        })
+        .await
+        .map_err(not_typed)?;
+        // Samples of the mouse are lost when nobody looks at them for long. The
+        // check right before the keys finds what was noticed here.
+        let look = async {
+            let keyboard = self
+                .safety
+                .capture_keyboard_target(aim.window.id.clone())
+                .await?;
+            let has_it = controls.has_keyboard(aim, &keyboard.focus_id).await;
+            Ok::<_, String>((keyboard, has_it))
+        };
+        let (keyboard, has_it) = self.watched(look).await.map_err(not_typed)?;
+        if !has_it {
             return Err(not_typed(
                 "it is not certain that it has the keyboard.".into(),
             ));
@@ -274,7 +285,7 @@ impl Actuator {
             self.unless_taken(controls.same_again(aim)).await?
         };
         let click = self.click_at(now.node.bounds).await?;
-        if !self.may_click(self.hit(&now).await) {
+        if !self.may_click(self.watched(self.hit(&now)).await) {
             return Err("Something else may be in front of that control. Nothing was done.".into());
         }
         self.click_in(&click, &aim.window.id, Receiver::Window)
