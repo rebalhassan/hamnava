@@ -89,10 +89,14 @@ impl ControlMap {
         )
     }
 
-    /// Whether the current window shows too few usable controls to work with.
+    /// Whether the current window shows too few usable controls to work with. Its
+    /// menu bar says nothing about what is in it.
     pub fn blind(&self) -> bool {
         self.current().map_or(true, |window| {
-            let usable = window.controls.iter().filter(|c| is_usable(&c.node));
+            let usable = window
+                .controls
+                .iter()
+                .filter(|c| is_usable(&c.node) && !window.is_in_menu_bar(c.id));
             usable.take(MIN_USABLE).count() < MIN_USABLE
         })
     }
@@ -542,7 +546,7 @@ impl WindowMap {
             // Text says what it is.
             .filter(|c| c.node.role != ControlRole::Text)
             .filter(|c| c.node.value.as_deref().unwrap_or_default().is_empty())
-            .find(|c| area(c.node.bounds) > window / 2)
+            .find(|c| area(c.node.bounds) > window / 2 && !self.is_in_menu_bar(c.id))
             .map(|c| c.id)
     }
 }
@@ -1247,6 +1251,31 @@ Other parts: #3 menu bar (5), #4 toolbar "Tabs" (4), #9 status bar (6)"#
             text.ends_with("\n  … 2 more, show_part #10 continues"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_menu_bar_does_not_make_a_window_readable() {
+        let mut nodes = vec![
+            node(1, None, ControlRole::Window, "App"),
+            node(2, Some(0), ControlRole::MenuBar, ""),
+        ];
+        fill(&mut nodes, 1, 9, ControlRole::MenuItem);
+        // An entry without an action and as large as the window.
+        nodes[2].verbs.clear();
+        nodes[2].bounds = nodes[0].bounds;
+        let menus = nodes.len();
+        fill(&mut nodes, 0, 4, ControlRole::Button);
+        let few = map(nodes.clone());
+        assert!(few.blind());
+        assert_eq!(few.unreadable_area(), None);
+        fill(&mut nodes, 0, 1, ControlRole::Button);
+        assert!(!map(nodes.clone()).blind());
+        // An open menu that is not in the bar counts.
+        nodes.truncate(menus);
+        nodes.push(node(900, Some(0), ControlRole::Menu, ""));
+        let open = nodes.len() - 1;
+        fill(&mut nodes, open, 5, ControlRole::MenuItem);
+        assert!(!map(nodes).blind());
     }
 
     #[test]

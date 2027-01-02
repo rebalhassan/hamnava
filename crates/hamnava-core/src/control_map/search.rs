@@ -340,6 +340,18 @@ mod tests {
     }
 
     #[test]
+    fn a_save_button_beats_the_save_menu_entry() {
+        let map = map(vec![
+            node(1, None, ControlRole::Window, "App"),
+            node(2, Some(0), ControlRole::MenuBar, ""),
+            node(3, Some(1), ControlRole::MenuItem, "File > Save\u{2026}"),
+            node(4, Some(0), ControlRole::Button, "Save"),
+        ]);
+        assert_eq!(one(&map, "Save").as_deref(), Some("#4"));
+        assert_eq!(one(&map, "File > Save\u{2026}").as_deref(), Some("#3"));
+    }
+
+    #[test]
     fn save_button_matches_save_not_save_as() {
         let map = map(vec![
             node(1, None, ControlRole::Window, "App"),
