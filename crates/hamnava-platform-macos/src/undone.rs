@@ -69,6 +69,23 @@ pub fn sent(result: Result<(), Undone>) -> Result<ActOutcome, PlatformError> {
     }
 }
 
+/// Why nothing of a change in several parts was done, or `None` when the app may
+/// have done one. `refusal` is for an app that does not offer the change.
+pub fn none_done(parts: &[Result<(), Undone>], refusal: &str) -> Option<PlatformError> {
+    let mut why = PlatformError::Unavailable(refusal.into());
+    for part in parts {
+        match sent(*part) {
+            Ok(ActOutcome::Unsupported) | Err(PlatformError::Unavailable(_)) => {}
+            Ok(_) => return None,
+            // The worst answer counts: one part may have been done.
+            Err(error @ PlatformError::ResultUnknown(_)) => why = error,
+            Err(error) if matches!(why, PlatformError::Unavailable(_)) => why = error,
+            Err(_) => {}
+        }
+    }
+    Some(why)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,6 +124,39 @@ mod tests {
     fn without_the_permission_nothing_was_done() {
         let error = sent(Err(Undone::Answered(API_DISABLED))).unwrap_err();
         assert!(matches!(error, PlatformError::PermissionDenied(_)));
+    }
+
+    #[test]
+    fn a_change_in_parts_is_refused_only_when_no_part_may_be_done() {
+        let none = |codes: &[i32]| {
+            let parts: Vec<_> = codes
+                .iter()
+                .map(|code| match code {
+                    0 => Ok(()),
+                    1 => Err(Undone::NeverSent),
+                    code => Err(Undone::Answered(*code)),
+                })
+                .collect();
+            none_done(&parts, "no")
+        };
+        for done in [0, CANNOT_COMPLETE, INVALID_ELEMENT] {
+            assert!(none(&[done, ATTRIBUTE_UNSUPPORTED, -25200]).is_none());
+            assert!(none(&[-25200, 1, done]).is_none());
+        }
+        for refused in [
+            [1, 1],
+            [1, ATTRIBUTE_UNSUPPORTED],
+            [ATTRIBUTE_UNSUPPORTED; 2],
+        ] {
+            let error = none(&refused);
+            assert!(matches!(error, Some(PlatformError::Unavailable(_))));
+        }
+        for open in [[-25200, 1], [API_DISABLED, -25200], [-25200, API_DISABLED]] {
+            let error = none(&open);
+            assert!(matches!(error, Some(PlatformError::ResultUnknown(_))));
+        }
+        let denied = none(&[API_DISABLED, ATTRIBUTE_UNSUPPORTED]);
+        assert!(matches!(denied, Some(PlatformError::PermissionDenied(_))));
     }
 
     #[test]

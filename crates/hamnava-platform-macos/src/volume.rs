@@ -11,7 +11,7 @@ use objc2_core_audio::{
     AudioObjectPropertyAddress, AudioObjectSetPropertyData,
 };
 
-use crate::system::is_level;
+use crate::system::{is_level, sound_error};
 
 /// `kAudioHardwareServiceDeviceProperty_VirtualMainVolume` ("vmvc"), the volume
 /// that the volume keys change. Copied, to save a dependency for one number.
@@ -111,9 +111,7 @@ impl Output {
         if status == 0 {
             Ok(())
         } else {
-            Err(PlatformError::Unavailable(format!(
-                "macOS could not change the sound (error {status})"
-            )))
+            Err(sound_error(status))
         }
     }
 }
