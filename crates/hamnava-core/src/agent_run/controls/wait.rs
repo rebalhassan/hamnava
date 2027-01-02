@@ -76,11 +76,10 @@ impl Controls {
     ) -> Look {
         // A window the agent has not seen may be read, but waiting for
         // something in it does not make it the one that the plan means.
-        let needs_look = state.place.needs_look();
-        let seen = if needs_look {
-            self.look_at_front(&state.place, false).await
-        } else {
-            self.planned_front(&state.place, false).await
+        let seen = match self.look_at_front(&state.place, false).await {
+            Ok(seen) if state.place.needs_look(&seen.window) => Ok(seen),
+            Ok(seen) => state.place.check(&seen.window).map(|()| seen),
+            Err(reason) => Err(reason),
         };
         let seen = match seen {
             Ok(seen) => seen,
@@ -156,7 +155,7 @@ impl Controls {
 
     fn met(&self, state: &mut State, seen: &Seen, look: Look) -> Look {
         self.missed.store(false, Ordering::Relaxed);
-        if !state.place.needs_look() {
+        if !state.place.needs_look(&seen.window) {
             state.place.settle(&seen.window, seen.open.clone());
         }
         look

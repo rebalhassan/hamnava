@@ -1472,3 +1472,72 @@ async fn looking_keeps_the_controls_of_a_classic_window_with_its_picture() {
     // The controls alone would look like all there is.
     assert!(run.run.mock.last_request().unwrap().image.is_some());
 }
+
+/// Opens a program that shows `id`, a window of `app_name`.
+async fn launching(
+    app_id: &str,
+    app_name: &str,
+    later: Vec<Vec<(&'static str, serde_json::Value)>>,
+) -> Run {
+    let mut fake = FakeControls::of(app())
+        .then("new", app())
+        .with_window("new", app_name);
+    fake.front_after_launch = Some("new".into());
+    let open = ("open_application", json!({"app_id": app_id}));
+    let mut batches = later;
+    batches[0].insert(0, open);
+    run_batches(fake, native(), "editor", batches).await
+}
+
+#[tokio::test]
+async fn a_program_with_another_name_is_looked_at_and_then_used() {
+    for (id, name) in [
+        ("calc", "ApplicationFrameHost"),
+        ("wt", "WindowsTerminal"),
+        ("com.google.Chrome", "Google Chrome"),
+        ("com.apple.systempreferences", "System Settings"),
+    ] {
+        // It can be waited for, which does not make it the one to use.
+        let run = launching(
+            id,
+            name,
+            vec![
+                vec![
+                    wait_for("Save", "appears", 2_500),
+                    use_control("Save", "press"),
+                ],
+                vec![use_control("Save", "press")],
+            ],
+        )
+        .await;
+        let outcome = run.outcome(1);
+        assert!(outcome.contains("confirmed"), "{id}: {outcome}");
+        let outcome = run.outcome(2);
+        assert!(outcome.contains("look at it first"), "{id}: {outcome}");
+        assert_eq!(run.acts(), ["act:new:Press:Save:None"], "{id}");
+    }
+}
+
+#[tokio::test]
+async fn a_program_that_did_not_come_up_is_never_waited_for_in_the_old_window() {
+    let mut fake = FakeControls::of(app());
+    fake.front_after_launch = None;
+    let run = run_batches(
+        fake,
+        native(),
+        "editor",
+        vec![
+            vec![
+                ("open_application", json!({"app_id": "calc"})),
+                wait_for("Save", "appears", 200),
+            ],
+            vec![use_control("Save", "press")],
+        ],
+    )
+    .await;
+    let outcome = run.outcome(1);
+    assert!(outcome.contains("has not come to the front"), "{outcome}");
+    assert!(!outcome.contains("wait_for"), "{outcome}");
+    // It was in front all along, perhaps. Once seen, it can be used.
+    assert_eq!(run.acts(), ["act:editor:Press:Save:None"]);
+}

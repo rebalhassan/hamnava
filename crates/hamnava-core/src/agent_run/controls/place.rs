@@ -17,7 +17,7 @@ const OPENING_APP: Duration = Duration::from_secs(3);
 const MOVED: &str =
     "Another window is in front than the one this was planned for. Nothing was done; look again first.";
 const NOT_OPEN: &str =
-    "The program that was opened is not in front yet. Nothing was done; use wait_for first.";
+    "The program that was opened has not come to the front: the window there was in front before. Nothing was done; look at it first.";
 
 /// A step for a window the agent has not been shown.
 const LOOK: &str =
@@ -84,17 +84,33 @@ impl Place {
         let Self::Opening { before, app, since } = self else {
             return false;
         };
-        let (is_other, limit) = app.as_ref().map_or_else(
-            || (before.as_ref() == Some(&front.id), OPENING),
-            |app| (!same_app(app, &front.app), OPENING_APP),
-        );
+        let is_old = before.as_ref() == Some(&front.id);
+        let (is_other, limit) = match app {
+            None => (is_old, OPENING),
+            Some(app) if same_app(app, &front.app) => (false, OPENING_APP),
+            // It can be the program under another name, or something that came
+            // up before it.
+            Some(_) => (true, if is_old { OPENING_APP } else { OPENING }),
+        };
         is_other && since.elapsed() < limit
     }
 
-    /// Whether the window in front must first be looked at, whichever it is.
-    /// It may be read, but only what the agent saw is used.
-    pub(super) const fn needs_look(&self) -> bool {
-        matches!(self, Self::Look | Self::Opening { app: None, .. })
+    /// Whether `front` must first be looked at. It may be read, but only what
+    /// the agent saw is used.
+    ///
+    /// Many programs show their window under another name than they are opened
+    /// by, such as `calc`. So any window that took the place of the one before
+    /// may be read: a new one, and one of a program that was already open.
+    pub(super) fn needs_look(&self, front: &FrontWindow) -> bool {
+        match self {
+            Self::Look | Self::Opening { app: None, .. } => true,
+            Self::Opening {
+                before,
+                app: Some(app),
+                ..
+            } => !same_app(app, &front.app) && before.as_ref() != Some(&front.id),
+            _ => false,
+        }
     }
 
     /// Whether a step planned for this place may use `front`: the same
@@ -103,12 +119,12 @@ impl Place {
     /// a dialog counts only if it was used.
     pub(super) fn check(&self, front: &FrontWindow) -> Result<(), String> {
         let at = match self {
+            _ if self.needs_look(front) => return Err(LOOK.into()),
             Self::Start | Self::Any => return Ok(()),
-            Self::Look | Self::Opening { app: None, .. } => return Err(LOOK.into()),
             Self::Window(id) if *id == front.id => return Ok(()),
             Self::Window(_) => return Err(MOVED.into()),
             Self::Opening { app: Some(app), .. } if same_app(app, &front.app) => return Ok(()),
-            Self::Opening { .. } => return Err(NOT_OPEN.into()),
+            Self::Look | Self::Opening { .. } => return Err(NOT_OPEN.into()),
             Self::At(at) => at,
         };
         let same_program = at.window.app.eq_ignore_ascii_case(&front.app);
@@ -154,7 +170,7 @@ impl Place {
 /// The program that shows a settings page.
 ///
 /// ASSUMPTION: macOS gives these windows the English names. In another language
-/// the program is never recognised, and the agent is told that it is not open.
+/// the window has to be looked at before it is used.
 fn settings_app(on_mac: bool, page: Option<&str>) -> &'static str {
     match (on_mac, page) {
         (false, _) => "ApplicationFrameHost SystemSettings",
@@ -262,6 +278,7 @@ mod tests {
             for stranger in [other, "TextEdit", ""] {
                 let stranger = window("new", stranger);
                 assert!(place.is_opening(&stranger) && place.check(&stranger).is_err());
+                assert!(place.needs_look(&stranger));
             }
         }
     }
@@ -281,6 +298,8 @@ mod tests {
         let new = window("note", "Notepad");
         assert!(!place.is_opening(&new));
         assert!(place.check(&new).is_ok());
+        assert!(!place.needs_look(&new) && !place.needs_look(&old));
+        assert!(place.needs_look(&other), "it may be that program");
         // It was in front all along, so there is nothing to wait for.
         place.leave(&launch, Some("note".into()));
         assert!(place.check(&new).is_ok());

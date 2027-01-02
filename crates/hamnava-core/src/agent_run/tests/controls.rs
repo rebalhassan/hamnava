@@ -52,6 +52,8 @@ pub(super) struct FakeControls {
     pub hit: Option<MonitorBounds>,
     /// The window in front after an action.
     front_after_act: Option<String>,
+    /// The same after a program was opened.
+    front_after_launch: Option<String>,
     /// A window of the editor that is open after an action.
     opens: Option<String>,
     /// The window in front after that many reads.
@@ -388,6 +390,19 @@ impl SystemControl for FakeSystem {
         }
         let outcome = self.0.outcomes.lock().unwrap().pop_front();
         outcome.unwrap_or(Ok(ActOutcome::Sent)).map_err(failure)
+    }
+}
+
+/// Opens programs, which then show their window.
+pub(super) struct FakeLauncher(pub FakeControls, pub Arc<Mutex<String>>);
+
+#[async_trait]
+impl hamnava_platform::AppLauncher for FakeLauncher {
+    async fn launch(&self, _app_id: &str) -> Result<(), PlatformError> {
+        if let Some(front) = &self.0.front_after_launch {
+            self.1.lock().unwrap().clone_from(front);
+        }
+        Ok(())
     }
 }
 
@@ -1260,7 +1275,7 @@ async fn nothing_is_used_until_the_opened_program_is_in_front() {
     .await;
     assert_eq!(run.fake.logged("system:").len(), 1);
     assert_eq!(run.acts().len(), 0);
-    assert!(run.outcome(1).contains("not in front yet"));
+    assert!(run.outcome(1).contains("has not come to the front"));
 }
 
 fn capturing() -> FocusOptions {

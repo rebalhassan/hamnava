@@ -3449,7 +3449,9 @@ mod tests {
                 .then(|| Box::new(StillPointer) as Box<dyn hamnava_platform::PointerTracker>)
         }
         fn launcher(&self) -> Option<Box<dyn hamnava_platform::AppLauncher>> {
-            None
+            let fake = self.options.controls.clone()?;
+            let front = Arc::clone(&self.foreground);
+            Some(Box::new(controls::FakeLauncher(fake, front)))
         }
         fn windows(&self) -> Option<Box<dyn hamnava_platform::WindowManager>> {
             Some(Box::new(self.clone()))
