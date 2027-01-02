@@ -392,10 +392,58 @@ function run(args) {
     const height = $.NSScreen.screens.objectAtIndex(0).frame.size.height;
     window.setFrameTopLeftPoint($.NSMakePoint(Number(x), height - Number(y)));
     window.makeKeyAndOrderFront(null);
+    if (more === 'bare') window.makeFirstResponder(null);
     app.activateIgnoringOtherApps(true);
     app.run;
 }
 ";
+
+/// Chrome with a profile of its own, so that it is another program than the one
+/// the user may have open. Dropping it ends that program.
+pub struct Chrome {
+    child: Child,
+    profile: PathBuf,
+}
+
+impl Chrome {
+    /// `None` when it is not installed.
+    pub fn open() -> Option<Self> {
+        const PROGRAM: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+        if !std::path::Path::new(PROGRAM).exists() {
+            return None;
+        }
+        let name = format!("hamnava-live-{}", std::process::id());
+        let profile = std::env::temp_dir().join(name);
+        let child = Command::new(PROGRAM)
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .args([
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--use-mock-keychain",
+                "data:text/html,<button>One</button><button>Two</button>",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        Some(Self { child, profile })
+    }
+
+    /// Its window, once it is on the screen.
+    pub fn window(&self) -> Option<Window> {
+        let pid = i32::try_from(self.child.id()).ok()?;
+        wait(|| on_screen().ok()?.into_iter().find(|one| one.pid == pid))
+    }
+}
+
+impl Drop for Chrome {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.profile);
+    }
+}
 
 /// A [`FORM`] on the screen. Dropping it ends its program.
 pub struct Form {
@@ -413,16 +461,20 @@ impl Form {
     /// sheet, a disclosure triangle "More", a menu "Tools" with "Use", and a table whose rows have a button
     /// "Delete" in a cell of its own. That button gives both rows other names.
     pub fn open_more() -> Self {
-        Self::start(200, 200, false, 0, true)
+        Self::start(200, 200, false, 0, "yes")
+    }
+
+    /// Opens it with the keyboard in none of its controls.
+    pub fn open_bare() -> Self {
+        Self::start(200, 200, false, 0, "bare")
     }
 
     /// Opens it with its top left corner at a point, in points.
     pub fn open_at(x: i32, y: i32, click_through: bool, level: i32) -> Self {
-        Self::start(x, y, click_through, level, false)
+        Self::start(x, y, click_through, level, "no")
     }
 
-    fn start(x: i32, y: i32, click_through: bool, level: i32, more: bool) -> Self {
-        let more = if more { "yes" } else { "no" };
+    fn start(x: i32, y: i32, click_through: bool, level: i32, more: &str) -> Self {
         let through = if click_through { "yes" } else { "no" };
         let mut child = Command::new("/usr/bin/osascript")
             .args(["-l", "JavaScript", "-e", FORM, "Hamnava live test"])
