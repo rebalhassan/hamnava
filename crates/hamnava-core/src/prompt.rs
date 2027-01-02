@@ -786,7 +786,7 @@ const CONTROL_LINES: [(&str, &str); 13] = [
     ),
     (
         "- A screenshot follows every batch",
-        r#"- After a batch that changes the screen you get a new "Screen now". A screenshot comes instead when the window cannot be read, and with it when a target was not found."#,
+        r#"- After a batch that changes the screen you get a new "Screen now". A screenshot comes instead when the window cannot be read, and with it when a target was not found or little more than the menu bar could be read."#,
     ),
     (
         "- Before each plan",

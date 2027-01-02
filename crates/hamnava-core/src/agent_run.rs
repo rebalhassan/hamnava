@@ -2002,8 +2002,8 @@ pub async fn drive(
                 Some(controls) => controls.screen_now(current).await,
                 None => None,
             };
-            let is_readable = view.is_some();
-            agent.set_view(view);
+            let is_readable = view.as_ref().is_some_and(|view| !view.needs_picture);
+            agent.set_view(view.map(|view| view.text));
             if is_readable && !missed {
                 // What is left here was taken before the screen changed.
                 if let Ok(mut slot) = actuator.observation.lock() {
@@ -2029,7 +2029,13 @@ pub async fn drive(
                 Some(controls) if read_now => controls.view(current).await,
                 _ => None,
             };
-            agent.set_view(view);
+            // Without a picture the controls would look like all there is.
+            if view.as_ref().is_some_and(|view| view.needs_picture) {
+                if let Err(error) = actuator.observe().await {
+                    tracing::debug!(%error, "no screenshot after a look");
+                }
+            }
+            agent.set_view(view.map(|view| view.text));
         }
         if let Some(controls) = &actuator.controls {
             if after == LoopState::Planning && !agent.batch_continues().await {

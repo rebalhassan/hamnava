@@ -1430,3 +1430,12 @@ async fn what_was_seen_in_a_picture_is_not_gone_when_there_is_none() {
     assert!(run.fake.logged("text:").len() > 1);
     assert!(outcome.contains("could not be read"), "{outcome}");
 }
+
+#[tokio::test]
+async fn looking_keeps_the_controls_of_a_classic_window_with_its_picture() {
+    let fake = FakeControls::default().then_read("editor", Ok(classic(&[])));
+    let run = run_batches(fake, capturing(), "editor", vec![vec![find("save")]]).await;
+    assert!(run.prompt().contains("Screen now:"));
+    // The controls alone would look like all there is.
+    assert!(run.run.mock.last_request().unwrap().image.is_some());
+}
