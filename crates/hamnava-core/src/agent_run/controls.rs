@@ -75,7 +75,9 @@ struct State {
     gone: HashMap<ControlId, String>,
     shown: Shown,
     /// Targets that were found at some time.
-    met: HashSet<String>,
+    /// A name that one control of a window had, menu entries aside, comes with
+    /// that control and its window.
+    met: HashMap<String, Option<(ControlId, String)>>,
 }
 
 impl State {
@@ -85,8 +87,27 @@ impl State {
             place: Place::Start,
             gone: HashMap::new(),
             shown: Shown::default(),
-            met: HashSet::new(),
+            met: HashMap::new(),
         }
+    }
+
+    /// Remembers what was found for `target`, if anything was.
+    fn meet(&mut self, target: &str, found: &Pick) {
+        let known = match found {
+            Pick::One(id) => self.map.window_of(*id).and_then(|window| {
+                let is_entry = self.map.menu_entries(window).contains(id);
+                (!is_entry).then(|| (*id, window.to_owned()))
+            }),
+            Pick::Equal => None,
+            Pick::Close(_) | Pick::Several | Pick::None => return,
+        };
+        self.met.insert(target.to_owned(), known);
+    }
+
+    /// The control of this window that was last found under that name.
+    fn met_in(&self, target: &str, window_id: &str) -> Option<ControlId> {
+        let (id, window) = self.met.get(target)?.as_ref()?;
+        (window == window_id).then_some(*id)
     }
 
     fn remember_gone(&mut self, diff: &Diff) {
@@ -306,6 +327,9 @@ impl Controls {
         if let Ok(Pick::One(id)) = found {
             self.as_shown(&mut state, target, id)?;
         }
+        if let Ok(found) = &found {
+            state.meet(target, found);
+        }
         let found = match found {
             Ok(Pick::One(id)) => aim(&state.map, id, &seen.window, frame).map_or_else(
                 || Found::NotInMap(seen.window.clone(), frame),
@@ -338,9 +362,6 @@ impl Controls {
                 Found::NotInMap(seen.window.clone(), frame)
             }
         };
-        if matches!(found, Found::Control(_)) {
-            state.met.insert(target.to_owned());
-        }
         state.place.settle(&seen.window, seen.open);
         drop(state);
         Ok(found)

@@ -86,6 +86,8 @@ impl Controls {
             Ok(seen) => seen,
             Err(reason) => return Look::NotYet(reason.trim_end_matches('.').to_owned()),
         };
+        let before = pick(&state.map, target);
+        state.meet(target, &before);
         let read = self.refresh(state, &seen.window.id, None).await;
         let is_cut = read.is_ok() && is_incomplete(state, target);
         let mut found = read
@@ -102,6 +104,7 @@ impl Controls {
         if read.is_err() && found == Pick::None && wanted == ControlState::Gone {
             return Look::not_yet("the window could not be read");
         }
+        state.meet(target, &found);
         let hit = match found {
             Pick::One(id) => Some(id),
             Pick::None => None,
@@ -132,10 +135,7 @@ impl Controls {
                 self.miss();
                 Look::not_yet("it is not there")
             }
-            (Some(_), ControlState::Gone) => {
-                state.met.insert(target.to_owned());
-                Look::not_yet("it is still there")
-            }
+            (Some(_), ControlState::Gone) => Look::not_yet("it is still there"),
             (Some(id), wanted) => {
                 self.state_of(state, id, &seen.window.id, wanted, text)
                     .await
@@ -150,7 +150,7 @@ impl Controls {
 
     fn met(&self, state: &mut State, target: &str, seen: Seen, look: Look) -> Look {
         self.missed.store(false, Ordering::Relaxed);
-        state.met.insert(target.to_owned());
+        state.met.entry(target.to_owned()).or_default();
         if !state.place.needs_look() {
             state.place.settle(&seen.window, seen.open);
         }
@@ -184,7 +184,17 @@ impl Controls {
                 Ok(_) | Err(_) => {}
             }
         }
-        Look::met(if known.is_some() || state.met.contains(target) {
+        let current = state.map.current();
+        if let Some(window) = current.filter(|window| window.menus_cut && known.is_none()) {
+            if let Some(id) = state.met_in(target, &window.window_id) {
+                // A menu entry with that name can still be there.
+                return Look::Met(
+                    format!("confirmed: {id}, which had that name, is not there any more"),
+                    None,
+                );
+            }
+        }
+        Look::met(if known.is_some() || state.met.contains_key(target) {
             "confirmed: it is not there any more"
         } else {
             "confirmed: it is not there"
@@ -258,7 +268,7 @@ impl Controls {
 
 const TOO_LARGE: &str = "the window has too many controls to read them all, so that is not sure";
 
-const MENUS_CUT: &str = "the app's menus could not be read whole, so that is not sure; for a control of the window itself use its number";
+const MENUS_CUT: &str = "the app's menus could not be read whole, so that is not sure; for a control of the window itself use its number, if you have it";
 
 /// Why a control that was not found may still be there.
 fn not_sure(state: &State) -> Look {
@@ -270,9 +280,11 @@ fn not_sure(state: &State) -> Look {
 fn is_incomplete(state: &State, target: &str) -> bool {
     state.map.current().is_some_and(|window| {
         // A number that was seen to go, other than a menu entry that may only
-        // have been left out, is gone whatever the menus have.
+        // have been left out, is gone whatever the menus have. So is the control
+        // that had the name.
         let is_gone = || {
             let id = target.parse::<ControlId>().ok();
+            let id = id.or_else(|| state.met_in(target, &window.window_id));
             id.is_some_and(|id| state.gone.contains_key(&id))
         };
         window.truncated || (window.menus_cut && !is_gone())

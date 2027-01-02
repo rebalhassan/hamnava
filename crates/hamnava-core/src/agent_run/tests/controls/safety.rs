@@ -888,6 +888,67 @@ async fn a_menu_entry_lost_in_cut_menus_is_not_gone() {
     assert!(outcome.contains("confirmed"), "{outcome}");
 }
 
+/// What `wait_for` gone says when the window is read like this, one read
+/// after the other, after these steps.
+async fn gone_after(
+    reads: Vec<WindowControls>,
+    first: Vec<Vec<(&str, serde_json::Value)>>,
+    target: &str,
+) -> String {
+    let fake = reads.into_iter().fold(FakeControls::default(), |fake, read| {
+        fake.then_read("editor", Ok(read))
+    });
+    let steps = first.iter().map(Vec::len).sum();
+    let mut batches = first;
+    batches.push(vec![wait_for(target, "gone", 400)]);
+    let run = run_batches(fake, FocusOptions::default(), "editor", batches).await;
+    run.outcome(steps).to_owned()
+}
+
+#[tokio::test]
+async fn a_named_control_of_the_window_is_gone_though_menus_are_cut() {
+    let all = || with_menus(&[]);
+    let cut = || with_menus(&["File > New", "Save"]);
+    for (reads, first) in [
+        // Found earlier in this wait, in the map, and by an earlier step.
+        (vec![all(), cut()], vec![]),
+        (vec![all(), cut()], vec![vec![find("help")]]),
+        (
+            vec![all(), all(), cut()],
+            vec![vec![use_control("Save", "press")], vec![find("help")]],
+        ),
+    ] {
+        let outcome = gone_after(reads, first, "Save").await;
+        assert!(
+            outcome.contains("confirmed: #2, which had that name"),
+            "{outcome}"
+        );
+    }
+    // Nothing says that this was ever in the window itself.
+    let outcome = gone_after(vec![cut()], vec![], "Save").await;
+    assert!(!outcome.contains("confirmed"), "{outcome}");
+}
+
+#[tokio::test]
+async fn a_name_that_a_menu_entry_has_by_now_is_not_gone_with_the_menus() {
+    let named = |with_button: bool, without: &[&str]| {
+        let mut read = with_menus(without);
+        if with_button {
+            read.nodes[1].name = "New".into();
+        }
+        read
+    };
+    let reads = vec![
+        named(true, &["File > New"]),
+        named(false, &["Save"]),
+        named(false, &["File > New", "Save"]),
+    ];
+    let first = vec![vec![find("help")], vec![find("help")]];
+    let outcome = gone_after(reads, first, "New").await;
+    assert!(!outcome.contains("confirmed"), "{outcome}");
+    assert!(outcome.contains("menus"), "{outcome}");
+}
+
 #[tokio::test]
 async fn any_more_is_only_said_of_what_was_seen() {
     let run = steps(
