@@ -847,6 +847,8 @@ async fn a_number_lost_in_an_incomplete_read_is_not_gone() {
 fn with_menus(without: &[&str]) -> WindowControls {
     let nodes = with(app(), |nodes| {
         nodes.retain(|node| !without.contains(&node.name.as_str()));
+        // Without the menus there is still enough to read.
+        nodes.push(node(19, Some(0), ControlRole::Button, "More"));
         let bar = nodes.len();
         nodes.push(node(20, Some(0), ControlRole::MenuBar, ""));
         nodes.push(node(21, Some(bar), ControlRole::MenuItem, "File > Export"));
@@ -874,7 +876,7 @@ async fn a_menu_entry_lost_in_cut_menus_is_not_gone() {
         .await;
         run.outcome(1).to_owned()
     };
-    let entry = format!("#{}", app().len() + 3);
+    let entry = format!("#{}", app().len() + 4);
     for target in [entry.as_str(), "File > New", "New"] {
         let outcome = gone(with_menus(&["File > New"]), "new", target.into()).await;
         assert!(!outcome.contains("confirmed"), "{target}: {outcome}");

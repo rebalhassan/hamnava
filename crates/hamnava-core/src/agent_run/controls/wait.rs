@@ -12,7 +12,7 @@ use super::{
     text::{is_picture, pick_line},
     Controls, Seen, State, POLL,
 };
-use crate::control_map::{Control, ControlId, ControlMap};
+use crate::control_map::{Control, ControlId};
 
 /// How long `wait_for` waits when the agent does not say.
 const DEFAULT_WAIT_MS: u32 = 3_000;
