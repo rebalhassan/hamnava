@@ -3,32 +3,38 @@
 
 const LOCKED: &str = "the screen is locked";
 const NOT_IN_FRONT: &str = "another user is using this Mac now";
+const NO_LOCK: &str = "macOS does not say whether the screen is locked";
 const NO_SESSION: &str = "macOS does not say who is using the screen now";
+
+/// One entry of what macOS says about a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    Missing,
+    Is(bool),
+    /// It is there, but neither yes nor no.
+    Odd,
+}
 
 /// What macOS says about the session of this process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Session {
     /// Whether it has the screen and the keyboard.
-    on_console: Option<bool>,
-    locked: Option<bool>,
+    on_console: Entry,
+    locked: Entry,
 }
 
 /// Why nothing may be read or done now. What macOS does not say counts as no,
-/// except for the lock: see [`LOCK_KEY`].
+/// except for a lock entry that is missing: see [`LOCK_KEY`].
 const fn refusal(session: Option<Session>) -> Option<&'static str> {
-    match session {
-        None
-        | Some(Session {
-            on_console: None, ..
-        }) => Some(NO_SESSION),
-        Some(Session {
-            on_console: Some(false),
-            ..
-        }) => Some(NOT_IN_FRONT),
-        Some(Session {
-            locked: Some(true), ..
-        }) => Some(LOCKED),
-        Some(_) => None,
+    let Some(Session { on_console, locked }) = session else {
+        return Some(NO_SESSION);
+    };
+    match (on_console, locked) {
+        (Entry::Missing | Entry::Odd, _) => Some(NO_SESSION),
+        (Entry::Is(false), _) => Some(NOT_IN_FRONT),
+        (Entry::Is(true), Entry::Is(true)) => Some(LOCKED),
+        (Entry::Is(true), Entry::Odd) => Some(NO_LOCK),
+        (Entry::Is(true), Entry::Missing | Entry::Is(false)) => None,
     }
 }
 
@@ -53,7 +59,7 @@ mod native {
     use hamnava_platform::PlatformError;
     use objc2_core_graphics::CGSessionCopyCurrentDictionary;
 
-    use super::{refusal, Session, LOCK_KEY};
+    use super::{refusal, Entry, Session, LOCK_KEY};
 
     /// `kCGSessionOnConsoleKey` as its header defines it.
     const CONSOLE_KEY: &str = "kCGSSessionOnConsoleKey";
@@ -74,11 +80,14 @@ mod native {
             )
         };
         let flag = |key: &str| {
-            let value = entries.find(CFString::new(key))?;
-            value.downcast::<CFBoolean>().map_or_else(
-                || Some(value.downcast::<CFNumber>()?.to_i64()? != 0),
-                |on| Some(on.into()),
-            )
+            let Some(value) = entries.find(CFString::new(key)) else {
+                return Entry::Missing;
+            };
+            if let Some(on) = value.downcast::<CFBoolean>() {
+                return Entry::Is(on.into());
+            }
+            let number = value.downcast::<CFNumber>().and_then(|on| on.to_i64());
+            number.map_or(Entry::Odd, |on| Entry::Is(on != 0))
         };
         Some(Session {
             on_console: flag(CONSOLE_KEY),
@@ -116,31 +125,44 @@ mod native {
 mod tests {
     use super::*;
 
-    const fn session(on_console: Option<bool>, locked: Option<bool>) -> Session {
-        Session { on_console, locked }
+    const ALL: [Entry; 4] = [
+        Entry::Missing,
+        Entry::Is(false),
+        Entry::Is(true),
+        Entry::Odd,
+    ];
+
+    const fn says(on_console: Entry, locked: Entry) -> Option<&'static str> {
+        refusal(Some(Session { on_console, locked }))
     }
 
     #[test]
     fn only_an_unlocked_session_in_front_is_used() {
-        for locked in [None, Some(false)] {
-            assert_eq!(refusal(Some(session(Some(true), locked))), None);
+        for locked in [Entry::Missing, Entry::Is(false)] {
+            assert_eq!(says(Entry::Is(true), locked), None);
         }
-        assert_eq!(refusal(Some(session(Some(true), Some(true)))), Some(LOCKED));
+        assert_eq!(says(Entry::Is(true), Entry::Is(true)), Some(LOCKED));
+    }
+
+    #[test]
+    fn a_lock_entry_that_says_neither_is_refused() {
+        assert_eq!(says(Entry::Is(true), Entry::Odd), Some(NO_LOCK));
     }
 
     #[test]
     fn another_user_in_front_is_told_apart_from_a_lock() {
-        for locked in [None, Some(false), Some(true)] {
-            let front = refusal(Some(session(Some(false), locked)));
-            assert_eq!(front, Some(NOT_IN_FRONT));
+        for locked in ALL {
+            assert_eq!(says(Entry::Is(false), locked), Some(NOT_IN_FRONT));
         }
     }
 
     #[test]
     fn a_session_that_macos_does_not_describe_is_refused() {
         assert_eq!(refusal(None), Some(NO_SESSION));
-        for locked in [None, Some(false), Some(true)] {
-            assert_eq!(refusal(Some(session(None, locked))), Some(NO_SESSION));
+        for locked in ALL {
+            for on_console in [Entry::Missing, Entry::Odd] {
+                assert_eq!(says(on_console, locked), Some(NO_SESSION));
+            }
         }
     }
 }
