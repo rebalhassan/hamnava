@@ -339,7 +339,11 @@ impl WindowMap {
             clean(&self.title),
             clean(&self.app),
             self.controls.len(),
-            if self.truncated { ", not all read" } else { "" }
+            match (self.truncated, self.menus_cut) {
+                (true, _) => ", not all read",
+                (false, true) => ", not all menu entries read",
+                (false, false) => "",
+            }
         )];
         head.extend(changed);
         if let Some(area) = self.unreadable_area().and_then(|id| self.get(id)) {
@@ -805,6 +809,23 @@ mod tests {
         nodes[6].value = Some(String::new());
         assert_eq!(nodes.len(), 42);
         nodes
+    }
+
+    #[test]
+    fn the_view_says_what_was_not_read() {
+        for (truncated, menus_cut, expected) in [
+            (false, false, "42 controls\n"),
+            (false, true, "42 controls, not all menu entries read\n"),
+            (true, false, "42 controls, not all read\n"),
+            (true, true, "42 controls, not all read\n"),
+        ] {
+            let mut read = window("1", notepad());
+            (read.truncated, read.menus_cut) = (truncated, menus_cut);
+            let mut map = ControlMap::new();
+            map.apply(read);
+            let view = map.screen_now(&Diff::default(), "");
+            assert!(view.contains(expected), "{view}");
+        }
     }
 
     #[test]

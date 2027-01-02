@@ -569,6 +569,7 @@ impl Session {
             nodes: found.nodes,
             read_ms,
             truncated,
+            menus_cut: false,
         })
     }
 
@@ -676,6 +677,7 @@ impl Session {
             nodes: found.nodes,
             read_ms,
             truncated,
+            menus_cut: false,
         })
     }
 }

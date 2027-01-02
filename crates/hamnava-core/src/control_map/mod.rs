@@ -83,6 +83,8 @@ pub struct WindowMap {
     pub read_ms: u32,
     /// Whether a read stopped at the node limit.
     pub truncated: bool,
+    /// Whether a read left out entries of the app's menus.
+    pub menus_cut: bool,
     /// Every control, each parent before its children.
     controls: Vec<Control>,
     index: HashMap<ControlId, usize>,
@@ -104,6 +106,7 @@ impl WindowMap {
             app: read.app,
             read_ms: read.read_ms,
             truncated: read.truncated,
+            menus_cut: read.menus_cut,
             controls: Vec::new(),
             index: HashMap::new(),
             children: HashMap::new(),
@@ -277,6 +280,7 @@ impl ControlMap {
         kept.splice(at..at, new);
         window.set_controls(kept);
         window.truncated |= read.truncated;
+        window.menus_cut |= read.menus_cut;
         self.pending.merge(&diff);
         diff
     }
@@ -511,6 +515,7 @@ pub mod fixtures {
             nodes,
             read_ms: 1,
             truncated: false,
+            menus_cut: false,
         }
     }
 }
