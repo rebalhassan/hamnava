@@ -111,7 +111,14 @@ fn type_over(field: &impl Typed) -> Result<ActOutcome, PlatformError> {
         Err(undone) if undone.may_have_run() => return Err(unknown(NO_ANSWER)),
         Err(undone) => return sent(Err(undone)),
     }
-    let Some(length) = field.length()? else {
+    let length = field.length().map_err(|error| match error {
+        // The field takes no text, but the focus is in it now.
+        PlatformError::Unavailable(why) => {
+            PlatformError::ResultUnknown(format!("{why}; only the keyboard focus has moved"))
+        }
+        error => error,
+    })?;
+    let Some(length) = length else {
         return Ok(ActOutcome::Unsupported);
     };
     match field.select(length) {
@@ -672,6 +679,7 @@ mod tests {
     struct Fake {
         focus: Result<(), Undone>,
         length: Option<usize>,
+        password: bool,
         select: Result<(), Undone>,
         selected: Option<[usize; 2]>,
         replace: Result<(), Undone>,
@@ -684,6 +692,9 @@ mod tests {
             self.focus
         }
         fn length(&self) -> Result<Option<usize>, PlatformError> {
+            if self.password {
+                return Err(unavailable("that may be a password field"));
+            }
             Ok(self.length)
         }
         fn select(&self, length: usize) -> Result<(), Undone> {
@@ -704,6 +715,7 @@ mod tests {
         Fake {
             focus: Ok(()),
             length: Some(3),
+            password: false,
             select: Ok(()),
             selected: Some([0, 3]),
             replace: Ok(()),
@@ -726,6 +738,21 @@ mod tests {
             ..fake()
         };
         assert_eq!(type_over(&field).unwrap(), ActOutcome::Unsupported);
+        assert_eq!(*field.asked.borrow(), ["focus"]);
+    }
+
+    #[test]
+    fn a_password_field_found_late_says_that_the_focus_moved() {
+        let field = Fake {
+            password: true,
+            ..fake()
+        };
+        // Not `Unavailable`, which the agent reads as "nothing was done", and not
+        // `Unsupported`, after which it would type.
+        let Err(PlatformError::ResultUnknown(why)) = type_over(&field) else {
+            panic!("the focus has moved");
+        };
+        assert!(why.contains("password field") && why.contains("only the keyboard focus"));
         assert_eq!(*field.asked.borrow(), ["focus"]);
     }
 
