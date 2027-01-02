@@ -68,8 +68,9 @@ impl Place {
         *self = match call {
             ToolCall::OpenApplication { app_id } => opens(Some(app_id.clone())),
             ToolCall::OpenUrl { .. } => opens(None),
-            ToolCall::SystemCommand { command, .. } if command == "open_settings" => {
-                opens(Some("ApplicationFrameHost SystemSettings".into()))
+            ToolCall::SystemCommand { command, value } if command == "open_settings" => {
+                let on_mac = cfg!(target_os = "macos");
+                opens(Some(settings_app(on_mac, value.as_deref()).into()))
             }
             ToolCall::SystemCommand { command, .. } if command == "minimize" => Self::Look,
             ToolCall::FocusWindow { window_id } => Self::Window(window_id.clone()),
@@ -150,6 +151,19 @@ impl Place {
     }
 }
 
+/// The program that shows a settings page.
+///
+/// ASSUMPTION: macOS gives these windows the English names. In another language
+/// the program is never recognised, and the agent is told that it is not open.
+fn settings_app(on_mac: bool, page: Option<&str>) -> &'static str {
+    match (on_mac, page) {
+        (false, _) => "ApplicationFrameHost SystemSettings",
+        // A Mac has no page for apps, so their folder is opened.
+        (true, Some("apps")) => "Finder",
+        (true, _) => "System Settings",
+    }
+}
+
 /// Whether an app id such as `notepad` and an executable stem can be one
 /// program.
 fn same_app(id: &str, app: &str) -> bool {
@@ -223,6 +237,33 @@ mod tests {
         assert!(place.check(&window("second", "chrome")).is_err());
         assert!(place.check(&window("new", "mail")).is_err());
         assert!(place.check(&window("main", "chrome")).is_ok());
+    }
+
+    #[test]
+    fn the_settings_of_a_mac_are_a_program_of_their_own() {
+        for (on_mac, page, front, other) in [
+            (true, "display", "System Settings", "Finder"),
+            // A Mac has no page for apps, so their folder is opened.
+            (true, "apps", "Finder", "System Settings"),
+            (false, "display", "ApplicationFrameHost", "System Settings"),
+            (false, "apps", "SystemSettings", "Finder"),
+        ] {
+            let app = settings_app(on_mac, Some(page));
+            let place = Place::Opening {
+                before: Some("main".into()),
+                app: Some(app.into()),
+                since: Instant::now(),
+            };
+            let new = window("new", front);
+            assert!(
+                !place.is_opening(&new) && place.check(&new).is_ok(),
+                "{app}"
+            );
+            for stranger in [other, "TextEdit", ""] {
+                let stranger = window("new", stranger);
+                assert!(place.is_opening(&stranger) && place.check(&stranger).is_err());
+            }
+        }
     }
 
     #[test]
