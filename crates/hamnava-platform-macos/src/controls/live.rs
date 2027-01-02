@@ -114,20 +114,19 @@ async fn live_ci_chrome_is_found_before_it_is_woken() {
     };
     let window = chrome.window().expect("Chrome opened no window");
     chrome.report("as soon as a window is there");
-    focus_chrome(&chrome, "at once").await;
+    let id = Some(window.id());
+    let mut fronts = vec![focus_chrome(&chrome, "at once").await];
     tokio::time::sleep(Duration::from_secs(4)).await;
     chrome.report("four seconds later");
-    focus_chrome(&chrome, "later").await;
+    fronts.push(focus_chrome(&chrome, "later").await);
     let form = Form::open();
     chrome.report("with another program in front");
     println!(
         "the other program: {:?}",
         MacWindowManager.focus(&form.id()).await
     );
-    if focus_chrome(&chrome, "from another program")
-        .await
-        .is_none()
-    {
+    fronts.push(focus_chrome(&chrome, "from another program").await);
+    if fronts.contains(&None) {
         chrome.ask_for_front(window.number);
         tokio::time::sleep(Duration::from_secs(1)).await;
         chrome.report("after each request on its own");
@@ -147,8 +146,11 @@ async fn live_ci_chrome_is_found_before_it_is_woken() {
             Err(error) => println!("{what}: {error}"),
         }
     }
-    let front = focus_chrome(&chrome, "after the reads").await;
-    assert!(front == Some(window.id()), "Chrome was not found in front");
+    fronts.push(focus_chrome(&chrome, "after the reads").await);
+    assert!(
+        fronts.iter().all(|front| *front == id),
+        "Chrome was not found in front"
+    );
     assert!(pages.len() == 3 && pages.iter().all(|page| *page > 0));
 }
 

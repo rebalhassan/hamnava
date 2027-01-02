@@ -97,7 +97,7 @@ Copy the counts and times that a test prints, also when it passes.
 | `live_ci_presses_a_closed_menu_entry` | macOS in English | pass |
 | `live_ci_a_covered_point_does_not_take_the_click` | nothing; three windows open over each other | pass |
 | `live_ci_a_window_without_a_focused_control_is_found_and_read` | nothing; it opens a small window of its own | pass, with its line "bare window" |
-| `live_ci_chrome_is_found_before_it_is_woken` | nothing; Chrome opens with an empty profile of its own and closes again | pass, with its lines "Chrome before the first read" and "after it" |
+| `live_ci_chrome_is_found_before_it_is_woken` | nothing; Chrome opens with an empty profile of its own and closes again | pass, with every "focus" line `Ok`, and a page in every read |
 | `live_ci_this_session_is_in_front` | nothing; the screen must not be locked | pass |
 | `live_a_locked_screen_is_refused` | lock the screen with Ctrl+Cmd+Q within 10 s, wait 10 s, unlock it | pass; a fail means that macOS does not say so under the name we expect |
 | `live_ci_a_press_that_opens_an_alert_is_sent_once` | nothing; a window and an alert open and close by themselves | pass |
