@@ -957,7 +957,16 @@ async fn a_long_or_many_line_text_is_not_typed() {
         let run = steps(fake, vec![fill("File name", &text)]).await;
         assert_eq!(run.run.events.len(), 0);
         // A second fill would replace the first part, so another way is named.
-        for part in ["one line of 200 characters", "use type_text", "may send"] {
+        let keys = if cfg!(target_os = "macos") {
+            ["Cmd+Down to add at the end", "Cmd+A to replace"]
+        } else {
+            ["Ctrl+End to add at the end", "Ctrl+A to replace"]
+        };
+        assert!(!run.outcome(0).contains("adds to what is there"));
+        for part in ["one line of 200 characters", "type_text", "may send"]
+            .into_iter()
+            .chain(keys)
+        {
             assert!(run.outcome(0).contains(part), "{}", run.outcome(0));
         }
     }

@@ -688,6 +688,10 @@ mod tests {
     #[test]
     fn chord_plan_knows_the_names_the_model_is_told_to_use() {
         assert_eq!(chord_plan("Escape").unwrap(), (0, 0x35));
+        // The keys that the agent is told to edit a text with.
+        assert_eq!(chord_plan("Cmd+Down").unwrap(), (COMMAND, 0x7D));
+        assert_eq!(chord_plan("Cmd+A").unwrap(), (COMMAND, 0x00));
+        assert_eq!(chord_plan("Shift+Enter").unwrap(), (SHIFT, 0x24));
         assert_eq!(chord_plan("esc").unwrap(), (0, 0x35));
         assert_eq!(chord_plan("Alt+F4").unwrap(), (0x8_0000, 0x76));
         assert_eq!(chord_plan("cmd+option+k").unwrap(), (0x18_0000, 0x28));
