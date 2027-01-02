@@ -1,4 +1,6 @@
 //! Provider-facing schemas for the closed built-in tool set.
+use std::collections::HashSet;
+
 use hamnava_platform::{SettingsPage, SystemCommand};
 use serde_json::{json, Value};
 
@@ -198,6 +200,27 @@ pub fn schemas_for(role: AgentRole, mcp: &McpToolRegistry) -> Vec<ToolSchema> {
         .chain(mcp.schemas())
         .filter(|schema| role.allows_name(&schema.name))
         .collect()
+}
+
+/// What `wait` says where `wait_for` is not offered.
+const WAIT_FOR_WINDOW: &str =
+    "Pause 100-5000 ms, for example after opening an app so its window can appear.";
+
+/// The tools a run is offered: those of its role without the ones in `hidden`.
+pub(crate) fn offered(
+    role: AgentRole,
+    mcp: &McpToolRegistry,
+    hidden: &HashSet<String>,
+) -> Vec<ToolSchema> {
+    let mut schemas = schemas_for(role, mcp);
+    schemas.retain(|schema| !hidden.contains(&schema.name));
+    if hidden.contains("wait_for") {
+        // Without it a pause is the only way to let a window appear.
+        for schema in schemas.iter_mut().filter(|schema| schema.name == "wait") {
+            schema.description = WAIT_FOR_WINDOW.into();
+        }
+    }
+    schemas
 }
 
 fn schema(name: &str, description: &str, properties: &Value) -> ToolSchema {
