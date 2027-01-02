@@ -210,8 +210,11 @@ impl Controls {
             .map(|part| (part.id, part.node.key.clone()));
         if let Some((part, key)) = part {
             if let Ok(read) = self.source.read_part(window_id, &key).await {
+                let menus_cut = read.menus_cut;
                 let diff = state.map.apply_part(part, read);
-                state.remember_gone(&diff);
+                if !menus_cut {
+                    state.remember_gone(&diff);
+                }
                 return Ok(is_quiet(&diff));
             }
         }
@@ -541,10 +544,17 @@ fn apply(state: &mut State, window_id: &str, read: WindowControls) -> Result<boo
         return Err("another window was read".into());
     }
     let (ms, count, is_cut) = (read.read_ms, read.nodes.len(), read.truncated);
+    let menus = if read.menus_cut {
+        state.map.menu_entries(window_id)
+    } else {
+        HashSet::new()
+    };
     let diff = state.map.apply(read);
     // What an incomplete read leaves out may still be there.
     if !is_cut {
-        state.remember_gone(&diff);
+        let mut sure = diff.clone();
+        sure.removed.retain(|gone| !menus.contains(&gone.id));
+        state.remember_gone(&sure);
     }
     tracing::debug!(
         target: "hamnava_agent::controls",

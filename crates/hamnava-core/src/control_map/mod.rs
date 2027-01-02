@@ -184,6 +184,12 @@ impl WindowMap {
         std::iter::successors(self.get(id).and_then(outer), move |control| outer(control))
     }
 
+    /// Whether a control is in the menu bar, and not that bar itself.
+    fn is_in_menu_bar(&self, id: ControlId) -> bool {
+        self.ancestors(id)
+            .any(|outer| outer.node.role == ControlRole::MenuBar)
+    }
+
     /// What is directly inside `parent`, or the outermost controls.
     fn children(&self, parent: Option<ControlId>) -> impl DoubleEndedIterator<Item = &Control> {
         self.children
@@ -283,6 +289,15 @@ impl ControlMap {
         window.menus_cut |= read.menus_cut;
         self.pending.merge(&diff);
         diff
+    }
+
+    /// Every control of a window that is in its menu bar.
+    pub fn menu_entries(&self, window_id: &str) -> HashSet<ControlId> {
+        let window = self.windows.iter().find(|map| map.window_id == window_id);
+        window.map_or_else(HashSet::new, |window| {
+            let ids = window.controls.iter().map(|control| control.id);
+            ids.filter(|id| window.is_in_menu_bar(*id)).collect()
+        })
     }
 
     /// Everything that changed since the last time this was called.
