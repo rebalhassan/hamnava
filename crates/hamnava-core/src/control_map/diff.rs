@@ -553,6 +553,8 @@ impl<'src> Tree<'src> {
                     | ControlRole::Link
                     | ControlRole::ListItem
                     | ControlRole::TreeItem
+                    // Cells of WPF have no role of their own.
+                    | ControlRole::Other
             )
         })
     }
@@ -1009,9 +1011,14 @@ fn partners(
 /// In a table without rows each cell is on its own, and everything next to the
 /// cells is new as soon as one of them is.
 ///
-/// This has a price that was accepted. A row keeps its ids if it was replaced
-/// by one that differs in exactly one editable value, or only in digits, or in
-/// values that were left out because a window has more of them than are read.
+/// This has a price that was accepted. These rows keep their ids, though they
+/// can show someone else:
+/// - One that was replaced in its place, with the same identities, and differs
+///   in exactly one editable value. In a table with one column of text that is
+///   every replaced row.
+/// - One that differs only in digits.
+/// - One that shows neither a text nor a value, or whose values were not read
+///   while no other row changed.
 fn other_rows(new: &Tree<'_>, old: &Tree<'_>, partner: &[Option<usize>]) -> Vec<bool> {
     let changed: Vec<Option<&ControlNode>> = partner
         .iter()
@@ -3598,5 +3605,32 @@ mod tests {
         let diff = map.apply(typed);
         assert!(diff.added.is_empty() && diff.removed.is_empty());
         assert_eq!(diff.changed.len(), 1);
+    }
+
+    #[test]
+    fn no_id_goes_to_another_row_of_a_table_with_cells_without_a_role() {
+        // As WPF reports it: every row has the name of its type, or its own.
+        for has_own_name in [false, true] {
+            check_people_in(
+                |rows| {
+                    let mut nodes = data_grid(rows, ControlRole::Other, true);
+                    for node in nodes.iter_mut().filter(|node| node.parent == Some(1)) {
+                        node.role = ControlRole::ListItem;
+                        node.value = None;
+                        if !has_own_name {
+                            "App.Person".clone_into(&mut node.name);
+                        }
+                    }
+                    for node in &mut nodes {
+                        if node.role == ControlRole::Other {
+                            node.name.clear();
+                            node.verbs.clear();
+                        }
+                    }
+                    window("1", nodes)
+                },
+                |_, who| vec![who.to_owned(), format!("Home of {who}")],
+            );
+        }
     }
 }
