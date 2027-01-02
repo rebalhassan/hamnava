@@ -17,21 +17,28 @@ pub(super) const PLAN_WAIT: Duration = Duration::from_secs(3);
 const MORE_STEPS: &str = "and the steps that follow";
 
 /// The steps to list on the card for the call that waits for an answer: that
-/// call first, then the calls planned after it. Waits at most `wait` for a
-/// plan that is still arriving. The list only informs; nothing is approved by it.
+/// call first, then the calls planned after it. For a call that controls the
+/// computer it waits at most `wait` for a plan that is still arriving; other
+/// calls are approved on their own, so their card comes at once. The list only
+/// informs; nothing is approved by it.
 pub(super) async fn for_card<S: LedgerStore, P: AgentProvider>(
     agent: &mut AgentLoop<S, P>,
     summary: &str,
     wait: Duration,
     name_of: impl Fn(&str) -> Option<String>,
 ) -> Vec<String> {
+    let waits = agent
+        .pending_call()
+        .is_some_and(ToolCall::controls_computer);
+    let wait = if waits { wait } else { Duration::ZERO };
+    // Without a wait this still takes in what has arrived.
     let complete = tokio::time::timeout(wait, agent.planned_ahead())
         .await
         .is_ok();
     let asked = agent.pending_call().cloned();
     let calls: Vec<ToolCall> = asked.into_iter().chain(agent.queued()).collect();
     let mut steps = plain_steps(&calls, summary, name_of);
-    if !complete {
+    if waits && !complete {
         steps.push(MORE_STEPS.into());
     }
     steps
@@ -744,16 +751,13 @@ mod tests {
         }
     }
 
-    async fn waiting_agent() -> (
+    async fn waiting_agent(
+        first: ToolCall,
+    ) -> (
         AgentLoop<MemoryLedgerStore, OnePlan>,
         mpsc::Sender<ToolCall>,
     ) {
         let (rest, planned) = mpsc::channel(4);
-        let first = ToolCall::ClickOn {
-            description: "Notes edit".into(),
-            button: ClickButton::Left,
-            count: ClickCount::One,
-        };
         let plan = PlannedCall::Stream(first, String::new(), PlanStream::new(planned, None));
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
         SqliteSchemaMigrator.migrate_to_latest(&mut conn).unwrap();
@@ -778,7 +782,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_slow_plan_lists_what_arrived_and_says_more_follows() {
-        let (mut agent, rest) = waiting_agent().await;
+        let (mut agent, rest) = waiting_agent(ToolCall::ClickOn {
+            description: "Notes edit".into(),
+            button: ClickButton::Left,
+            count: ClickCount::One,
+        })
+        .await;
         rest.send(ToolCall::TypeText {
             text: "hello".into(),
         })
@@ -790,5 +799,25 @@ mod tests {
         drop(rest);
         let whole = for_card(&mut agent, "Run click_on", wait, |_| None).await;
         assert_eq!(whole, ["Click “Notes edit”", "Type “hello”"]);
+    }
+
+    #[tokio::test]
+    async fn a_card_for_a_file_does_not_wait_for_the_rest_of_the_plan() {
+        let (mut agent, rest) = waiting_agent(ToolCall::TrashPath {
+            path: "old.txt".into(),
+        })
+        .await;
+        let started = std::time::Instant::now();
+        let steps = for_card(&mut agent, "Run trash_path", PLAN_WAIT, |_| None).await;
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(steps.len(), 1, "{steps:?}");
+        // What is there already is listed as before.
+        rest.send(ToolCall::TypeText {
+            text: "hello".into(),
+        })
+        .await
+        .unwrap();
+        let steps = for_card(&mut agent, "Run trash_path", PLAN_WAIT, |_| None).await;
+        assert_eq!(steps.len(), 2, "{steps:?}");
     }
 }
