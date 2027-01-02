@@ -24,10 +24,13 @@ use core_foundation::boolean::CFBoolean;
 use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
 use hamnava_platform::PlatformError;
+use objc2::rc::autoreleasepool;
+use objc2_app_kit::NSRunningApplication;
 
 use crate::frame::Frame;
 use crate::permissions::{denied, granted, Permission};
 use crate::undone::Undone;
+use crate::windows_list::on_screen;
 
 /// How long one call may wait for the other app.
 pub const MESSAGING_TIMEOUT: Duration = Duration::from_millis(250);
@@ -140,12 +143,33 @@ pub fn is_own(pid: i32) -> bool {
 
 /// The app with keyboard focus, or `None` when that is Hamnava itself, whose
 /// elements must not be queried from a worker thread.
+///
+/// A browser whose controls nobody has read yet is missing here: macOS then says
+/// that no app has the focus (seen with Chrome on GitHub's Mac). The app that it
+/// calls active is taken instead. That says only whose window is in front; what has
+/// the keyboard is for the caller to find out.
 pub fn frontmost(deadline: Instant) -> Result<Option<(i32, Element)>, PlatformError> {
-    let app = Element::system_wide(deadline)?
-        .element(kAXFocusedApplicationAttribute)?
-        .ok_or_else(|| PlatformError::Unavailable("no app has keyboard focus".into()))?;
-    let pid = app.pid()?;
+    let named = Element::system_wide(deadline)?.element(kAXFocusedApplicationAttribute)?;
+    let (pid, app) = if let Some(app) = named {
+        (app.pid()?, app)
+    } else {
+        let pid = active_owner()?
+            .ok_or_else(|| PlatformError::Unavailable("no app has keyboard focus".into()))?;
+        (pid, Element::application(pid, deadline)?)
+    };
     Ok((!is_own(pid)).then_some((pid, app)))
+}
+
+/// The active app, if it has a window on the screen. Never Hamnava.
+fn active_owner() -> Result<Option<i32>, PlatformError> {
+    let windows = on_screen()?;
+    // Worker threads have no pool of their own to empty.
+    Ok(autoreleasepool(|_| {
+        windows.iter().map(|window| window.pid).find(|pid| {
+            NSRunningApplication::runningApplicationWithProcessIdentifier(*pid)
+                .is_some_and(|app| app.isActive())
+        })
+    }))
 }
 
 impl Element {

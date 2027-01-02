@@ -11,7 +11,7 @@ use objc2::rc::Retained;
 use objc2_app_kit::NSRunningApplication;
 use objc2_foundation::NSString;
 
-use crate::ax::{within, Element};
+use crate::ax::{frontmost, within, Element};
 use crate::frame::Frame;
 use crate::windows_list::{all_anywhere, all_on_screen, ax_window, on_screen, Window};
 
@@ -392,10 +392,130 @@ function run(args) {
     const height = $.NSScreen.screens.objectAtIndex(0).frame.size.height;
     window.setFrameTopLeftPoint($.NSMakePoint(Number(x), height - Number(y)));
     window.makeKeyAndOrderFront(null);
+    // Not null, which becomes an object here.
+    if (more === 'bare') window.makeFirstResponder($());
     app.activateIgnoringOtherApps(true);
     app.run;
 }
 ";
+
+/// Chrome with a profile of its own, so that it is another program than the one
+/// the user may have open. Dropping it ends that program.
+pub struct Chrome {
+    child: Child,
+    profile: PathBuf,
+}
+
+impl Chrome {
+    /// `None` when it is not installed.
+    pub fn open() -> Option<Self> {
+        const PROGRAM: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+        if !std::path::Path::new(PROGRAM).exists() {
+            return None;
+        }
+        let name = format!("hamnava-live-{}", std::process::id());
+        let profile = std::env::temp_dir().join(name);
+        let child = Command::new(PROGRAM)
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .args([
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--use-mock-keychain",
+                "data:text/html,<button>One</button><button>Two</button>",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        Some(Self { child, profile })
+    }
+
+    fn pid(&self) -> i32 {
+        i32::try_from(self.child.id()).unwrap()
+    }
+
+    /// Its window, once it is on the screen.
+    pub fn window(&self) -> Option<Window> {
+        let pid = self.pid();
+        wait(|| on_screen().ok()?.into_iter().find(|one| one.pid == pid))
+    }
+
+    /// Prints its windows, and what has the front. The titles are those of a profile
+    /// of this test; of other programs only a name is told, and only on GitHub's Mac.
+    pub fn report(&self, what: &str) {
+        let pid = self.pid();
+        println!("-- {what}");
+        let named = std::env::var_os("GITHUB_ACTIONS").is_some();
+        for window in all_on_screen().unwrap_or_default() {
+            let Window { number, layer, .. } = window;
+            if window.pid == pid {
+                println!(
+                    "list: Chrome {number}, layer {layer}, {:?}, {:?}",
+                    window.title, window.frame
+                );
+            } else if layer == 0 {
+                let app = if named {
+                    window.app.as_str()
+                } else {
+                    "another"
+                };
+                println!("list: {app} {number}");
+            }
+        }
+        let deadline = within(Duration::from_secs(3));
+        println!(
+            "system: Chrome has the focus: {:?}, macOS calls it active: {:?}",
+            frontmost(deadline).map(|front| front.map(|(front, _)| front == pid)),
+            NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+                .map(|app| app.isActive())
+        );
+        let Ok(app) = Element::application(pid, deadline) else {
+            println!("no element for Chrome");
+            return;
+        };
+        let describe = |window: &Element| {
+            (
+                window.text(kAXTitleAttribute),
+                window.text("AXSubrole"),
+                window.frame(),
+            )
+        };
+        for name in ["AXFocusedWindow", "AXMainWindow"] {
+            let window = app.element(name);
+            println!("{name}: {:?}", window.map(|one| one.as_ref().map(describe)));
+        }
+        let windows = app.elements(kAXWindowsAttribute);
+        println!(
+            "AXWindows: {:?}",
+            windows.map(|all| all.iter().map(describe).collect::<Vec<_>>())
+        );
+    }
+
+    /// Asks for the front in each way on its own, and prints the answers.
+    pub fn ask_for_front(&self, number: u32) {
+        let (pid, deadline) = (self.pid(), within(Duration::from_secs(3)));
+        let windows = on_screen().unwrap_or_default();
+        let app = Element::application(pid, deadline).unwrap();
+        match ax_window(&windows, pid, number, deadline) {
+            Ok(window) => println!(
+                "AXMain: {:?}, AXRaise: {:?}",
+                window.set_bool("AXMain", true),
+                window.perform("AXRaise")
+            ),
+            Err(error) => println!("its window: {error}"),
+        }
+        println!("AXFrontmost: {:?}", app.set_bool("AXFrontmost", true));
+    }
+}
+
+impl Drop for Chrome {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.profile);
+    }
+}
 
 /// A [`FORM`] on the screen. Dropping it ends its program.
 pub struct Form {
@@ -413,16 +533,20 @@ impl Form {
     /// sheet, a disclosure triangle "More", a menu "Tools" with "Use", and a table whose rows have a button
     /// "Delete" in a cell of its own. That button gives both rows other names.
     pub fn open_more() -> Self {
-        Self::start(200, 200, false, 0, true)
+        Self::start(200, 200, false, 0, "yes")
+    }
+
+    /// Opens it with the keyboard in none of its controls.
+    pub fn open_bare() -> Self {
+        Self::start(200, 200, false, 0, "bare")
     }
 
     /// Opens it with its top left corner at a point, in points.
     pub fn open_at(x: i32, y: i32, click_through: bool, level: i32) -> Self {
-        Self::start(x, y, click_through, level, false)
+        Self::start(x, y, click_through, level, "no")
     }
 
-    fn start(x: i32, y: i32, click_through: bool, level: i32, more: bool) -> Self {
-        let more = if more { "yes" } else { "no" };
+    fn start(x: i32, y: i32, click_through: bool, level: i32, more: &str) -> Self {
         let through = if click_through { "yes" } else { "no" };
         let mut child = Command::new("/usr/bin/osascript")
             .args(["-l", "JavaScript", "-e", FORM, "Hamnava live test"])

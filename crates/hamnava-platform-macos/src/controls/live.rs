@@ -1,17 +1,19 @@
 //! Reads real apps. Ignored, because they need a Mac with both permissions.
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 use hamnava_platform::worker::Caller;
 use hamnava_platform::{
-    ActOutcome, ControlNode, ControlRole, ControlSource, ControlTarget, ControlVerb, WindowControls,
+    ActOutcome, ControlNode, ControlRole, ControlSource, ControlTarget, ControlVerb,
+    InputSafetySnapshot, InputSensitivity, WindowControls, WindowManager,
 };
 
 use super::act::measure_fill;
 use super::read::Session;
 use super::MacControls;
 use crate::geometry::{displays, rect_to_bounds};
-use crate::live::{wait, Form, TextEdit};
-use crate::windows_list::on_screen;
+use crate::live::{wait, Chrome, Form, TextEdit};
+use crate::windows_list::{on_screen, MacWindowManager, Window};
 
 fn report(what: &str, read: &WindowControls) {
     println!(
@@ -71,6 +73,116 @@ async fn live_ci_reads_the_same_keys_twice() {
     } else {
         assert!(menus == keys(&second, true), "other keys in the menus");
     }
+}
+
+/// Brings a window to the front, and checks that the look before every step names
+/// it, whatever has the keyboard there.
+async fn in_front(what: &str, window: &Window) -> InputSafetySnapshot {
+    let id = window.id();
+    MacWindowManager.focus(&id).await.unwrap();
+    let seen = crate::input_safety::snapshot().await.unwrap();
+    println!(
+        "{what}: {:?}, a field: {}",
+        seen.sensitivity,
+        !seen.focus_id.is_empty()
+    );
+    assert!(seen.window_id == Some(id), "another window or none");
+    let app = seen
+        .foreground
+        .as_ref()
+        .and_then(|front| front.app_id.as_ref());
+    assert!(app == Some(&window.app), "another app or none");
+    seen
+}
+
+#[tokio::test]
+#[ignore = "live: opens a window of its own; needs Accessibility"]
+async fn live_ci_a_window_without_a_focused_control_is_found_and_read() {
+    let form = Form::open_bare();
+    let seen = in_front("bare window", &form.window).await;
+    assert_ne!(seen.sensitivity, InputSensitivity::NonPassword);
+    let read = MacControls::new().read(&form.id()).await.unwrap();
+    report("bare window", &read);
+}
+
+#[tokio::test]
+#[ignore = "live: opens Chrome with a profile of its own, if it is installed"]
+async fn live_ci_chrome_is_found_before_it_is_woken() {
+    let Some(chrome) = Chrome::open() else {
+        println!("Chrome is not installed: nothing was checked");
+        return;
+    };
+    let window = chrome.window().expect("Chrome opened no window");
+    chrome.report("as soon as a window is there");
+    let id = Some(window.id());
+    let mut fronts = vec![focus_chrome(&chrome, "at once").await];
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    chrome.report("four seconds later");
+    fronts.push(focus_chrome(&chrome, "later").await);
+    let form = Form::open();
+    chrome.report("with another program in front");
+    println!(
+        "the other program: {:?}",
+        MacWindowManager.focus(&form.id()).await
+    );
+    fronts.push(focus_chrome(&chrome, "from another program").await);
+    if fronts.contains(&None) {
+        chrome.ask_for_front(window.number);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        chrome.report("after each request on its own");
+    }
+    let window = chrome.window().expect("Chrome closed its window");
+    let controls = MacControls::new();
+    let mut pages = Vec::new();
+    for what in ["first read", "second read", "third read"] {
+        match controls.read(&window.id()).await {
+            Ok(read) => {
+                report(what, &read);
+                let count = |role| read.nodes.iter().filter(|node| node.role == role).count();
+                let (page, buttons) = (count(ControlRole::Document), count(ControlRole::Button));
+                println!("{what}: {page} pages, {buttons} buttons");
+                pages.push(page);
+            }
+            Err(error) => println!("{what}: {error}"),
+        }
+    }
+    fronts.push(focus_chrome(&chrome, "after the reads").await);
+    assert!(
+        fronts.iter().all(|front| *front == id),
+        "Chrome was not found in front"
+    );
+    assert!(pages.len() == 3 && pages.iter().all(|page| *page > 0));
+}
+
+/// Brings Chrome's window to the front and prints how that went and what the look
+/// before every step says then. Gives the window that it names.
+async fn focus_chrome(chrome: &Chrome, what: &str) -> Option<String> {
+    let id = chrome.window()?.id();
+    let started = Instant::now();
+    let focused = MacWindowManager.focus(&id).await;
+    println!(
+        "focus {what}: {focused:?} in {} ms",
+        started.elapsed().as_millis()
+    );
+    println!(
+        "foreground: it is this window: {:?}",
+        MacWindowManager
+            .foreground()
+            .await
+            .map(|front| front.map(|front| front == id))
+    );
+    let seen = crate::input_safety::snapshot().await.unwrap();
+    println!(
+        "inspect: {:?}, a field: {}, this window: {}, Hamnava: {}",
+        seen.sensitivity,
+        !seen.focus_id.is_empty(),
+        seen.window_id.as_ref() == Some(&id),
+        seen.own_window_focused
+    );
+    if focused.is_err() {
+        chrome.report(what);
+    }
+    focused.ok().and(seen.window_id)
 }
 
 #[tokio::test]
