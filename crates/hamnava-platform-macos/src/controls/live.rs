@@ -445,6 +445,10 @@ async fn live_ci_a_covered_point_does_not_take_the_click() {
     };
     assert!(look("open", 300.0, 300.0).await);
     assert!(!look("beside it", 20.0, 300.0).await);
+    // No window of this process is there, and the form is another program's.
+    let pixel = rect_to_bounds(&displays().unwrap(), 300.0, 300.0, 1.0, 1.0).unwrap();
+    let own = controls.hamnava_takes_click(pixel.x, pixel.y).await;
+    assert!(!own.unwrap(), "only Hamnava's own windows count");
     {
         let _overlay = Form::open_at(200, 200, true, 25);
         assert!(look("under a click-through window", 300.0, 300.0).await);
