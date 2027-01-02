@@ -5,7 +5,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use hamnava_platform::{
-    ControlKey, ControlNode, ControlOrigin, ControlRole, ControlVerb, MonitorBounds,
+    ControlKey, ControlNode, ControlOrigin, ControlRole, ControlVerb, MonitorBounds, PlatformError,
 };
 
 use super::registry::Registry;
@@ -252,6 +252,37 @@ impl Row {
             && (self.is_told_by_label() || self.is_at(frame))
     }
 }
+
+/// What a second look at an entry of a list showed.
+#[derive(Debug)]
+pub(super) enum Again {
+    /// The control is not in it any more.
+    Left,
+    /// Something in it gave no answer.
+    Silent,
+    Says(Says),
+}
+
+impl Again {
+    /// What the entry says, or `None` when the control left it. An app that is too
+    /// slow to say so has not changed its list: `expired` is whether time ran out.
+    pub(super) fn says(
+        again: Result<Self, PlatformError>,
+        expired: bool,
+    ) -> Result<Option<Says>, PlatformError> {
+        match again {
+            Ok(Self::Says(says)) => Ok(Some(says)),
+            Ok(Self::Left) => Ok(None),
+            Ok(Self::Silent) => Err(PlatformError::Unavailable(TOO_SLOW.into())),
+            Err(PlatformError::Unavailable(_)) if expired => {
+                Err(PlatformError::Unavailable(TOO_SLOW.into()))
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+const TOO_SLOW: &str = "the window answered too slowly";
 
 fn has_letter(text: &str) -> bool {
     text.chars().any(char::is_alphabetic)
@@ -1689,6 +1720,22 @@ mod tests {
         let other = cells(100, &["1", "555 02"]);
         let other = says_now(&mut registry, &look(), other, TREE, None);
         assert!(!kept.is_still(other.as_ref(), here));
+    }
+
+    #[test]
+    fn a_slow_app_is_not_a_changed_list() {
+        let failed = || Err(PlatformError::Unavailable("query failed".into()));
+        let text = |again, expired| Again::says(again, expired).unwrap_err().to_string();
+        for expired in [false, true] {
+            assert!(text(Ok(Again::Silent), expired).contains(TOO_SLOW));
+            // It was seen that the control is not there, whatever the time.
+            assert_eq!(Again::says(Ok(Again::Left), expired).unwrap(), None);
+        }
+        assert!(text(failed(), true).contains(TOO_SLOW));
+        assert!(text(failed(), false).contains("query failed"));
+        let denied = Err(PlatformError::PermissionDenied("x".into()));
+        let denied = Again::says(denied, true).unwrap_err();
+        assert!(matches!(denied, PlatformError::PermissionDenied(_)));
     }
 
     #[test]

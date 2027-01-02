@@ -17,8 +17,8 @@ use super::act::refusal;
 use super::registry::{exited, Registry};
 use super::roles::{is_chromium, is_password, Field, WakeWatch};
 use super::walk::{
-    clip_from, in_window, mark_equal_rows, says_now, Entry, Facts, Found, Look, Place, Reading,
-    Says, Source, Value,
+    clip_from, in_window, mark_equal_rows, says_now, Again, Entry, Facts, Found, Look, Place,
+    Reading, Says, Source, Value,
 };
 use crate::ax::{frame, is_own, require_permission, within, Attribute, Element, MESSAGING_TIMEOUT};
 use crate::frame::Frame;
@@ -454,7 +454,7 @@ impl Session {
     }
 
     /// What the entry with this key says now. `None` when `element` is no longer in
-    /// it, or when something in it gives no answer.
+    /// it; an entry that does not answer whole and in time is an error.
     fn row_now(
         &mut self,
         window: &Window,
@@ -462,12 +462,24 @@ impl Session {
         key: &ControlKey,
         look: &Look,
     ) -> Result<Option<Says>, PlatformError> {
+        let again = self.look_again(window, element, key, look);
+        Again::says(again, element.expired())
+    }
+
+    fn look_again(
+        &mut self,
+        window: &Window,
+        element: &Element,
+        key: &ControlKey,
+        look: &Look,
+    ) -> Result<Again, PlatformError> {
         let (entry, place) = self.control(&window.id(), key, element.deadline())?;
         let clip = clip_around(&entry, window.frame)?;
         if !is_in(element, &entry)? {
-            return Ok(None);
+            return Ok(Again::Left);
         }
-        Ok(says_now(&mut self.registry, look, entry, place, clip))
+        let says = says_now(&mut self.registry, look, entry, place, clip);
+        Ok(says.map_or(Again::Silent, Again::Says))
     }
 
     /// Lets go of everything that belongs to processes that have ended.
