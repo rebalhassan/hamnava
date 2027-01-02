@@ -4,7 +4,10 @@
 use std::{
     collections::{HashMap, HashSet},
     fmt,
+    hash::{BuildHasher, Hash, Hasher, RandomState},
     rc::Rc,
+    sync::OnceLock,
+    time::{Duration, Instant},
 };
 
 use hamnava_platform::{ControlKey, ControlNode, ControlRole, MonitorBounds, PlatformError};
@@ -14,6 +17,81 @@ use super::read::{describe, failed, fits, unavailable, Client};
 
 /// The most levels looked at above a control.
 const MAX_LEVELS: usize = 64;
+/// The most values of one row that are remembered. More count as not read.
+const MAX_ROW_VALUES: usize = 32;
+/// The longest that one look at the rows may spend on their values.
+const VALUE_TIME: Duration = Duration::from_millis(500);
+
+/// A text that can only be compared. Names and values can be long and private,
+/// and a page can put many lists into each other.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct Print {
+    exact: u64,
+    /// The same with every run of digits made equal, as in the map, so that a
+    /// running time or a count is no other item.
+    masked: u64,
+}
+
+/// Nothing that tells two texts apart belongs in a log.
+impl fmt::Debug for Print {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Print")
+    }
+}
+
+/// Other in every run of Hamnava, so that no app can prepare two texts that look
+/// the same.
+fn hasher() -> impl Hasher {
+    static KEYS: OnceLock<RandomState> = OnceLock::new();
+    KEYS.get_or_init(RandomState::new).build_hasher()
+}
+
+impl Print {
+    pub(super) fn of(text: &str) -> Self {
+        let (mut exact, mut masked) = (hasher(), hasher());
+        text.hash(&mut exact);
+        let mut in_number = false;
+        for c in text.chars() {
+            if !(c.is_numeric() && in_number) {
+                (if c.is_numeric() { '0' } else { c }).hash(&mut masked);
+            }
+            in_number = c.is_numeric();
+        }
+        Self {
+            exact: exact.finish(),
+            masked: masked.finish(),
+        }
+    }
+
+    /// Several texts in their order. One alone stays what it is.
+    fn all(prints: &[Self]) -> Self {
+        if let [one] = prints {
+            return *one;
+        }
+        let (mut exact, mut masked) = (hasher(), hasher());
+        for print in prints {
+            print.exact.hash(&mut exact);
+            print.masked.hash(&mut masked);
+        }
+        Self {
+            exact: exact.finish(),
+            masked: masked.finish(),
+        }
+    }
+}
+
+/// The value of a control, as far as its row needs it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Value {
+    /// It has none, or one that is no matter of the row: whether a box is ticked,
+    /// or the address of a link in a web page.
+    Without,
+    /// It was left out, or the app did not tell.
+    Unread,
+    /// It may be a password, so nobody may read it.
+    Closed,
+    Read(Print),
+}
 
 /// The rows a control is in, and what must be the same for them to show the same
 /// items.
@@ -34,10 +112,15 @@ struct Level {
     label: Option<Label>,
     /// The names of the cells or inner entries on the way up to the row, nearest
     /// first.
-    within: Vec<String>,
-    /// The names of all cells and texts in the row. A label can belong to the
+    within: Vec<Print>,
+    /// The names of all cells, links and texts in the row. A label can belong to the
     /// place, such as a row number, and stay when the row shows another item.
-    contents: Rc<str>,
+    contents: Print,
+    /// The first values in the row. Some tables name their cells by the place, and
+    /// only these say what they show.
+    values: Rc<[Value]>,
+    /// Some values are not known, so that the place has to say more.
+    unread: bool,
     /// How many controls of the row were read, when that was not all of it.
     read: Option<usize>,
     /// Whether this is an item of a tree, which has its branches inside it.
@@ -53,7 +136,7 @@ struct Level {
 
 #[derive(Clone, PartialEq, Eq)]
 struct Label {
-    text: Rc<str>,
+    text: Print,
     /// It is made of the names of all cells.
     from_cells: bool,
 }
@@ -71,7 +154,8 @@ impl fmt::Debug for Row {
 /// the way up to it.
 struct Now {
     nodes: Vec<ControlNode>,
-    within: Vec<String>,
+    values: Vec<Value>,
+    within: Vec<Print>,
 }
 
 impl Row {
@@ -91,10 +175,10 @@ impl Row {
     }
 
     /// The keys and labels of all the rows.
-    pub(super) fn labels(&self) -> impl Iterator<Item = (&ControlKey, Rc<str>)> {
+    pub(super) fn labels(&self) -> impl Iterator<Item = (&ControlKey, Print)> {
         self.levels.iter().filter_map(|level| {
             let label = level.label.as_ref()?;
-            Some((&level.key, Rc::clone(&label.text)))
+            Some((&level.key, label.text))
         })
     }
 
@@ -116,44 +200,45 @@ impl Level {
     /// where it was.
     ///
     /// A control that stays may have other numbers in its row, such as a running
-    /// time. So one case is not noticed: the next item moves up into the same
-    /// place and differs from this one only in numbers.
+    /// time. So two cases are not noticed when the next item moves up into the
+    /// same place: it differs from this one only in numbers, or only in values
+    /// that are not known. Whether a box in the row is ticked is never compared,
+    /// as ticking it makes no other item.
     fn fits(&self, now: &Now, stays: bool) -> bool {
         // Only as much as was read before can be compared.
         let read = self.read.unwrap_or(usize::MAX).min(now.nodes.len());
         let nodes = now.nodes.get(..read).unwrap_or_default();
-        let mut names = now.within.iter();
-        if !self.within.iter().all(|name| names.any(|now| now == name)) {
+        let mut way = now.within.iter();
+        if !self.within.iter().all(|name| way.any(|now| now == name)) {
             return false;
         }
-        let contents = contents(nodes, 0);
-        let same_numbers = *contents == *self.contents;
+        let values = now.values.get(..read).unwrap_or_default();
+        let contents = contents(nodes, &names(nodes), 0);
+        let values = row_values(nodes, values, 0);
+        let same_values = |same: fn(Print, Print) -> bool| {
+            let pairs = self.values.iter().zip(&values);
+            self.values.len() == values.len()
+                && pairs.into_iter().all(|(before, now)| match (before, now) {
+                    (Value::Read(before), Value::Read(now)) => same(*before, *now),
+                    (Value::Read(_), _) => false,
+                    _ => true,
+                })
+        };
+        let exact = |before: Print, now: Print| before.exact == now.exact;
+        let masked = |before: Print, now: Print| before.masked == now.masked;
         let same_label = match (&label(nodes, 0), &self.label) {
             // The contents say the same again, and better.
             (Some(now), Some(before)) if now.from_cells && before.from_cells => true,
             (now, before) => now == before,
         };
         same_label
-            && (stays || !(self.shared || self.twin || self.own))
-            && (same_numbers
-                || (stays && !self.shared && masked(&contents) == masked(&self.contents)))
+            && (stays || !(self.shared || self.twin || self.own || self.unread))
+            && (exact(self.contents, contents) && same_values(exact)
+                || (stays
+                    && !self.shared
+                    && masked(self.contents, contents)
+                    && same_values(masked)))
     }
-}
-
-/// A text with every run of digits made equal, as in the map, so that a running
-/// time or a count is no other item.
-fn masked(text: &str) -> String {
-    let mut masked = String::with_capacity(text.len());
-    let mut in_number = false;
-    for c in text.chars() {
-        if !c.is_numeric() {
-            masked.push(c);
-        } else if !in_number {
-            masked.push('0');
-        }
-        in_number = c.is_numeric();
-    }
-    masked
 }
 
 fn is_blank(name: &str) -> bool {
@@ -184,57 +269,106 @@ fn inside(nodes: &[ControlNode], at: usize) -> impl Iterator<Item = &ControlNode
 /// keeps the texts in them to itself. What has no letter, such as a row number,
 /// comes last.
 fn label(nodes: &[ControlNode], row: usize) -> Option<Label> {
-    let has_letter = |name: &str| name.chars().any(char::is_alphabetic);
-    let label = |text: &str, from_cells| {
-        Some(Label {
-            text: Rc::from(text),
-            from_cells,
-        })
+    let has_letter = |node: &&ControlNode| node.name.chars().any(char::is_alphabetic);
+    let label = |node: &ControlNode| Label {
+        text: Print::of(&node.name),
+        from_cells: false,
     };
     let own = nodes.get(row).filter(|node| !is_blank(&node.name));
     if let Some(own) = own {
-        return label(&own.name, false);
+        return Some(label(own));
     }
-    let mut texts = inside(nodes, row)
-        .skip(1)
-        .filter(|node| is_text(node))
-        .map(|node| &node.name);
+    let mut texts = inside(nodes, row).skip(1).filter(|node| is_text(node));
     let first = texts.clone().next();
-    if let Some(text) = texts.find(|text| has_letter(text)) {
-        return label(text, false);
+    if let Some(text) = texts.find(has_letter) {
+        return Some(label(text));
     }
-    let cells = names(nodes, row, |node| node.role == ControlRole::ListItem);
+    let cells: Vec<&ControlNode> = said(nodes, row)
+        .filter_map(|at| nodes.get(at))
+        .filter(|node| node.role == ControlRole::ListItem && !is_blank(&node.name))
+        .collect();
     match first {
-        Some(first) if !has_letter(&cells) => label(first, false),
+        Some(first) if !cells.iter().any(has_letter) => Some(label(first)),
         _ if cells.is_empty() => None,
-        _ => label(&cells, true),
+        _ => Some(Label {
+            text: Print::all(
+                &cells
+                    .iter()
+                    .map(|node| Print::of(&node.name))
+                    .collect::<Vec<_>>(),
+            ),
+            from_cells: true,
+        }),
     }
 }
 
-/// All that a row says.
-fn contents(nodes: &[ControlNode], row: usize) -> String {
-    names(nodes, row, |node| {
-        node.role == ControlRole::Text || node.role == ControlRole::ListItem
+fn names(nodes: &[ControlNode]) -> Vec<Print> {
+    nodes.iter().map(|node| Print::of(&node.name)).collect()
+}
+
+/// The names of all that a row says. `names` are those of the nodes.
+fn contents(nodes: &[ControlNode], names: &[Print], row: usize) -> Print {
+    let said: Vec<Print> = said(nodes, row)
+        .filter_map(|at| Some((at, nodes.get(at)?, *names.get(at)?)))
+        .filter(|(at, node, _)| {
+            let counts = matches!(
+                node.role,
+                ControlRole::Text | ControlRole::Link | ControlRole::ListItem
+            );
+            (*at == row || counts) && !is_blank(&node.name)
+        })
+        .map(|(.., name)| name)
+        .collect();
+    Print::all(&said)
+}
+
+/// Whether the control itself, or a text in it, is the label.
+fn shows(nodes: &[ControlNode], names: &[Print], at: usize, label: &Label) -> bool {
+    (at..).zip(inside(nodes, at)).any(|(inner, node)| {
+        (inner == at || is_text(node)) && names.get(inner) == Some(&label.text)
     })
+}
+
+/// The first values in a row, and one more when there are too many.
+fn row_values(nodes: &[ControlNode], values: &[Value], row: usize) -> Vec<Value> {
+    said(nodes, row)
+        .filter_map(|at| values.get(at).copied())
+        .filter(|value| *value != Value::Without)
+        .enumerate()
+        .take(MAX_ROW_VALUES + 1)
+        .map(|(at, value)| {
+            if at < MAX_ROW_VALUES {
+                value
+            } else {
+                Value::Unread
+            }
+        })
+        .collect()
+}
+
+/// The values of the row `nodes` that have to be read to compare them with those
+/// `before`. One that was not read then says nothing now, and a slow app would
+/// be asked for it at every try.
+fn to_read(nodes: &[ControlNode], values: &[Value], before: &[Value]) -> Vec<usize> {
+    said(nodes, 0)
+        .filter_map(|at| Some((at, *values.get(at)?)))
+        .filter(|(_, value)| *value != Value::Without)
+        .zip(before)
+        .filter(|((_, now), before)| *now == Value::Unread && matches!(before, Value::Read(_)))
+        .map(|((at, _), _)| at)
+        .collect()
 }
 
 fn is_text(node: &ControlNode) -> bool {
     node.role == ControlRole::Text && !is_blank(&node.name)
 }
 
-/// The names of the row itself and of what `counts` in it, in lines. The
-/// branches of a tree item are rows of their own.
-fn names(nodes: &[ControlNode], row: usize, counts: impl Fn(&ControlNode) -> bool) -> String {
-    let own = nodes.get(row).into_iter();
-    let others = inside(nodes, row)
-        .skip(1)
-        .take_while(|node| node.role != ControlRole::TreeItem)
-        .filter(|node| counts(node));
-    own.chain(others)
-        .map(|node| node.name.as_str())
-        .filter(|name| !is_blank(name))
-        .collect::<Vec<_>>()
-        .join("\n")
+/// The row and what is in it. The branches of a tree item are rows of their own.
+fn said(nodes: &[ControlNode], row: usize) -> impl Iterator<Item = usize> + '_ {
+    (row..)
+        .zip(inside(nodes, row))
+        .take_while(move |(at, node)| *at == row || node.role != ControlRole::TreeItem)
+        .map(|(at, _)| at)
 }
 
 /// Which controls are rows or cells: entries of a list, tree or table, as in
@@ -322,33 +456,35 @@ pub(super) const fn relative(bounds: MonitorBounds, window: (i32, i32)) -> Monit
 /// `cut_off` may be incomplete.
 pub(super) fn rows(
     nodes: &[ControlNode],
+    values: &[Value],
     window: (i32, i32),
     around: Option<&Row>,
-    others: &HashSet<Rc<str>>,
+    others: &HashSet<Print>,
     cut_off: bool,
 ) -> Vec<Option<Row>> {
     let rows_at = rows_at(nodes, around);
     let mut labels: HashMap<usize, Option<Label>> = HashMap::new();
-    let mut named: HashMap<Rc<str>, usize> = HashMap::new();
+    let mut named: HashMap<Print, usize> = HashMap::new();
     for (at, (row, _)) in rows_at.iter().enumerate() {
         if *row == Some(At::Node(at)) {
             let label = label(nodes, at);
             if let Some(label) = &label {
-                *named.entry(Rc::clone(&label.text)).or_default() += 1;
+                *named.entry(label.text).or_default() += 1;
             }
             labels.insert(at, label);
         }
     }
+    let named_as = names(nodes);
     // The items from each control up to its row, the nearest one first.
     let chain = |at: usize, row: At| {
         std::iter::successors(Some(at), |at| nodes.get(*at)?.parent)
             .take_while(move |at| row != At::Node(*at))
             .filter_map(|at| nodes.get(at).map(|node| (at, node)))
             .filter(|(_, node)| is_item(node.role))
-            .map(|(at, node)| (at, node.name.as_str()))
+            .filter_map(|(at, _)| Some((at, *named_as.get(at)?)))
     };
     let path = |at: usize, row: At| chain(at, row).map(|(_, name)| name).collect::<Vec<_>>();
-    let mut equal: HashMap<(At, Vec<&str>), usize> = HashMap::new();
+    let mut equal: HashMap<(At, Vec<Print>), usize> = HashMap::new();
     for (at, (node, (row, _))) in nodes.iter().zip(&rows_at).enumerate() {
         if let Some(row) = row.filter(|row| is_item(node.role) && *row != At::Node(at)) {
             *equal.entry((row, path(at, row))).or_default() += 1;
@@ -357,6 +493,7 @@ pub(super) fn rows(
     // The row that a control begins, without what depends on the control.
     let begun = |at: usize, node: &ControlNode, label: Option<Label>| {
         let size = inside(nodes, at).count();
+        let values = row_values(nodes, values, at);
         let shared = label.as_ref().map_or(true, |label| {
             others.contains(&label.text) || named.get(&label.text).is_some_and(|rows| *rows > 1)
         });
@@ -364,7 +501,9 @@ pub(super) fn rows(
             key: node.key.clone(),
             label,
             within: Vec::new(),
-            contents: Rc::from(contents(nodes, at)),
+            contents: contents(nodes, &named_as, at),
+            unread: !values.iter().all(|value| matches!(value, Value::Read(_))),
+            values: values.into(),
             read: (cut_off && at.saturating_add(size) >= nodes.len()).then_some(size),
             in_tree: node.role == ControlRole::TreeItem,
             shared,
@@ -404,15 +543,12 @@ pub(super) fn rows(
                             let items = equal.get(&(row, path(item, row)));
                             items.is_some_and(|items| *items > 1)
                         });
-                        let own = nearest.label.as_ref().is_some_and(|label| {
-                            let is_it = |node: &ControlNode| node.name == *label.text;
-                            is_it(node)
-                                || inside(nodes, at).any(|node| is_text(node) && is_it(node))
-                        });
+                        let label = nearest.label.as_ref();
+                        let own = label.is_some_and(|label| shows(nodes, &named_as, at, label));
                         let way = chain(at, row).filter(|(item, _)| *item != at);
-                        let way = way.map(|(_, name)| name.to_owned());
+                        let way = way.map(|(_, name)| name);
                         let nearest = Level {
-                            within: way.chain(nearest.within.iter().cloned()).collect(),
+                            within: way.chain(nearest.within.iter().copied()).collect(),
                             twin: twin || nearest.twin,
                             own,
                             ..Level::clone(nearest)
@@ -447,19 +583,42 @@ impl Client {
         let fresh = unsafe { element.BuildUpdatedCache(&self.single) }
             .map_err(|error| failed("that control is gone", &error))?;
         let place = relative(describe(&fresh).map_err(unread)?.node.bounds, window);
+        let started = Instant::now();
+        // A row around another one has the same values in it.
+        let mut known: HashMap<ControlKey, Value> = HashMap::new();
+        let mut look = |element: &IUIAutomationElement, level: &Level, within| {
+            let mut part = self.inside(element, &level.key).map_err(unread)?;
+            for at in to_read(&part.nodes, &part.values, &level.values) {
+                let Some(key) = part.nodes.get(at).map(|node| node.key.clone()) else {
+                    continue;
+                };
+                if let Some(value) = known.get(&key) {
+                    part.set_value(at, *value);
+                    continue;
+                }
+                if started.elapsed() > VALUE_TIME {
+                    return Err(unavailable("the row of that control could not be read"));
+                }
+                part.read_value(self, at);
+                if let Some(value) = part.values.get(at) {
+                    known.insert(key, *value);
+                }
+            }
+            Ok(Now {
+                nodes: part.nodes,
+                values: part.values,
+                within,
+            })
+        };
         let mut now = Vec::with_capacity(row.levels.len());
         let mut within = Vec::new();
-        let mut wanted = row.levels.iter().map(|level| &level.key).peekable();
-        if let Some(key) = wanted.next_if(|row| *row == key) {
-            let nodes = self.inside(&fresh, key).map_err(unread)?;
-            now.push(Now {
-                nodes,
-                within: Vec::new(),
-            });
+        let mut wanted = row.levels.iter().peekable();
+        if let Some(level) = wanted.next_if(|level| level.key == *key) {
+            now.push(look(&fresh, level, Vec::new())?);
         }
         // One walk up finds them all, as they are around each other.
         let mut above = self.above(element).enumerate();
-        while let Some(wanted_key) = wanted.peek().copied() {
+        while let Some(row) = wanted.peek().copied() {
             let Some((level, above)) = above.next() else {
                 return Err(changed());
             };
@@ -468,13 +627,11 @@ impl Client {
             }
             let above = above.map_err(unread)?;
             let node = describe(&above).map_err(unread)?.node;
-            if node.key == *wanted_key || (node.key.0.is_empty() && fits(wanted_key, &node)) {
-                let nodes = self.inside(&above, wanted_key).map_err(unread)?;
-                let within = std::mem::take(&mut within);
-                now.push(Now { nodes, within });
+            if node.key == row.key || (node.key.0.is_empty() && fits(&row.key, &node)) {
+                now.push(look(&above, row, std::mem::take(&mut within))?);
                 wanted.next();
             } else if is_item(node.role) {
-                within.push(node.name);
+                within.push(Print::of(&node.name));
             }
         }
         row.check(&now, place)
@@ -517,12 +674,25 @@ mod tests {
     }
 
     fn read(nodes: &[ControlNode]) -> Vec<Option<Row>> {
-        rows(nodes, WINDOW, None, &HashSet::new(), false)
+        rows(nodes, &values(nodes), WINDOW, None, &HashSet::new(), false)
     }
 
-    fn label(row: Option<&Row>) -> Option<&str> {
+    fn values(nodes: &[ControlNode]) -> Vec<Value> {
+        let value = |node: &ControlNode| {
+            let value = node.value.as_deref().map(Print::of);
+            value.map_or(Value::Without, Value::Read)
+        };
+        nodes.iter().map(value).collect()
+    }
+
+    #[allow(clippy::unnecessary_wraps)] // As the rows have it.
+    fn called(name: &str) -> Option<Print> {
+        Some(Print::of(name))
+    }
+
+    fn label(row: Option<&Row>) -> Option<Print> {
         let level = row?.levels.first()?;
-        level.label.as_ref().map(|label| &*label.text)
+        level.label.as_ref().map(|label| label.text)
     }
 
     /// The nearest row.
@@ -553,10 +723,11 @@ mod tests {
             let within = way
                 .take_while(|outer| from != row && *outer != row)
                 .filter(|outer| is_item(now[*outer].role))
-                .map(|outer| now[outer].name.clone())
+                .map(|outer| Print::of(&now[outer].name))
                 .collect();
             from = row;
             Now {
+                values: values(&cut(now, row)),
                 nodes: cut(now, row),
                 within,
             }
@@ -595,11 +766,15 @@ mod tests {
         ]);
         let rows = read(&nodes);
         assert!(rows[..3].iter().all(Option::is_none));
-        assert_eq!(label(rows[5].as_ref()), Some("Anna"));
+        assert_eq!(label(rows[5].as_ref()), called("Anna"));
         assert_eq!(nearest(rows[5].as_ref()).key, nodes[3].key);
         assert!(!needs_place(rows[5].as_ref()));
-        assert_eq!(label(rows[7].as_ref()), Some("Ben"));
-        assert_eq!(label(rows[3].as_ref()), Some("Anna"), "a row is in itself");
+        assert_eq!(label(rows[7].as_ref()), called("Ben"));
+        assert_eq!(
+            label(rows[3].as_ref()),
+            called("Anna"),
+            "a row is in itself"
+        );
         assert!(same(&nodes, &nodes, 5, 3));
         assert!(!same(&nodes, &renamed(&nodes, &[(3, "Ben")]), 5, 3));
     }
@@ -615,7 +790,7 @@ mod tests {
             (Some(4), Role::Text, "Report"),
             (Some(1), Role::Text, "Later"),
         ]);
-        assert_eq!(label(read(&nodes)[2].as_ref()), Some("Report"));
+        assert_eq!(label(read(&nodes)[2].as_ref()), called("Report"));
         assert!(!same(&nodes, &renamed(&nodes, &[(5, "Plan")]), 2, 1));
         assert!(!same(&nodes, &renamed(&nodes, &[(6, "Now")]), 2, 1));
     }
@@ -640,7 +815,10 @@ mod tests {
     fn a_cell_is_not_the_row() {
         let nodes = table();
         let rows = read(&nodes);
-        assert_eq!(label(rows[4].as_ref()), Some("Anna\nDelete"));
+        assert_eq!(
+            label(rows[4].as_ref()),
+            Some(Print::all(&[Print::of("Anna"), Print::of("Delete")]))
+        );
         for row in &rows[1..5] {
             assert_eq!(nearest(row.as_ref()).key, nodes[1].key);
         }
@@ -696,11 +874,164 @@ mod tests {
             ]);
             super::label(&nodes, 0).map(|label| label.text)
         };
-        assert_eq!(row(["1", "Anna"], "").as_deref(), Some("Anna"));
-        assert_eq!(row(["1", "2"], "Anna").as_deref(), Some("Anna"));
-        assert_eq!(row(["1", "2"], "3").as_deref(), Some("1"));
-        assert_eq!(row(["", ""], "3").as_deref(), Some("3"));
+        assert_eq!(row(["1", "Anna"], ""), called("Anna"));
+        assert_eq!(row(["1", "2"], "Anna"), called("Anna"));
+        assert_eq!(row(["1", "2"], "3"), called("1"));
+        assert_eq!(row(["", ""], "3"), called("3"));
         assert_eq!(row(["", ""], ""), None);
+    }
+
+    /// As a grid of `WinForms` names its parts: by the place alone. What they show
+    /// is only in their values.
+    fn grid(name: &str, age: &str) -> Vec<ControlNode> {
+        let mut nodes = tree(&[
+            (None, Role::Table, "Grid"),
+            (Some(0), Role::Other, "Row 0"),
+            (Some(1), Role::Group, "Row 0"),
+            (Some(1), Role::ListItem, "Name Row 0, Not sorted."),
+            (Some(1), Role::ListItem, "Age Row 0, Not sorted."),
+            (Some(1), Role::Button, "Delete Row 0"),
+        ]);
+        for (at, value) in [(3, name), (4, age), (5, "Delete")] {
+            nodes[at].value = Some(value.into());
+        }
+        nodes
+    }
+
+    #[test]
+    fn a_row_that_differs_only_in_its_values_is_another_one() {
+        let nodes = grid("Anna", "31");
+        assert!(same(&nodes, &nodes, 5, 1));
+        assert!(!same(&nodes, &grid("Ben", "31"), 5, 1));
+        assert!(!same(&nodes, &grid("", "31"), 5, 1));
+        // A cell read as a part knows the values around it too.
+        let row = part(&nodes, 5, &[]).swap_remove(0).unwrap();
+        assert!(checked(&row, &nodes, 5).is_ok());
+        assert!(checked(&row, &grid("Ben", "31"), 5).is_err());
+    }
+
+    #[test]
+    fn other_numbers_in_values_need_the_same_place_too() {
+        let nodes = grid("Anna", "31");
+        let older = grid("Anna", "32");
+        assert!(same(&nodes, &older, 5, 1));
+        let moved = |mut nodes: Vec<ControlNode>| {
+            for node in &mut nodes {
+                node.bounds.y += 30;
+            }
+            nodes
+        };
+        assert!(same(&nodes, &moved(nodes.clone()), 5, 1));
+        assert!(!same(&nodes, &moved(older), 5, 1));
+    }
+
+    #[test]
+    fn values_that_are_not_known_need_the_same_place() {
+        let nodes = grid("Anna", "31");
+        let read = |change: &dyn Fn(&mut Vec<Value>)| {
+            let mut values = values(&nodes);
+            change(&mut values);
+            let rows = rows(&nodes, &values, WINDOW, None, &HashSet::new(), false);
+            rows.into_iter().nth(5).flatten().unwrap()
+        };
+        let mut moved = nodes.clone();
+        moved[5].bounds.y += 30;
+        // One that was left out.
+        let row = read(&|values| values[4] = Value::Unread);
+        assert!(checked(&row, &nodes, 5).is_ok());
+        assert!(checked(&row, &moved, 5).is_err());
+        assert!(checked(&row, &grid("Ben", "31"), 5).is_err());
+        // One that may be a password.
+        let secret = read(&|values| values[4] = Value::Closed);
+        assert!(checked(&secret, &nodes, 5).is_ok());
+        assert!(checked(&secret, &moved, 5).is_err());
+        assert!(checked(&secret, &grid("Ben", "31"), 5).is_err());
+        // What could be read before and not any more is no proof.
+        let mut now = nodes.clone();
+        now[4].value = None;
+        assert!(checked(&read(&|_| ()), &now, 5).is_err());
+    }
+
+    #[test]
+    fn only_values_that_were_read_before_are_read_again() {
+        let nodes = grid("Anna", "31");
+        let mut now = vec![Value::Without; nodes.len()];
+        for at in [3, 4, 5] {
+            now[at] = Value::Unread;
+        }
+        let known = Value::Read(Print::of("Anna"));
+        // The row begins at 1, and so do its values.
+        let row = cut(&nodes, 1);
+        let again = |before: &[Value]| to_read(&row, &now[1..], before);
+        assert_eq!(again(&[known, known, known]), [2, 3, 4]);
+        assert_eq!(again(&[known, Value::Unread, known]), [2, 4]);
+        assert_eq!(again(&[Value::Closed, Value::Unread, known]), [4]);
+        assert_eq!(again(&[Value::Unread; 3]), [0_usize; 0]);
+        // A row that was cut off is compared as far as it was read.
+        assert_eq!(again(&[known]), [2]);
+        // What may be a password by now stays closed.
+        now[3] = Value::Closed;
+        assert_eq!(to_read(&row, &now[1..], &[known, known, known]), [3, 4]);
+    }
+
+    #[test]
+    fn links_of_a_web_page_do_not_bind_a_row_to_its_place() {
+        let nodes = tree(&[
+            (None, Role::List, "Mails"),
+            (Some(0), Role::ListItem, "Mail of Anna"),
+            (Some(1), Role::Link, "Anna"),
+            (Some(1), Role::Button, "Delete"),
+            (Some(0), Role::ListItem, "Mail of Ben"),
+            (Some(4), Role::Link, "Ben"),
+            (Some(4), Role::Button, "Delete"),
+        ]);
+        let mut scrolled = nodes.clone();
+        for node in &mut scrolled {
+            node.bounds.y -= 30;
+        }
+        // The links have no value here, as `Facts::row_value` says.
+        for at in [2, 3] {
+            assert!(same(&nodes, &scrolled, at, 1));
+        }
+        let now = values(&nodes);
+        assert_eq!(to_read(&cut(&nodes, 1), &now[1..], &[]), [0_usize; 0]);
+        let reused = renamed(&scrolled, &[(2, "Ben")]);
+        assert!(!same(&nodes, &reused, 3, 1));
+    }
+
+    #[test]
+    fn a_link_in_a_row_tells_what_the_row_shows() {
+        let link = |customer: &str| {
+            let mut nodes = grid(customer, "31");
+            nodes[3].role = Role::Link;
+            nodes
+        };
+        assert!(same(&link("Anna"), &link("Anna"), 5, 1));
+        assert!(!same(&link("Anna"), &link("Ben"), 5, 1));
+    }
+
+    #[test]
+    fn only_so_many_values_of_a_row_are_remembered() {
+        let cells = std::iter::repeat_n((Some(1), Role::ListItem, "Cell"), 100);
+        let mut all = vec![(None, Role::Table, ""), (Some(0), Role::Other, "Row 0")];
+        all.extend(cells);
+        let mut nodes = tree(&all);
+        for node in &mut nodes[2..] {
+            node.value = Some("1".into());
+        }
+        let row = read(&nodes).swap_remove(1).unwrap();
+        assert_eq!(nearest(Some(&row)).values.len(), MAX_ROW_VALUES + 1);
+        assert!(nearest(Some(&row)).unread, "its place has to count");
+        assert!(checked(&row, &nodes, 1).is_ok());
+        nodes[3].value = Some("x".into());
+        assert!(checked(&row, &nodes, 1).is_err());
+    }
+
+    #[test]
+    fn long_values_are_compared_to_their_end() {
+        let long = "x".repeat(20_000);
+        let (one, other) = (format!("{long}a"), format!("{long}b"));
+        assert!(!same(&grid(&one, "31"), &grid(&other, "31"), 5, 1));
     }
 
     /// `<li>Anna <ul><li><button>Delete</button></li></ul></li>`, twice.
@@ -779,7 +1110,7 @@ mod tests {
         ]);
         let rows = read(&nodes);
         assert!(rows[1].is_none() && rows[2].is_none());
-        assert_eq!(label(rows[4].as_ref()), Some("Anna"));
+        assert_eq!(label(rows[4].as_ref()), called("Anna"));
     }
 
     #[test]
@@ -795,9 +1126,9 @@ mod tests {
         ]);
         let rows = read(&nodes);
         let row = |at: usize| label(rows[at].as_ref());
-        assert_eq!(row(3), Some("Inbox"));
-        assert_eq!(row(4), Some("Inbox"));
-        assert_eq!(row(6), Some("Inner"));
+        assert_eq!(row(3), called("Inbox"));
+        assert_eq!(row(4), called("Inbox"));
+        assert_eq!(row(6), called("Inner"));
     }
 
     #[test]
@@ -858,7 +1189,11 @@ mod tests {
         // Its place in the window counts as well.
         assert!(needs_place(rows[2].as_ref()));
         assert!(!needs_place(rows[4].as_ref()));
-        assert_eq!(label(rows[2].as_ref()), Some("Delete"), "the row keeps it");
+        assert_eq!(
+            label(rows[2].as_ref()),
+            called("Delete"),
+            "the row keeps it"
+        );
     }
 
     #[test]
@@ -882,7 +1217,7 @@ mod tests {
             (Some(0), Role::Other, "Row 1"),
             (Some(1), Role::Edit, ""),
         ]);
-        assert_eq!(label(read(&nodes)[2].as_ref()), Some("Row 1"));
+        assert_eq!(label(read(&nodes)[2].as_ref()), called("Row 1"));
         // A plain box that holds all the rows is no row.
         let nodes = tree(&[
             (None, Role::List, ""),
@@ -892,7 +1227,7 @@ mod tests {
         ]);
         let rows = read(&nodes);
         assert!(rows[1].is_none());
-        assert_eq!(label(rows[3].as_ref()), Some("One"));
+        assert_eq!(label(rows[3].as_ref()), called("One"));
     }
 
     /// Reads the part of `nodes` from `start` on again.
@@ -902,8 +1237,15 @@ mod tests {
         for node in &mut part {
             node.parent = node.parent.and_then(|parent| parent.checked_sub(start));
         }
-        let others = others.iter().map(|other| Rc::from(*other)).collect();
-        rows(&part, WINDOW, around.as_ref(), &others, false)
+        let others = others.iter().map(|other| Print::of(other)).collect();
+        rows(
+            &part,
+            &values(&part),
+            WINDOW,
+            around.as_ref(),
+            &others,
+            false,
+        )
     }
 
     #[test]
@@ -926,7 +1268,7 @@ mod tests {
         ]);
         let now = part(&nodes, 2, &[]);
         assert_eq!(now[2], read(&nodes)[4]);
-        assert_eq!(label(now[2].as_ref()), Some("Anna"));
+        assert_eq!(label(now[2].as_ref()), called("Anna"));
         assert!(!needs_place(now[2].as_ref()));
     }
 
@@ -973,9 +1315,16 @@ mod tests {
         ]);
         let cut_short = &whole[..4];
         let read = |cut_off| {
-            rows(cut_short, WINDOW, None, &HashSet::new(), cut_off)
-                .swap_remove(2)
-                .unwrap()
+            rows(
+                cut_short,
+                &values(cut_short),
+                WINDOW,
+                None,
+                &HashSet::new(),
+                cut_off,
+            )
+            .swap_remove(2)
+            .unwrap()
         };
         assert!(checked(&read(true), &whole, 2).is_ok());
         assert!(checked(&read(false), &whole, 2).is_err());
@@ -988,6 +1337,8 @@ mod tests {
         let row = read(&table()).swap_remove(4).unwrap();
         let shown = format!("{row:?}");
         assert!(!shown.contains("Anna") && !shown.contains("Delete"));
+        let row = read(&grid("Secret", "31")).swap_remove(5).unwrap();
+        assert!(!format!("{row:?}").contains("Secret"));
     }
 
     #[test]
@@ -1001,8 +1352,15 @@ mod tests {
         let mut now = renamed(&nodes[1..], &[(0, "Ben")]);
         now[0].parent = None;
         now[1].parent = Some(0);
-        let now = rows(&now, WINDOW, around.as_ref(), &HashSet::new(), false);
-        assert_eq!(label(now[1].as_ref()), Some("Ben"));
+        let now = rows(
+            &now,
+            &values(&now),
+            WINDOW,
+            around.as_ref(),
+            &HashSet::new(),
+            false,
+        );
+        assert_eq!(label(now[1].as_ref()), called("Ben"));
         // The rows outside the part still count.
         let now = part(&nodes, 1, &["Anna"]);
         assert!(needs_place(now[1].as_ref()));
