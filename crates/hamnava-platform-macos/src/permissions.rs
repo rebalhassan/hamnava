@@ -121,3 +121,15 @@ pub const fn settings_url(permission: Permission) -> &'static str {
         }
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "live: needs Accessibility and Screen Recording for the program that runs the tests"]
+    fn live_ci_both_permissions_are_granted() {
+        let both = [Permission::Accessibility, Permission::ScreenRecording].map(granted);
+        assert_eq!(both, [true, true], "[Accessibility, Screen Recording]");
+    }
+}

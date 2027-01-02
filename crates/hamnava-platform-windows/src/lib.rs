@@ -6,6 +6,8 @@
 #[cfg(windows)]
 mod capture;
 #[cfg(windows)]
+mod controls;
+#[cfg(windows)]
 pub mod dictation;
 #[cfg(any(windows, test))]
 mod elements;
@@ -22,6 +24,10 @@ mod launch;
 mod network;
 #[cfg(windows)]
 mod pointer;
+#[cfg(windows)]
+mod system;
+#[cfg(windows)]
+mod text;
 #[cfg(windows)]
 mod windows_list;
 
@@ -112,6 +118,26 @@ impl PlatformBackend for WindowsBackend {
         #[cfg(windows)]
         {
             Some(Box::new(windows_list::WindowsWindowManager))
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+    fn controls(&self) -> Option<Box<dyn hamnava_platform::ControlSource>> {
+        #[cfg(windows)]
+        {
+            Some(Box::new(controls::WindowsControls::new()))
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+    fn system(&self) -> Option<Box<dyn hamnava_platform::SystemControl>> {
+        #[cfg(windows)]
+        {
+            Some(Box::new(system::WindowsSystem))
         }
         #[cfg(not(windows))]
         {

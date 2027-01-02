@@ -85,7 +85,8 @@ mod native {
     use accessibility_sys::kAXFocusedWindowAttribute;
     use hamnava_platform::{MonitorBounds, PlatformError};
 
-    use crate::ax::{frontmost, require_permission, within, Element, Frame};
+    use crate::ax::{frontmost, require_permission, within, Element};
+    use crate::frame::Frame;
     use crate::geometry::{displays, rect_to_bounds, to_points, Display};
     use crate::windows_list::on_screen;
 

@@ -71,6 +71,7 @@ export function Permission(): JSX.Element | null {
           risk={request.risk}
           details={request.details ?? null}
           computerUse={request.computer_use ?? false}
+          {...(request.steps ? { steps: request.steps } : {})}
           {...(request.worker ? { worker: request.worker } : {})}
         />
       )}

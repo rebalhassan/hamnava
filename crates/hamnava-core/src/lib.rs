@@ -14,6 +14,7 @@ pub mod canvas_assets;
 mod command;
 mod config;
 pub mod connectors;
+mod control_map;
 mod conversation;
 pub mod dictation_polish;
 mod error;

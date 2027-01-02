@@ -32,7 +32,7 @@ You choose the model: local through Ollama, or a cloud provider with your own AP
 
 - **Answers about your screen.** Hold the talk key, circle something if you like, and speak. The answer can be drawn right on top of the app you're in.
 - **Draws explanations.** A canvas for 2D diagrams and 3D scenes, built part by part while you watch.
-- **Does tasks.** Clicks, types, opens apps, reads and writes files in folders you allow, and searches the web. It can hand work to up to four background agents.
+- **Does tasks.** Clicks, types, opens apps, reads and writes files in folders you allow, and searches the web. On Windows and macOS it uses an app's own buttons, fields and menus where it can, and looks at screenshots only when it has to. It can hand work to up to four background agents.
 - **Types what you say.** Dictation into any text field, transcribed on your machine (Windows).
 - **Remembers.** Facts go into an encrypted database on your computer that you can read, edit and wipe.
 - **Connects to tools.** Add any local [MCP server](docs/agent-and-mcp.md). Connectors for Notion, Fusion and Anki are [still being tested](docs/connectors-verification.md).
@@ -100,10 +100,10 @@ Hamnava can act on your computer, so here is what stands between a model and you
 
 What leaves your computer:
 
-- Your prompt, any screenshot and any recalled memories go to the model provider you picked. With Ollama they stay on your machine.
+- Your prompt, any screenshot, the names and contents of controls in the app the agent is working in, and any recalled memories go to the model provider you picked. With Ollama they stay on your machine.
 - The text of every spoken answer goes to ElevenLabs, even when the model runs on your machine.
 - Web searches go to Tavily, and pages are fetched from the sites involved. Connectors and MCP servers get what the model sends them.
-- With starter credits, all of this passes through Hamnava's own server on its way to Anthropic, ElevenLabs and Tavily. The server keeps your email, balance and usage counts, not your prompts, screenshots or answers.
+- With starter credits, all of this passes through Hamnava's own server on its way to Anthropic, ElevenLabs and Tavily. The server keeps your email, balance and usage counts, not your prompts, screenshots, text from app windows or answers.
 
 Release builds send anonymous usage and error reports to PostHog, never your text. They are on by default. Turn them off under **Settings → Privacy**. Builds you make yourself send nothing unless you set a key. [Everything that is sent](docs/telemetry.md) is listed.
 

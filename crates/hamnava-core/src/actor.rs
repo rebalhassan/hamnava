@@ -994,6 +994,7 @@ impl SessionActor {
                 id: approval.worker,
                 name: approval.name.clone(),
             }),
+            steps: Box::default(),
         };
         let _ = self.events.send(event);
     }

@@ -1,6 +1,6 @@
 //! Property tests for the policy engine's safety invariants.
 use hamnava_agent::policy::rules::PolicyFile;
-use hamnava_agent::tool::{ClickButton, ClickCount, ToolCall};
+use hamnava_agent::tool::{ClickButton, ClickCount, ControlAction, ToolCall};
 use hamnava_agent::{evaluate, PolicyContext, PolicyDecision, TrustLevel};
 use hamnava_platform::ForegroundWindowInfo;
 use proptest::prelude::*;
@@ -24,6 +24,11 @@ fn arb_state_changing_call() -> impl Strategy<Value = ToolCall> {
             dy,
         }),
         "[a-z.]{1,20}".prop_map(|app_id| ToolCall::OpenApplication { app_id }),
+        "[a-zA-Z# ]{1,20}".prop_map(|target| ToolCall::UseControl {
+            target,
+            action: ControlAction::Press,
+            text: None,
+        }),
     ]
 }
 

@@ -180,6 +180,9 @@ pub enum CoreEvent {
         /// The background worker asking, absent for the main agent.
         #[serde(skip_serializing_if = "Option::is_none")]
         worker: Option<WorkerLabel>,
+        /// The planned steps in plain words, the one being asked about first.
+        /// Empty for a worker's card. A boxed slice keeps the event small.
+        steps: Box<[String]>,
     },
     /// The main agent started a background worker.
     WorkerSpawned {
@@ -326,6 +329,23 @@ mod tests {
             DrawShape::from(&shape).points,
             vec![[0, 10_000], [1_235, 5_000]]
         );
+    }
+
+    #[test]
+    fn a_confirm_card_always_sends_its_steps_as_a_list() {
+        for steps in [vec![], vec!["Press “Save”".to_owned()]] {
+            let event = CoreEvent::ConfirmRequested {
+                action_id: ActionId::new(),
+                summary: "Press Save".into(),
+                risk: RiskLevel::Low,
+                details: None,
+                computer_use: false,
+                worker: None,
+                steps: steps.clone().into(),
+            };
+            let sent = serde_json::to_value(event).unwrap();
+            assert_eq!(sent["ConfirmRequested"]["steps"], serde_json::json!(steps));
+        }
     }
 
     #[test]

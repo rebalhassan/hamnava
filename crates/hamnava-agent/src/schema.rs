@@ -1,4 +1,7 @@
 //! Provider-facing schemas for the closed built-in tool set.
+use std::collections::HashSet;
+
+use hamnava_platform::{SettingsPage, SystemCommand};
 use serde_json::{json, Value};
 
 use crate::loop_::ToolSchema;
@@ -29,7 +32,7 @@ pub fn builtin_schemas() -> Vec<ToolSchema> {
         ("type_text", "Type text into the focused field or window. Focus the target first.", json!({"text":{"type":"string"}})),
         ("press_keys", press_keys, json!({"chord":{"type":"string","pattern":"^[A-Za-z0-9]+(\\+[A-Za-z0-9]+)*$"}})),
         ("open_application", open_application, json!({"app_id":string})),
-        ("wait", "Pause 100-5000 ms, for example after opening an app so its window can appear.", json!({"ms":{"type":"integer","minimum":100,"maximum":5000}})),
+        ("wait", "Pause 100-5000 ms, for example while an animation finishes.", json!({"ms":{"type":"integer","minimum":100,"maximum":5000}})),
         ("ask_user", "Ask the user when the goal is ambiguous or you need information only they have.", json!({"question":{"type":"string","maxLength":300}})),
         ("done", "End the run. Call as soon as the goal is achieved or cannot be achieved; say which.", json!({"summary":string})),
             ("draw", "Draw on the user's screen to point something out: arrow (from first to last point), circle or box (around the first two points as corners), path (through all points), label (text at the first point), point (a pointer at the first point, text as its caption), click (one point: animated visual click cue, never a real click), underline (endpoint pairs, one disconnected stroke per text line), spotlight (dims the rest of the screen around the first two points as corners, text as its caption; the strongest cue, so use it for the one thing that matters most). Boxes show a visual drag. u,v are 0-1 fractions of the monitor from the screenshot. To mark an on-screen element, set target to its visible text and role (\"Extensions button\", \"Chrome menu\"): Hamnava finds it and places the shape exactly, so points may be empty; for an arrow, a point gives where it starts. Stays hold_ms, then fades; shapes [] clears. Display only; it does not click.", json!({
@@ -94,7 +97,66 @@ pub fn builtin_schemas() -> Vec<ToolSchema> {
             _ => {}
         }
         tool
-    }).collect()
+    }).chain(control_schemas()).collect()
+}
+
+/// The tools that find, use and wait for the controls of other apps, and
+/// the system commands.
+fn control_schemas() -> Vec<ToolSchema> {
+    let target = json!({"type":"string","maxLength":200});
+    let with_required = |name: &str, description: &str, properties: Value, required: Value| {
+        let mut tool = schema(name, description, &properties);
+        tool.input_schema["required"] = required;
+        tool
+    };
+    let pages = SettingsPage::ALL.map(|(name, _)| name).join(", ");
+    let system_command = format!(
+        "Control the front window, the sound, media or the system settings with one fixed command. minimize, maximize, restore, left_half and right_half move the front window. set_volume needs value 0 to 100. open_settings needs value, one of: {pages}. The other commands take no value. Example: command \"set_volume\", value \"30\"."
+    );
+    vec![
+        with_required(
+            "find_control",
+            "Search the controls of the front window by name or kind. Returns the 8 best matches, each with its number and where it is. Example: query \"Save button\".",
+            json!({"query":target}),
+            json!(["query"]),
+        ),
+        with_required(
+            "show_part",
+            "List the controls inside one part of the front window, such as a dialog or a toolbar. Example: id \"#51\". Without id it gives an overview of the whole window.",
+            json!({"id":target}),
+            json!([]),
+        ),
+        with_required(
+            "use_control",
+            "Use one control of the front window without the mouse. target is its number (\"#63\") or its exact visible name and kind (\"Save button\"). action is press, fill (replaces the text of a field), toggle, select, expand, collapse or focus. text is only for fill, which needs it; an empty text clears the field. Example: target \"File name edit\", action \"fill\", text \"notes.txt\".",
+            json!({
+                "target": target,
+                "action": {"type":"string","enum":["press","fill","toggle","select","expand","collapse","focus"]},
+                "text": {"type":"string","maxLength":5000}
+            }),
+            json!(["target", "action"]),
+        ),
+        with_required(
+            "wait_for",
+            "Wait until a control of the front window reaches a state, for example after a step that opens a dialog. target is its number (\"#63\") or its exact visible name and kind. text is only for the state has_text, which needs it. timeout_ms is 3000 if you leave it out. Example: target \"Save as dialog\", state \"appears\".",
+            json!({
+                "target": target,
+                "state": {"type":"string","enum":["appears","gone","enabled","checked","unchecked","has_text"]},
+                "text": {"type":"string","maxLength":5000},
+                "timeout_ms": {"type":"integer","minimum":100,"maximum":10_000}
+            }),
+            json!(["target", "state"]),
+        ),
+        with_required(
+            "system_command",
+            &system_command,
+            json!({
+                "command": {"type":"string","enum":SystemCommand::NAMES},
+                "value": {"type":"string","maxLength":40}
+            }),
+            json!(["command"]),
+        ),
+    ]
 }
 
 /// The file, document and web tools: name, description, properties.
@@ -138,6 +200,37 @@ pub fn schemas_for(role: AgentRole, mcp: &McpToolRegistry) -> Vec<ToolSchema> {
         .chain(mcp.schemas())
         .filter(|schema| role.allows_name(&schema.name))
         .collect()
+}
+
+/// What `wait` says where `wait_for` is not offered.
+const WAIT_FOR_WINDOW: &str =
+    "Pause 100-5000 ms, for example after opening an app so its window can appear.";
+
+/// The tools a run is offered: those of its role without the ones in `hidden`.
+///
+/// # Examples
+/// ```
+/// use hamnava_agent::{role::AgentRole, schema::{offered, McpToolRegistry}};
+/// let hidden = std::iter::once("click".to_owned()).collect();
+/// let tools = offered(AgentRole::Main, &McpToolRegistry::default(), &hidden);
+/// assert!(!tools.iter().any(|tool| tool.name == "click"));
+/// ```
+#[must_use]
+#[allow(clippy::implicit_hasher)] // Only ever called with the set of a run.
+pub fn offered(
+    role: AgentRole,
+    mcp: &McpToolRegistry,
+    hidden: &HashSet<String>,
+) -> Vec<ToolSchema> {
+    let mut schemas = schemas_for(role, mcp);
+    schemas.retain(|schema| !hidden.contains(&schema.name));
+    if hidden.contains("wait_for") {
+        // Without it a pause is the only way to let a window appear.
+        for schema in schemas.iter_mut().filter(|schema| schema.name == "wait") {
+            schema.description = WAIT_FOR_WINDOW.into();
+        }
+    }
+    schemas
 }
 
 fn schema(name: &str, description: &str, properties: &Value) -> ToolSchema {

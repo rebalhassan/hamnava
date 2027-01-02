@@ -47,7 +47,7 @@ pub struct PolicyContext {
 
 /// Built-in tools the user may set to Always allow, Ask or Never. `done`
 /// and `ask_user` are left out: the loop cannot finish or ask without them.
-pub const PREAPPROVABLE_TOOLS: [&str; 27] = [
+pub const PREAPPROVABLE_TOOLS: [&str; 32] = [
     "observe",
     "move_pointer",
     "click",
@@ -75,6 +75,11 @@ pub const PREAPPROVABLE_TOOLS: [&str; 27] = [
     "read_document",
     "web_search",
     "fetch_url",
+    "find_control",
+    "show_part",
+    "use_control",
+    "wait_for",
+    "system_command",
 ];
 
 /// How much autonomy the user has granted this session.

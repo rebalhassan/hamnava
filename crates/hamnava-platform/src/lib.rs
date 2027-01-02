@@ -7,9 +7,12 @@
 mod accelerator;
 mod capability;
 mod capture_gate;
+mod controls;
 mod hold;
 pub use hold::{HotkeyEdge, HotkeyHold};
+mod system;
 mod tier;
+pub mod worker;
 
 pub use accelerator::{canonical_shortcuts, Accelerator, AcceleratorError, Key, Modifiers};
 pub use capability::{
@@ -20,4 +23,9 @@ pub use capability::{
     PointerTracker, ScreenCapturer, WindowManager, WindowSummary,
 };
 pub use capture_gate::{capture_turn, watch_captures, CapturePhase, CaptureTurn};
+pub use controls::{
+    ActOutcome, ControlKey, ControlNode, ControlOrigin, ControlRole, ControlSource, ControlTarget,
+    ControlVerb, WindowControls,
+};
+pub use system::{SettingsPage, SystemCommand, SystemControl};
 pub use tier::{NullBackend, Tier, TierDetector, TierReport};

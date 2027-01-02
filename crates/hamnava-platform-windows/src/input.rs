@@ -581,6 +581,10 @@ mod tests {
     fn chord_plan_puts_modifiers_first_and_rejects_unknown_keys() {
         assert_eq!(chord_plan("Ctrl+Shift+S").unwrap(), vec![0x11, 0x10, 0x53]);
         assert!(chord_plan("Ctrl+Banana").is_err());
+        // The keys that the agent is told to edit a text with.
+        assert_eq!(chord_plan("Ctrl+End").unwrap(), [0x11, 0x23]);
+        assert_eq!(chord_plan("Ctrl+A").unwrap(), [0x11, 0x41]);
+        assert_eq!(chord_plan("Shift+Enter").unwrap(), [0x10, 0x0d]);
     }
 
     #[test]

@@ -62,6 +62,14 @@ pub trait PlatformBackend: Send + Sync {
     fn windows(&self) -> Option<Box<dyn WindowManager>> {
         None
     }
+    /// Returns direct reading and use of app controls where supported.
+    fn controls(&self) -> Option<Box<dyn crate::ControlSource>> {
+        None
+    }
+    /// Returns the fixed system commands where supported.
+    fn system(&self) -> Option<Box<dyn crate::SystemControl>> {
+        None
+    }
     /// Whether native keyboard/pointer input requires verified field inspection.
     fn requires_input_safety(&self) -> bool {
         false
@@ -246,6 +254,10 @@ pub enum PlatformError {
     /// The requested capability is not available on this platform.
     #[error("capability unavailable: {0}")]
     Unavailable(String),
+    /// An action was started, but whether it happened is unknown, so it must
+    /// not simply be repeated.
+    #[error("result unknown: {0}")]
+    ResultUnknown(String),
     /// The user or the platform denied the permission this call needed.
     #[error("permission denied: {0}")]
     PermissionDenied(String),

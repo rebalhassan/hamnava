@@ -24,11 +24,12 @@ pub use loop_::{
     AgentLoop, AgentLoopLimits, AgentProvider, ConfirmPrompt, PlanStream, PlannedCall,
     PolicyContextSource, StepOutcome, StepReport, ToolSchema,
 };
+pub use policy::evaluate::{looks_like_secret, visible_name};
 pub use policy::{
     evaluate, AgentState, DefaultPolicyEngine, LedgerEntry, PolicyClass, PolicyContext,
     PolicyDecision, PolicyEngine, RiskLevel, TrustLevel, PREAPPROVABLE_TOOLS,
 };
 pub use tool::{
-    CanvasMode, CanvasSize, ClickButton, ClickCount, DocumentFormat, DrawPoint, Shape, ShapeKind,
-    ToolCall,
+    CanvasMode, CanvasSize, ClickButton, ClickCount, ControlAction, ControlState, DocumentFormat,
+    DrawPoint, Shape, ShapeKind, ToolCall,
 };

@@ -8,7 +8,7 @@ use crate::policy::TrustLevel;
 
 const BUNDLED_POLICY: &str = include_str!("../../policy.toml");
 
-const REQUIRED_TOOLS: [&str; 41] = crate::tool::BUILTIN_TOOL_NAMES;
+const REQUIRED_TOOLS: [&str; 46] = crate::tool::BUILTIN_TOOL_NAMES;
 
 /// The parsed `policy.toml`.
 #[derive(Debug, Deserialize)]
@@ -77,7 +77,7 @@ pub struct MatchPredicate {
     pub tool_in: Option<Vec<String>>,
     /// `press_keys` chord is one of these.
     pub chord_in: Option<Vec<String>>,
-    /// `type_text` payload looks like a secret.
+    /// `type_text` payload or `use_control` text looks like a secret.
     pub text_matches_secret_pattern: Option<bool>,
     /// `canvas` code contains one of these.
     pub code_contains: Option<Vec<String>>,
@@ -85,6 +85,9 @@ pub struct MatchPredicate {
     pub foreground_class_in: Option<Vec<String>>,
     /// Foreground window title contains one of these.
     pub foreground_title_matches: Option<Vec<String>>,
+    /// The class and the title must both match, and an empty or missing title
+    /// matches. Otherwise one is enough.
+    pub foreground_needs_both: Option<bool>,
     /// Foreground window info is unavailable.
     pub foreground_unavailable: Option<bool>,
     /// Last observation text contains one of these.
@@ -185,7 +188,7 @@ mod tests {
     fn bundled_policy_parses_and_validates() {
         let file = PolicyFile::load_bundled().expect("bundled policy.toml must parse");
         assert_eq!(file.version, 1);
-        assert_eq!(file.rules.len(), 10);
+        assert_eq!(file.rules.len(), 12);
         assert!(file.rules.iter().any(|r| r.id == "block-chord-power"));
     }
 

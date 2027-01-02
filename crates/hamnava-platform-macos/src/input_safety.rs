@@ -4,7 +4,7 @@
 //! `NonPassword` is the only answer that lets typing through, so everything
 //! that fails, times out, or changes while being read is `Unknown`. A focused
 //! container is `NoField`: it allows clicks, never keys.
-use hamnava_platform::InputSensitivity;
+use hamnava_platform::{ForegroundWindowInfo, InputSafetySnapshot, InputSensitivity};
 
 const SECURE_FIELD: &str = "AXSecureTextField";
 
@@ -34,6 +34,64 @@ fn classify(role: Option<&str>, subrole: Option<&str>, secure_input: bool) -> In
     }
 }
 
+/// The window in front.
+#[derive(Debug, Clone)]
+struct Front {
+    window_id: Option<String>,
+    info: ForegroundWindowInfo,
+}
+
+/// What has the keyboard.
+#[derive(Debug, Clone)]
+enum Keyboard {
+    /// Something of Hamnava itself.
+    Own,
+    Field {
+        focus_id: Vec<i32>,
+        sensitivity: InputSensitivity,
+    },
+}
+
+/// Puts together what was found out. The window in front is told even when no field
+/// could be verified: an app can report no focused element, as browsers do until
+/// something reads their controls, and it is in front all the same. Nothing can be
+/// typed or clicked then, as the field is not `NonPassword` or `NoField`.
+fn snapshot_of(
+    front: Option<Front>,
+    keyboard: Option<Keyboard>,
+    secure_input: bool,
+) -> InputSafetySnapshot {
+    let unknown = InputSafetySnapshot {
+        sensitivity: InputSensitivity::Unknown,
+        ..InputSafetySnapshot::default()
+    };
+    if matches!(keyboard, Some(Keyboard::Own)) {
+        return InputSafetySnapshot {
+            own_window_focused: true,
+            ..unknown
+        };
+    }
+    let Some(front) = front else {
+        return unknown;
+    };
+    let (focus_id, sensitivity) = match keyboard {
+        Some(Keyboard::Field {
+            focus_id,
+            sensitivity,
+        }) => (focus_id, sensitivity),
+        // A password is being typed somewhere, maybe in a prompt over this window.
+        _ if secure_input => (Vec::new(), InputSensitivity::Password),
+        _ => (Vec::new(), InputSensitivity::Unknown),
+    };
+    InputSafetySnapshot {
+        window_id: front.window_id,
+        foreground: Some(front.info),
+        focus_id,
+        sensitivity,
+        ..unknown
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub use native::{secure_input_on, snapshot};
 
@@ -49,7 +107,7 @@ mod native {
         ForegroundWindowInfo, InputSafetySnapshot, InputSensitivity, PlatformError,
     };
 
-    use super::classify;
+    use super::{classify, snapshot_of, Front, Keyboard};
     use crate::ax::{frontmost, is_own, require_permission, within, Element};
     use crate::windows_list::{listed, on_screen, Window};
 
@@ -74,10 +132,7 @@ mod native {
     const GIVE_UP: Duration = Duration::from_millis(800);
 
     fn unknown() -> InputSafetySnapshot {
-        InputSafetySnapshot {
-            sensitivity: InputSensitivity::Unknown,
-            ..InputSafetySnapshot::default()
-        }
+        snapshot_of(None, None, false)
     }
 
     /// What has keyboard focus now, `Unknown` unless all of it was verified.
@@ -89,12 +144,10 @@ mod native {
         let deadline = within(BUDGET);
         let task = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let mut snapshot = unknown();
-            if let Err(error) = inspect(&mut snapshot, deadline) {
-                // Why input will be refused; the error never holds a title.
-                tracing::info!(%error, "input safety: focused field unverified");
-            }
-            snapshot
+            inspect(deadline).unwrap_or_else(|error| {
+                unverified(&error);
+                unknown()
+            })
         });
         match tokio::time::timeout(GIVE_UP, task).await {
             Ok(Ok(snapshot)) => Ok(snapshot),
@@ -129,35 +182,67 @@ mod native {
         vec![pid, hash as i32, (hash >> 32) as i32]
     }
 
-    /// Fills `snapshot`, setting its sensitivity only as the very last step, so
-    /// an early return always leaves `Unknown`.
-    fn inspect(snapshot: &mut InputSafetySnapshot, deadline: Instant) -> Result<(), PlatformError> {
+    /// Notes why input will be refused; the error never holds a title.
+    fn unverified(error: &PlatformError) {
+        tracing::info!(%error, "input safety: focused field unverified");
+    }
+
+    fn inspect(deadline: Instant) -> Result<InputSafetySnapshot, PlatformError> {
         let Some((pid, app)) = frontmost(deadline)? else {
-            snapshot.own_window_focused = true;
-            return Ok(());
+            return Ok(snapshot_of(None, Some(Keyboard::Own), false));
         };
+        // The window first: many apps report no focused element.
+        let found = front(pid, &app);
+        let window = found.as_ref().ok().map(|(window, _)| window);
+        let keyboard = keyboard(pid, &app, window, deadline);
+        let secure_input = secure_input_on();
+        Ok(snapshot_of(
+            found
+                .map_err(|error| unverified(&error))
+                .ok()
+                .map(|(_, front)| front),
+            keyboard.map_err(|error| unverified(&error)).ok(),
+            secure_input,
+        ))
+    }
+
+    /// The window that the app in front works on.
+    fn front(pid: i32, app: &Element) -> Result<(Element, Front), PlatformError> {
+        let window = app
+            .element(kAXFocusedWindowAttribute)?
+            .ok_or_else(|| refuse("the app reports no focused window"))?;
+        let windows = on_screen()?;
+        let front = Front {
+            window_id: listed(&windows, pid, &window)?.map(Window::id),
+            info: ForegroundWindowInfo {
+                title: window.text(kAXTitleAttribute)?,
+                app_id: windows
+                    .iter()
+                    .find(|window| window.pid == pid)
+                    .map(|window| window.app.clone()),
+            },
+        };
+        Ok((window, front))
+    }
+
+    /// What has the keyboard, once it is sure that `window` of this app is still in
+    /// front and that the focus stayed where it was.
+    fn keyboard(
+        pid: i32,
+        app: &Element,
+        window: Option<&Element>,
+        deadline: Instant,
+    ) -> Result<Keyboard, PlatformError> {
         let system = Element::system_wide(deadline)?;
         let element = focused(&system)?;
         // One of our panels can take the keyboard without being the front app.
         if is_own(element.pid()?) {
-            snapshot.own_window_focused = true;
-            return Ok(());
+            return Ok(Keyboard::Own);
         }
-        let windows = on_screen()?;
-        let window = app
-            .element(kAXFocusedWindowAttribute)?
-            .ok_or_else(|| refuse("the app reports no focused window"))?;
-        snapshot.window_id = listed(&windows, pid, &window)?.map(Window::id);
-        snapshot.foreground = Some(ForegroundWindowInfo {
-            title: window.text(kAXTitleAttribute)?,
-            app_id: windows
-                .iter()
-                .find(|window| window.pid == pid)
-                .map(|window| window.app.clone()),
-        });
+        let window = window.ok_or_else(|| refuse("the window in front is not known"))?;
         // A panel of another process (a system password prompt, say) can hold
         // the keyboard while the front app still names a field of its own.
-        if focused(&app)? != element {
+        if focused(app)? != element {
             return Err(refuse("the keyboard focus is outside the front app"));
         }
         let sensitivity = read(&element)?;
@@ -167,13 +252,14 @@ mod native {
             return Err(moved());
         }
         let still_front = frontmost(deadline)?.is_some_and(|(now, _)| now == pid)
-            && app.element(kAXFocusedWindowAttribute)?.as_ref() == Some(&window);
+            && app.element(kAXFocusedWindowAttribute)?.as_ref() == Some(window);
         if !still_front || element.expired() {
             return Err(moved());
         }
-        snapshot.focus_id = focus_id(pid, &element);
-        snapshot.sensitivity = sensitivity;
-        Ok(())
+        Ok(Keyboard::Field {
+            focus_id: focus_id(pid, &element),
+            sensitivity,
+        })
     }
 
     #[cfg(test)]
@@ -218,6 +304,58 @@ mod tests {
         assert_eq!(classify(None, None, false), Unknown); // query failed or timed out
         assert_eq!(classify(None, Some("AXSecureTextField"), false), Password);
         assert_eq!(classify(Some("AXSecureTextField"), None, false), Password);
+    }
+
+    fn front() -> Front {
+        Front {
+            window_id: Some("7:1".into()),
+            info: ForegroundWindowInfo {
+                title: Some("title".into()),
+                app_id: Some("App".into()),
+            },
+        }
+    }
+
+    #[test]
+    fn a_window_without_a_focused_element_is_still_in_front() {
+        let seen = snapshot_of(Some(front()), None, false);
+        assert_eq!(seen.window_id.as_deref(), Some("7:1"));
+        let app = seen.foreground.and_then(|front| front.app_id);
+        assert_eq!(app.as_deref(), Some("App"));
+        // Which keeps typing and clicks refused.
+        assert_eq!(seen.sensitivity, Unknown);
+        assert!(seen.focus_id.is_empty() && !seen.own_window_focused);
+    }
+
+    #[test]
+    fn a_password_typed_somewhere_counts_without_a_focused_element() {
+        let seen = snapshot_of(Some(front()), None, true);
+        assert_eq!(seen.sensitivity, Password);
+        assert_eq!(seen.focus_id.len(), 0);
+    }
+
+    #[test]
+    fn a_verified_field_is_told_with_its_window() {
+        let field = Keyboard::Field {
+            focus_id: vec![7, 1, 2],
+            sensitivity: NonPassword,
+        };
+        let seen = snapshot_of(Some(front()), Some(field.clone()), false);
+        assert_eq!((seen.sensitivity, seen.focus_id.len()), (NonPassword, 3));
+        assert!(seen.window_id.is_some());
+        // Never without its window.
+        let alone = snapshot_of(None, Some(field), false);
+        assert_eq!((alone.sensitivity, alone.focus_id.len()), (Unknown, 0));
+    }
+
+    #[test]
+    fn hamnava_with_the_keyboard_hides_the_window_below() {
+        for below in [None, Some(front())] {
+            let seen = snapshot_of(below, Some(Keyboard::Own), true);
+            assert!(seen.own_window_focused);
+            assert!(seen.window_id.is_none() && seen.foreground.is_none());
+            assert_eq!(seen.sensitivity, Unknown);
+        }
     }
 
     #[test]

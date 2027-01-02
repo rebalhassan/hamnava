@@ -3,12 +3,34 @@ use crate::chord::canonical_chord;
 use crate::error::AgentError;
 use crate::policy::rules::{MatchPredicate, PolicyFile, Rule, RuleAction};
 use crate::policy::{PolicyContext, PolicyDecision, RiskLevel};
-use crate::tool::ToolCall;
+use crate::tool::{ControlAction, ToolCall};
 
+/// Whether `text` looks like a password, key or card number.
+///
 /// Known secret-shaped substrings, mirroring the redaction pattern set
 /// used by `hamnava-memory` (SEC-44 sibling check). Kept local and small
 /// deliberately — this is a hard block, not a generalized secret scanner.
-fn looks_like_secret(text: &str) -> bool {
+///
+/// Invisible characters inside a secret do not hide it. Pass the whole text,
+/// not a shortened one.
+///
+/// # Examples
+/// ```
+/// use hamnava_agent::looks_like_secret;
+/// assert!(looks_like_secret("pass\u{200b}word: hunter2"));
+/// assert!(!looks_like_secret("notes.txt"));
+/// ```
+#[must_use]
+pub fn looks_like_secret(text: &str) -> bool {
+    // Line breaks stay: without them, two words would become one.
+    let visible: String = text
+        .chars()
+        .filter(|c| c.is_whitespace() || !is_invisible(*c))
+        .collect();
+    has_secret_shape(text) || has_secret_shape(&visible)
+}
+
+fn has_secret_shape(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     let card_like = text.chars().filter(char::is_ascii_digit).count() >= 13 && text.len() <= 24;
     has_sk_key(text) || lower.contains("api_key") || lower.contains("password:") || card_like
@@ -44,7 +66,9 @@ fn contains_any(haystack: &str, needles: &[String]) -> bool {
 
 /// Foreground predicates: `foreground_class_in` and
 /// `foreground_title_matches` are alternatives when both are present (a
-/// privileged prompt is recognised by either its class or its title).
+/// privileged prompt is recognised by either its class or its title), unless
+/// `foreground_needs_both` is set. Then a title that says nothing counts as a hit,
+/// because it could be the one that the rule is about.
 fn foreground_matches(m: &MatchPredicate, ctx: &PolicyContext) -> bool {
     if m.foreground_class_in.is_none() && m.foreground_title_matches.is_none() {
         return true;
@@ -66,7 +90,14 @@ fn foreground_matches(m: &MatchPredicate, ctx: &PolicyContext) -> bool {
             .as_ref()
             .is_some_and(|title| contains_any(title, titles))
     });
-    class_hit || title_hit
+    if m.foreground_needs_both == Some(true) {
+        let is_silent = fg.title.as_ref().map_or(true, |title| {
+            title.chars().all(|c| c.is_whitespace() || is_invisible(c))
+        });
+        class_hit && (title_hit || is_silent)
+    } else {
+        class_hit || title_hit
+    }
 }
 
 fn matches_predicate(m: &MatchPredicate, call: &ToolCall, ctx: &PolicyContext) -> bool {
@@ -92,7 +123,11 @@ fn matches_predicate(m: &MatchPredicate, call: &ToolCall, ctx: &PolicyContext) -
         }
     }
     if m.text_matches_secret_pattern == Some(true) {
-        let ToolCall::TypeText { text } = call else {
+        let (ToolCall::TypeText { text }
+        | ToolCall::UseControl {
+            text: Some(text), ..
+        }) = call
+        else {
             return false;
         };
         if !looks_like_secret(text) {
@@ -200,6 +235,145 @@ fn file_default(call: &ToolCall, ctx: &PolicyContext) -> Option<PolicyDecision> 
     Some(decision)
 }
 
+/// Characters of a control's name shown on the permission card.
+const MAX_SUMMARY_NAME: usize = 60;
+
+/// What a call does, in words for the permission card: one short line.
+/// `None` for the tools whose card names the tool.
+fn action_words(call: &ToolCall) -> Option<String> {
+    let (target, action) = match call {
+        ToolCall::UseControl { target, action, .. } => (target, action),
+        ToolCall::SystemCommand { command, value } => {
+            return Some(system_words(command, value.as_deref()));
+        }
+        _ => return None,
+    };
+    let verb = match action {
+        ControlAction::Press => "Press",
+        ControlAction::Fill => "Fill",
+        ControlAction::Toggle => "Toggle",
+        ControlAction::Select => "Select",
+        ControlAction::Expand => "Expand",
+        ControlAction::Collapse => "Collapse",
+        ControlAction::Focus => "Focus",
+    };
+    Some(format!("{verb} {}", control_name(target)))
+}
+
+/// What a system command does, in words.
+fn system_words(command: &str, value: Option<&str>) -> String {
+    use hamnava_platform::SystemCommand as Command;
+    let words = match Command::parse(command, value) {
+        Ok(Command::Minimize) => "Minimize the window",
+        Ok(Command::Maximize) => "Maximize the window",
+        Ok(Command::Restore) => "Restore the window",
+        Ok(Command::LeftHalf) => "Move the window to the left half of the screen",
+        Ok(Command::RightHalf) => "Move the window to the right half of the screen",
+        Ok(Command::OpenSettings(_)) => {
+            let page = value.unwrap_or_default().replace('_', " ");
+            return format!("Open {page} settings");
+        }
+        Ok(Command::SetVolume(volume)) => return format!("Set volume to {volume}"),
+        Ok(Command::Mute) => "Mute the sound",
+        Ok(Command::Unmute) => "Unmute the sound",
+        Ok(Command::PlayPause) => "Play or pause media",
+        Ok(Command::NextTrack) => "Play the next track",
+        Ok(Command::PreviousTrack) => "Play the previous track",
+        // Parsed calls were checked already; anything else names nothing.
+        Err(_) => "Run a system command",
+    };
+    words.into()
+}
+
+/// Whether `c` shows nothing itself: control characters, and formatting that
+/// hides or reorders the text around it.
+fn is_invisible(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{34f}'
+                | '\u{61c}'
+                | '\u{115f}'..='\u{1160}'
+                | '\u{17b4}'..='\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff0}'..='\u{fffb}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e0fff}'
+        )
+}
+
+/// Zero-width non-joiner and joiner: invisible, but they shape the letters
+/// and emoji on both sides of them.
+const fn is_joiner(c: char) -> bool {
+    matches!(c, '\u{200c}' | '\u{200d}')
+}
+
+/// One word without its invisible characters. A joiner stays only between
+/// two visible characters.
+fn visible_word(word: &str) -> String {
+    let mut shown = String::new();
+    let mut joiner = None;
+    for c in word.chars() {
+        if is_joiner(c) {
+            joiner = Some(c);
+        } else if !is_invisible(c) {
+            if let Some(joiner) = joiner.take().filter(|_| !shown.is_empty()) {
+                shown.push(joiner);
+            }
+            shown.push(c);
+        }
+    }
+    shown
+}
+
+/// Untrusted text, such as a control's name, as the user may see it.
+///
+/// It is on one line, without invisible or direction-changing characters, and
+/// cut with `…` after 60 characters. Empty when nothing in it is visible.
+///
+/// # Examples
+/// ```
+/// use hamnava_agent::visible_name;
+/// assert_eq!(visible_name("Save\n as\u{202e}"), "Save as");
+/// assert_eq!(visible_name("\u{200b}"), "");
+/// ```
+#[must_use]
+pub fn visible_name(text: &str) -> String {
+    let words = text
+        .split_whitespace()
+        .map(visible_word)
+        .filter(|word| !word.is_empty());
+    let name = words.collect::<Vec<_>>().join(" ");
+    let mut chars = name.chars();
+    let short: String = chars.by_ref().take(MAX_SUMMARY_NAME).collect();
+    if chars.next().is_none() {
+        return name;
+    }
+    format!("{}…", short.trim_end_matches(is_joiner))
+}
+
+/// A control's visible name on one short line. A control number like `#63`
+/// means nothing to the user; a bare `7` is a name, as on a calculator.
+fn control_name(target: &str) -> String {
+    let name = visible_name(target);
+    let is_number = name
+        .strip_prefix('#')
+        .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()));
+    if name.is_empty() || is_number {
+        return "a control".into();
+    }
+    name
+}
+
 fn default_for_tool(call: &ToolCall, ctx: &PolicyContext, file: &PolicyFile) -> PolicyDecision {
     if let ToolCall::Mcp { server, tool, .. } = call {
         return PolicyDecision::Confirm {
@@ -217,7 +391,7 @@ fn default_for_tool(call: &ToolCall, ctx: &PolicyContext, file: &PolicyFile) -> 
             summary: match call {
                 // Name the chord so the user is never approving blind.
                 ToolCall::PressKeys { chord } => format!("Press {chord}"),
-                _ => format!("Run {}", call.name()),
+                _ => action_words(call).unwrap_or_else(|| format!("Run {}", call.name())),
             },
             risk: RiskLevel::Low,
             rule_id: None,
@@ -285,7 +459,7 @@ pub fn evaluate(call: &ToolCall, ctx: &PolicyContext, file: &PolicyFile) -> Poli
     }
     if ctx.builtin_ask_required && matches!(base, PolicyDecision::Auto) {
         return PolicyDecision::Confirm {
-            summary: format!("Run {}", call.name()),
+            summary: action_words(call).unwrap_or_else(|| format!("Run {}", call.name())),
             risk: RiskLevel::Low,
             rule_id: None,
         };
@@ -297,7 +471,10 @@ pub fn evaluate(call: &ToolCall, ctx: &PolicyContext, file: &PolicyFile) -> Poli
         && matches!(base, PolicyDecision::Auto)
     {
         return PolicyDecision::Confirm {
-            summary: format!("Confirm {} (no pointer tracking available)", call.name()),
+            summary: format!(
+                "{} (no pointer tracking available)",
+                action_words(call).unwrap_or_else(|| format!("Confirm {}", call.name()))
+            ),
             risk: RiskLevel::Medium,
             rule_id: None,
         };
@@ -345,7 +522,47 @@ mod tests {
     use crate::tool::{ClickButton, ClickCount, ToolCall};
     use hamnava_platform::ForegroundWindowInfo;
 
+    mod controls;
     mod stage2_tools;
+
+    #[test]
+    fn invisible_characters_do_not_hide_a_secret() {
+        for text in [
+            "sk-ant-\u{200d}api03-abcdefghijklmnop",
+            "s\u{200b}k-ant-api03-abcdefghijklmnop",
+            "pass\u{200c}word: x",
+            "4111\u{2060}1111\u{2060}1111\u{2060}1111",
+            // Visible only as it stands: joined up, the key would not start a word.
+            "x\u{200b}sk-ant-api03-abcdefghijklmnop",
+            "desk\nsk-ant-api03-abcdefghijklmnop",
+        ] {
+            assert!(looks_like_secret(text), "{text:?}");
+        }
+        assert!(!looks_like_secret(
+            "\u{645}\u{6cc}\u{200c}\u{62e} task-list"
+        ));
+    }
+
+    #[test]
+    fn a_visible_name_keeps_a_joiner_only_between_visible_characters() {
+        // A Persian word, a joined emoji, and one whose selector is dropped.
+        let persian = "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}";
+        let emoji = "\u{1f468}\u{200d}\u{1f469}";
+        for (text, expected) in [
+            (persian, persian),
+            (emoji, emoji),
+            (
+                "\u{2764}\u{fe0f}\u{200d}\u{1f525}",
+                "\u{2764}\u{200d}\u{1f525}",
+            ),
+            ("\u{200d}Save\u{200c} as\u{200d}", "Save as"),
+            ("\u{200c}\u{200d}", ""),
+        ] {
+            assert_eq!(visible_name(text), expected, "{text:?}");
+        }
+        let cut = format!("{}\u{200d}bc", "a".repeat(59));
+        assert_eq!(visible_name(&cut), format!("{}…", "a".repeat(59)));
+    }
 
     #[test]
     fn mcp_auto_approval_skips_downgrade_but_never_blocks() {
