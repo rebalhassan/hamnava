@@ -4,18 +4,11 @@ use hamnava_platform::{ActOutcome, ControlNode, ControlTarget, ControlVerb, Plat
 
 use super::roles::is_system_prompt;
 use super::walk::{Place, Value};
-use crate::undone::Undone;
+use crate::undone::{sent, unknown, Undone, NO_ANSWER};
 
 fn unavailable(reason: impl Into<String>) -> PlatformError {
     PlatformError::Unavailable(reason.into())
 }
-
-/// An action may have been done. Every such case goes through here.
-fn unknown(why: &str) -> PlatformError {
-    unavailable(format!("{why}; the result is unknown"))
-}
-
-const NO_ANSWER: &str = "the app did not answer";
 
 fn left() -> PlatformError {
     unavailable("nobody waits any more; nothing was done")
@@ -42,20 +35,6 @@ pub(super) fn refusal<'name>(
         } else {
             None
         }
-    }
-}
-
-/// What the one call that changes something came to. Whatever it is, there is no
-/// second call: a control that did not answer may have done it.
-fn sent(result: Result<(), Undone>) -> Result<ActOutcome, PlatformError> {
-    match result {
-        Ok(()) => Ok(ActOutcome::Sent),
-        Err(undone) if undone.may_have_run() => Ok(ActOutcome::Sent),
-        Err(undone) if undone.is_unsupported() => Ok(ActOutcome::Unsupported),
-        Err(Undone::NeverSent) => Err(unavailable(
-            "the app did not answer in time; nothing was done",
-        )),
-        Err(Undone::Answered(code)) => Err(unknown(&format!("the app reported an error ({code})"))),
     }
 }
 
@@ -292,11 +271,11 @@ mod native {
     use super::super::read::{check_process, look, open_window, Session};
     use super::super::walk::{describe, Described, Place, Value};
     use super::{
-        allowed, confirm, filled, left, once, step, toggled, type_over, unavailable, unknown,
-        unsure, Step, Typed, Ways, APPS_NOTICE, NO_ANSWER,
+        allowed, confirm, filled, left, once, step, toggled, type_over, unavailable, unsure, Step,
+        Typed, Ways, APPS_NOTICE,
     };
     use crate::ax::{require_permission, within, Element, MESSAGING_TIMEOUT};
-    use crate::undone::Undone;
+    use crate::undone::{unknown, Undone, NO_ANSWER};
     use crate::windows_list::{focused_id, Window};
 
     /// The longest all checks before the action may take.
@@ -439,7 +418,7 @@ mod native {
                 text,
             })
         } else {
-            super::sent(element.set_text("AXValue", text))
+            crate::undone::sent(element.set_text("AXValue", text))
         }
     }
 
@@ -533,9 +512,7 @@ mod tests {
     use hamnava_platform::{ControlKey, ControlOrigin, ControlRole};
 
     use super::*;
-    use crate::undone::{
-        ACTION_UNSUPPORTED, ATTRIBUTE_UNSUPPORTED, CANNOT_COMPLETE, INVALID_ELEMENT,
-    };
+    use crate::undone::CANNOT_COMPLETE;
 
     fn node(role: ControlRole, name: &str, verbs: Vec<ControlVerb>) -> ControlNode {
         ControlNode {
@@ -563,42 +540,6 @@ mod tests {
             role,
             name: name.into(),
         }
-    }
-
-    #[test]
-    fn a_press_without_an_answer_is_sent() {
-        let late = sent(Err(Undone::Answered(CANNOT_COMPLETE)));
-        assert_eq!(late.unwrap(), ActOutcome::Sent);
-        assert_eq!(sent(Ok(())).unwrap(), ActOutcome::Sent);
-    }
-
-    #[test]
-    fn a_press_that_closes_its_window_is_sent() {
-        let gone = sent(Err(Undone::Answered(INVALID_ELEMENT)));
-        assert_eq!(gone.unwrap(), ActOutcome::Sent);
-    }
-
-    #[test]
-    fn a_control_without_the_action_is_unsupported() {
-        for code in [ACTION_UNSUPPORTED, ATTRIBUTE_UNSUPPORTED] {
-            let outcome = sent(Err(Undone::Answered(code)));
-            assert_eq!(outcome.unwrap(), ActOutcome::Unsupported);
-        }
-    }
-
-    #[test]
-    fn other_errors_stay_errors() {
-        // -25200 is the general failure that macOS gives back itself.
-        for code in [-25200, -25201, -25211, 1] {
-            assert!(sent(Err(Undone::Answered(code))).is_err(), "{code}");
-        }
-    }
-
-    #[test]
-    fn what_was_never_sent_says_so() {
-        let text = |undone| sent(Err(undone)).unwrap_err().to_string();
-        assert!(text(Undone::NeverSent).contains("nothing was done"));
-        assert!(!text(Undone::Answered(-25200)).contains("nothing was done"));
     }
 
     #[test]
@@ -675,7 +616,7 @@ mod tests {
         let press = after(ControlVerb::Press, Failure::Unfinished);
         assert_eq!(press.unwrap(), ActOutcome::Sent);
         let fill = after(ControlVerb::Fill, Failure::Unfinished).unwrap_err();
-        assert!(fill.to_string().contains("unknown"));
+        assert!(matches!(fill, PlatformError::ResultUnknown(_)));
         let none = after(ControlVerb::Press, Failure::TimedOut).unwrap_err();
         assert!(none.to_string().contains("nothing was done"));
     }

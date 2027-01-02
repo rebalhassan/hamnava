@@ -219,7 +219,7 @@ mod native {
     use crate::controls::open_window;
     use crate::frame::Frame;
     use crate::main_thread;
-    use crate::undone::Undone;
+    use crate::undone::{sent, unknown, Undone};
     use crate::volume;
     use crate::windows_list::{ax_window, on_screen, Window};
 
@@ -277,7 +277,8 @@ mod native {
                 autoreleasepool(|_| run(command, window_id.as_deref()))
             })
             .await
-            .map_err(|_| unavailable("the system command failed"))?
+            // It ended in the middle of its work.
+            .map_err(|_| unknown("the system command failed"))?
         }
     }
 
@@ -401,11 +402,7 @@ mod native {
         if settled(|| flag(window, "AXMinimized") == Some(true)) {
             return Ok(ActOutcome::Confirmed);
         }
-        match asked {
-            Ok(()) => Ok(ActOutcome::Sent),
-            Err(undone) if undone.may_have_run() => Ok(ActOutcome::Sent),
-            Err(undone) => Err(undone.error()),
-        }
+        sent(asked)
     }
 
     /// Moves and resizes the window as far as its app allows. A window of fixed
