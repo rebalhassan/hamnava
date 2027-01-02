@@ -80,6 +80,22 @@ fn goes_to(at: Option<i32>, windows: &[i32], app: i32) -> bool {
     at.is_some_and(|at| at == app || (!windows.contains(&at) && windows.first() == Some(&app)))
 }
 
+/// Whether another process of Hamnava gets the click, from the processes of the
+/// windows at the point and all those of Hamnava's program. Whether their
+/// windows let clicks through is only known there, so macOS is asked who gets
+/// it, and only when one is at the point.
+fn twin_takes(
+    windows: &[i32],
+    twins: &HashSet<i32>,
+    ask: impl FnOnce() -> Result<Option<i32>, PlatformError>,
+) -> Result<bool, PlatformError> {
+    if !windows.iter().any(|window| twins.contains(window)) {
+        return Ok(false);
+    }
+    let at = ask()?;
+    Ok(twins.iter().any(|twin| goes_to(at, windows, *twin)))
+}
+
 #[cfg(target_os = "macos")]
 pub(super) use native::{hamnava_takes_click, takes_click};
 
@@ -93,11 +109,11 @@ mod native {
     use objc2_app_kit::NSApplication;
 
     use super::super::read::{check_process, open_window, unavailable};
-    use super::{goes_to, place, plan, Plan, Spot};
+    use super::{goes_to, place, plan, twin_takes, Plan, Spot};
     use crate::ax::{require_permission, within, Element};
     use crate::geometry::displays;
     use crate::main_thread;
-    use crate::windows_list::all_on_screen;
+    use crate::windows_list::{all_on_screen, Window};
 
     /// Far longer than macOS needs to answer.
     const WAIT: Duration = Duration::from_millis(500);
@@ -133,9 +149,9 @@ mod native {
     }
 
     /// Who is at a point, as far as the window list tells.
-    fn plan_at(point: (f64, f64)) -> Result<Plan, PlatformError> {
+    fn plan_at(windows: Vec<Window>, point: (f64, f64)) -> Plan {
         let own = i32::try_from(std::process::id()).unwrap_or_default();
-        let spots: Vec<_> = all_on_screen()?
+        let spots: Vec<_> = windows
             .into_iter()
             .map(|window| Spot {
                 pid: window.pid,
@@ -143,18 +159,37 @@ mod native {
                 frame: window.frame,
             })
             .collect();
-        Ok(plan(&spots, point, own, || {
+        plan(&spots, point, own, || {
             main_thread::ask(OWN_WAIT, click_through)
-        }))
+        })
+    }
+
+    /// The process macOS finds at a point.
+    fn process_at((x, y): (f64, f64)) -> Result<Option<i32>, PlatformError> {
+        let found = Element::system_wide(within(WAIT))?.at(x, y)?;
+        found.map(|element| element.pid()).transpose()
+    }
+
+    /// The processes of other Hamnavas, known by the name of their program.
+    fn twins(windows: &[Window]) -> Result<HashSet<i32>, PlatformError> {
+        let program = std::env::current_exe().map_err(|_| unavailable(UNCHECKED))?;
+        let name = program.file_stem().unwrap_or_default().to_string_lossy();
+        Ok(windows
+            .iter()
+            .filter(|window| window.app.eq_ignore_ascii_case(&name))
+            .map(|window| window.pid)
+            .collect())
     }
 
     fn look_for_own(x: i32, y: i32) -> Result<bool, PlatformError> {
         let Some(point) = place(&displays()?, x, y)? else {
             return Ok(false);
         };
-        match plan_at(point)? {
+        let windows = all_on_screen()?;
+        let twins = twins(&windows)?;
+        match plan_at(windows, point) {
             Plan::Ours => Ok(true),
-            Plan::Ask(_) => Ok(false),
+            Plan::Ask(processes) => twin_takes(&processes, &twins, || process_at(point)),
             Plan::Unknown => Err(unavailable(UNCHECKED)),
         }
     }
@@ -165,12 +200,11 @@ mod native {
         let Some(point) = place(&displays()?, x, y)? else {
             return Ok(false);
         };
-        match plan_at(point)? {
+        match plan_at(all_on_screen()?, point) {
             Plan::Ours => Ok(false),
             Plan::Unknown => Err(unavailable(UNCHECKED)),
             Plan::Ask(processes) => {
-                let found = Element::system_wide(within(WAIT))?.at(point.0, point.1)?;
-                let at = found.map(|element| element.pid()).transpose()?;
+                let at = process_at(point)?;
                 let goes = goes_to(at, &processes, pid);
                 // A helper can draw a system prompt inside the app's window.
                 if let Some(helper) = at.filter(|at| goes && *at != pid) {
@@ -218,6 +252,23 @@ mod tests {
         assert!(!goes_to(Some(HELPER), &[OTHER, APP], APP));
         assert!(!goes_to(Some(HELPER), &[HELPER, APP], APP));
         assert!(!goes_to(Some(HELPER), &[], APP));
+    }
+
+    #[test]
+    fn a_second_hamnava_counts_when_it_would_get_the_click() {
+        const TWIN: i32 = 5;
+        let twins = HashSet::from([TWIN]);
+        let windows = [TWIN, APP];
+        assert!(twin_takes(&windows, &twins, || Ok(Some(TWIN))).unwrap());
+        // What it shows is drawn by a helper, as in any web view.
+        assert!(twin_takes(&windows, &twins, || Ok(Some(HELPER))).unwrap());
+        // Its overlay lets the click through.
+        assert!(!twin_takes(&windows, &twins, || Ok(Some(APP))).unwrap());
+        assert!(!twin_takes(&windows, &twins, || Ok(None)).unwrap());
+        let silent = || Err(PlatformError::Unavailable("no answer".into()));
+        assert!(twin_takes(&windows, &twins, silent).is_err());
+        // Nothing is asked without one there.
+        assert!(!twin_takes(&[APP], &twins, || unreachable!()).unwrap());
     }
 
     fn window(pid: i32, number: u32, x: f64) -> Spot {
