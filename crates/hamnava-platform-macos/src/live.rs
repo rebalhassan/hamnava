@@ -11,7 +11,7 @@ use objc2::rc::Retained;
 use objc2_app_kit::NSRunningApplication;
 use objc2_foundation::NSString;
 
-use crate::ax::{within, Element};
+use crate::ax::{frontmost, within, Element};
 use crate::frame::Frame;
 use crate::windows_list::{all_anywhere, all_on_screen, ax_window, on_screen, Window};
 
@@ -392,7 +392,8 @@ function run(args) {
     const height = $.NSScreen.screens.objectAtIndex(0).frame.size.height;
     window.setFrameTopLeftPoint($.NSMakePoint(Number(x), height - Number(y)));
     window.makeKeyAndOrderFront(null);
-    if (more === 'bare') window.makeFirstResponder(null);
+    // Not null, which becomes an object here.
+    if (more === 'bare') window.makeFirstResponder($());
     app.activateIgnoringOtherApps(true);
     app.run;
 }
@@ -430,10 +431,81 @@ impl Chrome {
         Some(Self { child, profile })
     }
 
+    fn pid(&self) -> i32 {
+        i32::try_from(self.child.id()).unwrap()
+    }
+
     /// Its window, once it is on the screen.
     pub fn window(&self) -> Option<Window> {
-        let pid = i32::try_from(self.child.id()).ok()?;
+        let pid = self.pid();
         wait(|| on_screen().ok()?.into_iter().find(|one| one.pid == pid))
+    }
+
+    /// Prints its windows, and what has the front. The titles are those of a profile
+    /// of this test; of other programs only a name is told, and only on GitHub's Mac.
+    pub fn report(&self, what: &str) {
+        let pid = self.pid();
+        println!("-- {what}");
+        let named = std::env::var_os("GITHUB_ACTIONS").is_some();
+        for window in all_on_screen().unwrap_or_default() {
+            let Window { number, layer, .. } = window;
+            if window.pid == pid {
+                println!(
+                    "list: Chrome {number}, layer {layer}, {:?}, {:?}",
+                    window.title, window.frame
+                );
+            } else if layer == 0 {
+                let app = if named {
+                    window.app.as_str()
+                } else {
+                    "another"
+                };
+                println!("list: {app} {number}");
+            }
+        }
+        let deadline = within(Duration::from_secs(3));
+        println!(
+            "system: Chrome has the focus: {:?}, macOS calls it active: {:?}",
+            frontmost(deadline).map(|front| front.map(|(front, _)| front == pid)),
+            NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+                .map(|app| app.isActive())
+        );
+        let Ok(app) = Element::application(pid, deadline) else {
+            println!("no element for Chrome");
+            return;
+        };
+        let describe = |window: &Element| {
+            (
+                window.text(kAXTitleAttribute),
+                window.text("AXSubrole"),
+                window.frame(),
+            )
+        };
+        for name in ["AXFocusedWindow", "AXMainWindow"] {
+            let window = app.element(name);
+            println!("{name}: {:?}", window.map(|one| one.as_ref().map(describe)));
+        }
+        let windows = app.elements(kAXWindowsAttribute);
+        println!(
+            "AXWindows: {:?}",
+            windows.map(|all| all.iter().map(describe).collect::<Vec<_>>())
+        );
+    }
+
+    /// Asks for the front in each way on its own, and prints the answers.
+    pub fn ask_for_front(&self, number: u32) {
+        let (pid, deadline) = (self.pid(), within(Duration::from_secs(3)));
+        let windows = on_screen().unwrap_or_default();
+        let app = Element::application(pid, deadline).unwrap();
+        match ax_window(&windows, pid, number, deadline) {
+            Ok(window) => println!(
+                "AXMain: {:?}, AXRaise: {:?}",
+                window.set_bool("AXMain", true),
+                window.perform("AXRaise")
+            ),
+            Err(error) => println!("its window: {error}"),
+        }
+        println!("AXFrontmost: {:?}", app.set_bool("AXFrontmost", true));
     }
 }
 

@@ -1,5 +1,6 @@
 //! Reads real apps. Ignored, because they need a Mac with both permissions.
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 use hamnava_platform::worker::Caller;
 use hamnava_platform::{
@@ -112,16 +113,74 @@ async fn live_ci_chrome_is_found_before_it_is_woken() {
         return;
     };
     let window = chrome.window().expect("Chrome opened no window");
-    in_front("Chrome before the first read", &window).await;
+    chrome.report("as soon as a window is there");
+    focus_chrome(&chrome, "at once").await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    chrome.report("four seconds later");
+    focus_chrome(&chrome, "later").await;
+    let form = Form::open();
+    chrome.report("with another program in front");
+    println!(
+        "the other program: {:?}",
+        MacWindowManager.focus(&form.id()).await
+    );
+    if focus_chrome(&chrome, "from another program")
+        .await
+        .is_none()
+    {
+        chrome.ask_for_front(window.number);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        chrome.report("after each request on its own");
+    }
+    let window = chrome.window().expect("Chrome closed its window");
     let controls = MacControls::new();
-    let read = controls.read(&window.id()).await.unwrap();
-    report("Chrome", &read);
-    let page = read
-        .nodes
-        .iter()
-        .any(|node| node.role == ControlRole::Document);
-    println!("a page was read: {page}");
-    in_front("Chrome after it", &window).await;
+    let mut pages = Vec::new();
+    for what in ["first read", "second read", "third read"] {
+        match controls.read(&window.id()).await {
+            Ok(read) => {
+                report(what, &read);
+                let count = |role| read.nodes.iter().filter(|node| node.role == role).count();
+                let (page, buttons) = (count(ControlRole::Document), count(ControlRole::Button));
+                println!("{what}: {page} pages, {buttons} buttons");
+                pages.push(page);
+            }
+            Err(error) => println!("{what}: {error}"),
+        }
+    }
+    let front = focus_chrome(&chrome, "after the reads").await;
+    assert!(front == Some(window.id()), "Chrome was not found in front");
+    assert!(pages.len() == 3 && pages.iter().all(|page| *page > 0));
+}
+
+/// Brings Chrome's window to the front and prints how that went and what the look
+/// before every step says then. Gives the window that it names.
+async fn focus_chrome(chrome: &Chrome, what: &str) -> Option<String> {
+    let id = chrome.window()?.id();
+    let started = Instant::now();
+    let focused = MacWindowManager.focus(&id).await;
+    println!(
+        "focus {what}: {focused:?} in {} ms",
+        started.elapsed().as_millis()
+    );
+    println!(
+        "foreground: it is this window: {:?}",
+        MacWindowManager
+            .foreground()
+            .await
+            .map(|front| front.map(|front| front == id))
+    );
+    let seen = crate::input_safety::snapshot().await.unwrap();
+    println!(
+        "inspect: {:?}, a field: {}, this window: {}, Hamnava: {}",
+        seen.sensitivity,
+        !seen.focus_id.is_empty(),
+        seen.window_id.as_ref() == Some(&id),
+        seen.own_window_focused
+    );
+    if focused.is_err() {
+        chrome.report(what);
+    }
+    focused.ok().and(seen.window_id)
 }
 
 #[tokio::test]
