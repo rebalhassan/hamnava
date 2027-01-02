@@ -25,10 +25,12 @@ The main risk, and one no current model fully resists.
   earlier reply, a worker's orders or its report, asks first.
 - Typing into a password prompt or a system permission window is refused, and so
   is using any control there. The value of a password field is never read.
-- Common password managers, Keychain Access and the privacy pages of the Mac's
-  System Settings are neither read nor used. They are recognised by the names of
-  the program and the window. For the Mac's own programs these are the English
-  names, so the rule can miss them on a Mac in another language.
+- The controls of common password managers, Keychain Access and the privacy pages
+  of the Mac's System Settings are not read or used, and nothing is clicked or
+  typed there. A screenshot can still show such a window, or a password or
+  permission prompt. The windows are recognised by the names of the program and the
+  window. For the Mac's own programs these are the English names, so the rule can
+  miss them on a Mac in another language.
 - Text from tools and background workers is marked as data in the prompt. This
   lowers the risk; it does not remove it.
 - Facts that read like instructions are not saved to memory.
