@@ -17,6 +17,15 @@ fn goes_to(at: Option<u32>, app: u32, own: u32) -> bool {
     app != 0 && app != own && at == Some(app)
 }
 
+/// Whether the app at the point is Hamnava. Nothing at the point is not.
+fn is_own(at: Option<u32>, own: u32) -> Result<bool, PlatformError> {
+    match at {
+        // It closed meanwhile, or Windows did not name its process.
+        Some(0) => Err(unavailable("the window at that point is not known")),
+        at => Ok(at == Some(own)),
+    }
+}
+
 /// The process of the top-level window that a click here would reach. Measured
 /// on Windows 11 with windows of other processes:
 /// - A click-through window (`WS_EX_TRANSPARENT` with `WS_EX_LAYERED`, as
@@ -36,15 +45,25 @@ pub(super) async fn takes_click(window_id: &str, x: i32, y: i32) -> Result<bool,
     let window = window_id
         .parse::<usize>()
         .map_err(|_| unavailable("invalid window identifier"))?;
-    // Not on the controls thread, which an app can keep busy.
-    let look = tokio::task::spawn_blocking(move || {
+    look(move || {
         let app = process_of(window as RawWindow);
         if app == 0 {
             return Err(unavailable("the window is gone"));
         }
         Ok(goes_to(process_at(x, y), app, std::process::id()))
-    });
-    match tokio::time::timeout(WAIT, look).await {
+    })
+    .await
+}
+
+pub(super) async fn hamnava_takes_click(x: i32, y: i32) -> Result<bool, PlatformError> {
+    look(move || is_own(process_at(x, y), std::process::id())).await
+}
+
+/// Not on the controls thread, which an app can keep busy.
+async fn look(
+    ask: impl FnOnce() -> Result<bool, PlatformError> + Send + 'static,
+) -> Result<bool, PlatformError> {
+    match tokio::time::timeout(WAIT, tokio::task::spawn_blocking(ask)).await {
         Ok(Ok(result)) => result,
         _ => Err(unavailable("Windows did not say where a click would go")),
     }
@@ -79,6 +98,21 @@ mod tests {
     fn hamnavas_own_windows_never_count() {
         assert!(!goes_to(Some(1), 2, 1));
         assert!(!goes_to(Some(1), 1, 1));
+    }
+
+    #[test]
+    fn only_hamnavas_own_window_is_its_own() {
+        let (own, other) = (1, 2);
+        assert!(is_own(Some(own), own).unwrap());
+        assert!(!is_own(Some(other), own).unwrap());
+        assert!(!is_own(None, own).unwrap());
+        assert!(is_own(Some(0), own).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_point_on_no_window_is_not_hamnavas() {
+        let source = WindowsControls::new();
+        assert!(!source.hamnava_takes_click(-30_000, -30_000).await.unwrap());
     }
 
     #[tokio::test]

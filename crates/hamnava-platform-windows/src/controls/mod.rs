@@ -107,6 +107,9 @@ impl ControlSource for WindowsControls {
     async fn takes_click(&self, window_id: &str, x: i32, y: i32) -> Result<bool, PlatformError> {
         point::takes_click(window_id, x, y).await
     }
+    async fn hamnava_takes_click(&self, x: i32, y: i32) -> Result<bool, PlatformError> {
+        point::hamnava_takes_click(x, y).await
+    }
 }
 
 #[cfg(test)]

@@ -81,7 +81,7 @@ fn goes_to(at: Option<i32>, windows: &[i32], app: i32) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) use native::takes_click;
+pub(super) use native::{hamnava_takes_click, takes_click};
 
 #[cfg(target_os = "macos")]
 mod native {
@@ -104,26 +104,36 @@ mod native {
     /// Short, so that macOS is asked right after Hamnava's windows were checked.
     const OWN_WAIT: Duration = Duration::from_millis(200);
 
+    const UNCHECKED: &str = "Hamnava could not check its own windows";
+
     pub(in super::super) async fn takes_click(
         window_id: &str,
         x: i32,
         y: i32,
     ) -> Result<bool, PlatformError> {
         let id = window_id.to_owned();
-        // Not on the controls thread, which an app can keep busy.
-        let look = tokio::task::spawn_blocking(move || look(&id, x, y));
-        match tokio::time::timeout(WAIT, look).await {
+        in_time(move || look(&id, x, y)).await
+    }
+
+    pub(in super::super) async fn hamnava_takes_click(
+        x: i32,
+        y: i32,
+    ) -> Result<bool, PlatformError> {
+        in_time(move || look_for_own(x, y)).await
+    }
+
+    /// Not on the controls thread, which an app can keep busy.
+    async fn in_time(
+        ask: impl FnOnce() -> Result<bool, PlatformError> + Send + 'static,
+    ) -> Result<bool, PlatformError> {
+        match tokio::time::timeout(WAIT, tokio::task::spawn_blocking(ask)).await {
             Ok(Ok(result)) => result,
             _ => Err(unavailable("macOS did not say where a click would go")),
         }
     }
 
-    fn look(id: &str, x: i32, y: i32) -> Result<bool, PlatformError> {
-        require_permission()?;
-        let pid = open_window(id)?.pid;
-        let Some(point) = place(&displays()?, x, y)? else {
-            return Ok(false);
-        };
+    /// Who is at a point, as far as the window list tells.
+    fn plan_at(point: (f64, f64)) -> Result<Plan, PlatformError> {
         let own = i32::try_from(std::process::id()).unwrap_or_default();
         let spots: Vec<_> = all_on_screen()?
             .into_iter()
@@ -133,11 +143,31 @@ mod native {
                 frame: window.frame,
             })
             .collect();
-        match plan(&spots, point, own, || {
+        Ok(plan(&spots, point, own, || {
             main_thread::ask(OWN_WAIT, click_through)
-        }) {
+        }))
+    }
+
+    fn look_for_own(x: i32, y: i32) -> Result<bool, PlatformError> {
+        let Some(point) = place(&displays()?, x, y)? else {
+            return Ok(false);
+        };
+        match plan_at(point)? {
+            Plan::Ours => Ok(true),
+            Plan::Ask(_) => Ok(false),
+            Plan::Unknown => Err(unavailable(UNCHECKED)),
+        }
+    }
+
+    fn look(id: &str, x: i32, y: i32) -> Result<bool, PlatformError> {
+        require_permission()?;
+        let pid = open_window(id)?.pid;
+        let Some(point) = place(&displays()?, x, y)? else {
+            return Ok(false);
+        };
+        match plan_at(point)? {
             Plan::Ours => Ok(false),
-            Plan::Unknown => Err(unavailable("Hamnava could not check its own windows")),
+            Plan::Unknown => Err(unavailable(UNCHECKED)),
             Plan::Ask(processes) => {
                 let found = Element::system_wide(within(WAIT))?.at(point.0, point.1)?;
                 let at = found.map(|element| element.pid()).transpose()?;
