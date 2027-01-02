@@ -39,7 +39,7 @@ The built-in tools cover capture, [app controls](#using-apps-through-their-contr
 - `remember`/`recall` use encrypted memory and respect the memory setting.
 - Windows config is under `%APPDATA%/hamnava`, data under `%LOCALAPPDATA%/hamnava`. Linux uses XDG config/data locations, falling back to `~/.config/hamnava` and `~/.local/share/hamnava`. Environment values are never stored in these config files.
 
-Agent runs deliver the model's final plain-text answer or `done` summary to chat. Stopped runs and failures show an explanation and release the busy state; question answers and MCP results reach subsequent model turns as tool data. On Windows and macOS the agent works from the text of an app's controls, so most steps need only tool-call support. A screenshot is taken when the agent asks for one with `observe`, when a window's controls cannot be read, or when a target was not found. Using a screenshot needs a model that accepts images.
+Agent runs deliver the model's final plain-text answer or `done` summary to chat. Stopped runs and failures show an explanation and release the busy state; question answers and MCP results reach subsequent model turns as tool data. On Windows and macOS the agent works from the text of an app's controls, so most steps need only tool-call support. A screenshot is taken when the agent asks for one with `observe`, when a window's controls cannot be read, when it has fewer than five usable controls outside its menu bar, or when a target was not found. Using a screenshot needs a model that accepts images.
 
 ### Using apps through their controls
 

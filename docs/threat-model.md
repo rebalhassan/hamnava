@@ -153,3 +153,6 @@ fields, lists and menus. [How it works](agent-and-mcp.md#using-apps-through-thei
    the result, and the agent may misjudge it.
 7. Hamnava relies on apps to mark their password fields. A field that an app
    reports as an ordinary one is read like any other.
+8. The rules for permission prompts and password managers look at the window in
+   front. If one is visible without being in front, a click by position, or on a
+   target found in a screenshot, can still land on it.
