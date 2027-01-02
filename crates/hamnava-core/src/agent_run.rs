@@ -3200,12 +3200,22 @@ mod tests {
         inspections: Arc<std::sync::atomic::AtomicUsize>,
         focus_epoch: Arc<Mutex<i32>>,
     }
+    impl FocusDesktop {
+        fn permission(&self) -> Result<(), PlatformError> {
+            let fake = self.options.controls.as_ref();
+            if fake.is_some_and(|fake| fake.no_permission) {
+                return Err(PlatformError::PermissionDenied("Accessibility".into()));
+            }
+            Ok(())
+        }
+    }
     #[async_trait]
     impl hamnava_platform::WindowManager for FocusDesktop {
         async fn input_safety(
             &self,
         ) -> Result<hamnava_platform::InputSafetySnapshot, PlatformError> {
             use hamnava_platform::{ForegroundWindowInfo, InputSafetySnapshot, InputSensitivity};
+            self.permission()?;
             if self.options.slow_inspection {
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
@@ -3248,6 +3258,7 @@ mod tests {
             })
         }
         async fn foreground(&self) -> Result<Option<String>, PlatformError> {
+            self.permission()?;
             let foreground = self.foreground.lock().unwrap().clone();
             if let Some(fake) = &self.options.controls {
                 fake.looked(&self.foreground);

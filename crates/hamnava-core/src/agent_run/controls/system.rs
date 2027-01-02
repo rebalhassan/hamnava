@@ -1,6 +1,6 @@
 //! Runs the fixed system commands.
 use hamnava_agent::ToolCall;
-use hamnava_platform::{ActOutcome, SystemCommand};
+use hamnava_platform::{ActOutcome, PlatformError, SystemCommand};
 
 use super::{super::Actuator, reason};
 
@@ -37,6 +37,9 @@ impl Actuator {
             Ok(ActOutcome::Sent) => "sent",
             Ok(ActOutcome::Unsupported) => {
                 return Err("This command does not work here. Nothing was done.".into())
+            }
+            Err(error @ PlatformError::PermissionDenied(_)) => {
+                return Err(format!("{}. Nothing was done.", reason(&error)))
             }
             // A window can have been restored before the rest was refused.
             Err(error) => {

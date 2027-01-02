@@ -38,7 +38,7 @@ use self::{
     text::{is_line, pick_line},
 };
 use crate::{
-    agent_safety::{FrontWindow, LiveSafety},
+    agent_safety::{missing_permission, FrontWindow, LiveSafety},
     control_map::{Control, ControlId, ControlMap, Diff},
 };
 
@@ -451,7 +451,9 @@ impl Controls {
     ) -> Result<ActOutcome, String> {
         let result = self.source.act(&aim.target(), verb, text).await;
         result.map_err(|error| match &error {
-            PlatformError::Unavailable(reason) => format!("{reason}. Nothing was done."),
+            PlatformError::Unavailable(_) | PlatformError::PermissionDenied(_) => {
+                format!("{}. Nothing was done.", reason(&error))
+            }
             error => format!(
                 "{}. It may have worked: look at the window before you do it again.",
                 reason(error)
@@ -625,8 +627,8 @@ fn reason(error: &PlatformError) -> String {
     match error {
         PlatformError::Unavailable(reason)
         | PlatformError::ResultUnknown(reason)
-        | PlatformError::PermissionDenied(reason)
         | PlatformError::Portal(reason) => reason.clone(),
+        PlatformError::PermissionDenied(name) => missing_permission(name),
         PlatformError::Io(error) => error.to_string(),
     }
 }
