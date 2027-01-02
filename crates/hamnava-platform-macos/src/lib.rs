@@ -29,6 +29,8 @@ mod windows_list;
 // Not offered yet: `controls()` and `system()` still return `None`.
 #[allow(dead_code)]
 mod controls;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod session;
 #[allow(dead_code)]
 mod system;
 #[allow(dead_code)]

@@ -25,6 +25,7 @@ use crate::frame::Frame;
 use crate::geometry::displays;
 use crate::input_safety::secure_input_on;
 use crate::process::{self, started};
+use crate::session::require_session;
 use crate::windows_list::{all_anywhere, all_on_screen, ax_window, on_screen, parse_id, Window};
 
 /// The longest one read of a window may take, the menu bar not included.
@@ -241,9 +242,10 @@ pub(super) fn check_process(pid: i32) -> Result<(), PlatformError> {
         .map_or(Ok(()), |why| Err(unavailable(why)))
 }
 
-/// The window with this id, if it is on the screen and Hamnava may use it. Every
+/// The window with this id, if the user can see it and Hamnava may use it. Every
 /// way to a window goes through here.
 pub fn open_window(id: &str) -> Result<Window, PlatformError> {
+    require_session()?;
     let (pid, number) = parse_id(id).ok_or_else(|| unavailable("invalid window identifier"))?;
     check_process(pid)?;
     all_on_screen()?

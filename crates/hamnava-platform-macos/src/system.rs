@@ -219,6 +219,7 @@ mod native {
     use crate::controls::open_window;
     use crate::frame::Frame;
     use crate::main_thread;
+    use crate::session::require_session;
     use crate::undone::{sent, unknown, Undone};
     use crate::volume;
     use crate::windows_list::{ax_window, on_screen, Window};
@@ -287,12 +288,16 @@ mod native {
     ) -> Result<ActOutcome, PlatformError> {
         sound_result(
             SOUND
-                .run(SOUND_TIME, move |(), caller| change(caller))
+                .run(SOUND_TIME, move |(), caller| {
+                    require_session()?;
+                    change(caller)
+                })
                 .await,
         )
     }
 
     fn run(command: SystemCommand, window_id: Option<&str>) -> Result<ActOutcome, PlatformError> {
+        require_session()?;
         match command {
             SystemCommand::OpenSettings(page) => open_settings(page),
             SystemCommand::SetVolume(_) | SystemCommand::Mute | SystemCommand::Unmute => {
