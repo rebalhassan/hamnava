@@ -155,7 +155,11 @@ pub fn is_still(part: &Control, window: &[Control], nodes: &[ControlNode]) -> bo
         let node = window.get(*at).map(|control| &control.node);
         node.is_some_and(|node| is_list(node.role))
     };
-    if old.is_loose(at) || (around.iter().any(in_table) && new.is_entry.contains(&true)) {
+    let old_range = old.range(at);
+    let has_rows = new.is_entry.contains(&true)
+        || (0..window.len())
+            .any(|inner| inner != at && old.is_entry(inner) && old.is_in(inner, &old_range));
+    if old.is_loose(at) || (around.iter().any(in_table) && has_rows) {
         return false;
     }
     // A control may have come from elsewhere in the window, or one that now has
@@ -578,6 +582,16 @@ impl<'src> Tree<'src> {
         is_in_table
             && !self.is_cell(at)
             && !inner.is_some_and(|inner| inner.iter().any(|at| self.is_cell(*at)))
+    }
+
+    /// Whether this is a box of rows in a table with no row in it. It looks
+    /// like a row without cells.
+    fn is_empty_box(&self, at: usize) -> bool {
+        let role = |at: usize| self.nodes.get(at).map(|node| node.role);
+        matches!(role(at), Some(ControlRole::Group | ControlRole::Pane))
+            && self.name(at).is_none()
+            && self.inner.get(at).is_some_and(Vec::is_empty)
+            && self.outer(at).and_then(role) == Some(ControlRole::Table)
     }
 
     fn contents(&self, at: usize) -> Option<Contents> {
@@ -1031,7 +1045,9 @@ fn other_rows(new: &Tree<'_>, old: &Tree<'_>, partner: &[Option<usize>]) -> Vec<
     let in_table = sums_inside(new, |at| changed.get(at).is_some_and(Option::is_some));
     let rows = |tree: &Tree<'_>| {
         sums_inside(tree, |at| {
-            tree.is_entry(at) && !tree.outer(at).is_some_and(|outer| tree.is_entry(outer))
+            (tree.is_entry(at)
+                && !tree.is_empty_box(at)
+                && !tree.outer(at).is_some_and(|outer| tree.is_entry(outer)))
                 || tree.nodes.get(at).map(|node| node.role) == Some(ControlRole::TreeItem)
         })
     };
@@ -3344,5 +3360,45 @@ mod tests {
         let new = rows_of(&map);
         assert!(new[0].iter().all(|id| !old[0].contains(id)));
         assert_eq!(new[1], old[1]);
+    }
+
+    #[test]
+    fn an_empty_box_of_a_table_is_no_row() {
+        let read = |who: [Option<&str>; 2]| {
+            let mut nodes = vec![
+                node(1, None, ControlRole::Window, "App"),
+                node(2, Some(0), ControlRole::Table, "People"),
+            ];
+            for (place, who) in (1..).zip(who) {
+                let at = nodes.len();
+                nodes.push(node(place * 10, Some(1), ControlRole::Group, ""));
+                if let Some(who) = who {
+                    let name = format!("Row {place}");
+                    nodes.push(node(place * 10 + 1, Some(at), ControlRole::ListItem, &name));
+                    let mut field = node(place * 10 + 2, Some(at + 1), ControlRole::Edit, "Name");
+                    field.value = Some(who.to_owned());
+                    nodes.push(field);
+                }
+            }
+            window("1", nodes)
+        };
+        // A row goes or comes in the first box, and the other one is replaced.
+        for (before, after, row) in [
+            ([Some("Anna"), Some("Ben")], [None, Some("Dora")], id(7)),
+            ([None, Some("Ben")], [Some("Anna"), Some("Dora")], id(5)),
+        ] {
+            for whole in [true, false] {
+                let mut map = ControlMap::new();
+                map.apply(read(before));
+                assert_eq!(map.get(row).unwrap().node.name, "Row 2");
+                if !whole {
+                    // The box alone does not show the other rows.
+                    let now = window("1", part(&read(after).nodes, 2));
+                    assert_eq!(map.apply_part(id(3), now), Diff::default());
+                }
+                map.apply(read(after));
+                assert!(map.get(row).is_none(), "{before:?} {whole}");
+            }
+        }
     }
 }
