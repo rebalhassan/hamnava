@@ -1002,7 +1002,9 @@ fn partners(
 /// - Nobody can type into a field without a Fill verb, so a changed value there
 ///   makes the row new.
 /// - A changed value in another field was typed if it is the only one in the
-///   whole table and there are as many rows as before.
+///   whole table and there are as many rows as before. A field that the system
+///   now knows as another one was not typed into, unless the whole table was
+///   built again.
 ///
 /// In a table without rows each cell is on its own, and everything next to the
 /// cells is new as soon as one of them is.
@@ -1042,7 +1044,16 @@ fn other_rows(new: &Tree<'_>, old: &Tree<'_>, partner: &[Option<usize>]) -> Vec<
             around.1 |= own.1;
         }
     }
-    let in_table = sums_inside(new, |at| changed.get(at).is_some_and(Option::is_some));
+    let is_changed = |at: usize| changed.get(at).is_some_and(Option::is_some);
+    let in_table = sums_inside(new, is_changed);
+    let same_key = |at: usize| {
+        let before = old.nodes.get(partner.get(at).copied().flatten()?)?;
+        let (now, before) = (&new.nodes.get(at)?.key, &before.key);
+        (proves_identity(now) && proves_identity(before)).then_some(now == before)
+    };
+    let is_replaced = |at: usize| is_changed(at) && same_key(at) == Some(false);
+    let replaced = sums_inside(new, is_replaced);
+    let kept = sums_inside(new, |at| new.is_entry(at) && same_key(at) == Some(true));
     let rows = |tree: &Tree<'_>| {
         sums_inside(tree, |at| {
             (tree.is_entry(at)
@@ -1071,7 +1082,10 @@ fn other_rows(new: &Tree<'_>, old: &Tree<'_>, partner: &[Option<usize>]) -> Vec<
             let only_one = around.and_then(|around| in_table.get(around)) == Some(&1);
             let before = before.and_then(|before| rows_before.get(before));
             let now = around.and_then(|around| rows_now.get(around));
-            count == 1 && !is_fixed && only_one && now == before
+            let is_rebuilt = around.and_then(|around| kept.get(around)) == Some(&0);
+            let is_replaced = is_replaced(at) || replaced.get(at).is_some_and(|count| *count > 0);
+            let is_same_field = is_rebuilt || !is_replaced;
+            count == 1 && !is_fixed && only_one && now == before && is_same_field
         };
         // A field that is an entry of a list is known by its name.
         let is_new = new.is_entry(at) && !is_field && count > 0 && !is_typed();
@@ -3400,5 +3414,94 @@ mod tests {
                 assert!(map.get(row).is_none(), "{before:?} {whole}");
             }
         }
+    }
+
+    /// A real `DataGridView` with one text column and one of buttons. A person
+    /// has the same number as long as the row exists.
+    fn winforms_grid(people: &[(i32, &str)]) -> hamnava_platform::WindowControls {
+        use hamnava_platform::ControlVerb::{Fill, Focus, Press};
+        let mut nodes = vec![
+            node(1, None, ControlRole::Window, "App"),
+            node(2, Some(0), ControlRole::Table, "Grid"),
+        ];
+        let mut add = |key, outer, role, name: &str, value: Option<&str>, verbs: &[_]| {
+            let mut control = node(key, Some(outer), role, name);
+            control.value = value.map(str::to_owned);
+            control.verbs = verbs.to_vec();
+            nodes.push(control);
+            nodes.len() - 1
+        };
+        let top = add(3, 1, ControlRole::Other, "Top Row", None, &[]);
+        let corner = "Top Left Header Cell";
+        add(4, top, ControlRole::Group, corner, None, &[Press]);
+        add(5, top, ControlRole::Group, "Name", None, &[Press, Fill]);
+        add(6, top, ControlRole::Group, "Delete", None, &[Fill]);
+        for (at, (person, who)) in people.iter().enumerate() {
+            let key = 100 + person * 10;
+            let name = format!("Row {at}");
+            let row = add(key, 1, ControlRole::Other, &name, None, &[]);
+            add(key + 1, row, ControlRole::Group, &name, None, &[Press]);
+            for (column, text, value) in [(2, "Name", *who), (3, "Delete", "Delete")] {
+                let name = format!("{text} Row {at}");
+                let verbs = [Press, Fill, Focus];
+                let role = ControlRole::ListItem;
+                add(key + column, row, role, &name, Some(value), &verbs);
+            }
+        }
+        window("1", nodes)
+    }
+
+    #[test]
+    fn a_row_with_a_new_identity_was_not_typed_into() {
+        let (anna, ben, cleo, dora) = ((1, "Anna"), (2, "Ben"), (3, "Cleo"), (4, "Dora"));
+        let grids = [
+            vec![anna, ben, cleo],
+            vec![ben, cleo],
+            vec![anna, cleo],
+            vec![anna, dora, cleo],
+            vec![dora, anna, ben, cleo],
+            vec![cleo, ben, anna],
+            vec![anna],
+            vec![dora],
+        ];
+        for before in &grids {
+            for after in &grids {
+                for whole in [true, false] {
+                    let mut map = ControlMap::new();
+                    map.apply(winforms_grid(before));
+                    let old = rows_of(&map);
+                    let now = winforms_grid(after);
+                    if !whole {
+                        // Refused if a row has a new identity: that can be a
+                        // control from elsewhere. Then the window is read.
+                        map.apply_part(id(2), window("1", part(&now.nodes, 1)));
+                    }
+                    map.apply(now);
+                    let new = rows_of(&map);
+                    assert_eq!(new[0], old[0], "the headers");
+                    for (at, (ids, who)) in new[1..].iter().zip(after).enumerate() {
+                        for (then, who_before) in old[1..].iter().zip(before) {
+                            let moved = ids.iter().any(|id| then.contains(id));
+                            assert!(
+                                !moved || who == who_before,
+                                "{before:?} {after:?} {whole}: {who_before:?} is now {who:?}"
+                            );
+                        }
+                        if before.get(at) == Some(who) {
+                            assert_eq!(ids, &old[at + 1], "{before:?} {after:?} {whole}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn typing_into_a_row_of_a_real_data_grid_renumbers_nothing() {
+        let mut map = ControlMap::new();
+        map.apply(winforms_grid(&[(1, "Anna"), (2, "Ben")]));
+        let diff = map.apply(winforms_grid(&[(1, "Anne"), (2, "Ben")]));
+        assert!(diff.added.is_empty() && diff.removed.is_empty());
+        assert_eq!(diff.changed.len(), 1);
     }
 }
