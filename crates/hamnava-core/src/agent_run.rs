@@ -541,6 +541,18 @@ pub const fn policy_context() -> PolicyContext {
     }
 }
 
+/// Steps that change nothing and can take long. They can be broken off, and a
+/// plan made of them alone leaves the mouse to the user.
+const fn is_wait_or_read(call: &ToolCall) -> bool {
+    matches!(
+        call,
+        ToolCall::Wait { .. }
+            | ToolCall::WaitFor { .. }
+            | ToolCall::FindControl { .. }
+            | ToolCall::ShowPart { .. }
+    )
+}
+
 fn clicked_at(u: f64, v: f64, monitor: &str) -> String {
     format!("clicked at u={u:.3} v={v:.3} on monitor {monitor}")
 }
@@ -1856,7 +1868,10 @@ pub async fn drive(
         let Some(call) = call else { continue };
 
         // The model may have planned for seconds; check nothing moved meanwhile.
-        if !call.controls_computer() {
+        let only_looks = is_wait_or_read(&call);
+        if only_looks {
+            // It is watched below: whether its plan drives may not be known yet.
+        } else if !call.controls_computer() {
             rebaseline(pointer_monitor.as_deref());
         } else if let Some(reason) = interference(pointer_monitor.as_deref()).await {
             agent.record_outcome(Err(format!("not run: {reason}")))?;
@@ -1874,9 +1889,15 @@ pub async fn drive(
         let result = match crate::agent_tools::perform_tool(&toolbox, &call).await {
             Some(result) => result.map(|outcome| learn(&mut agent, outcome)),
             None => {
-                actuator
-                    .perform_approved(&call, keyboard_target, agent.known_urls())
-                    .await
+                let drives = agent.plan_drives();
+                let work = actuator.perform_approved(&call, keyboard_target, agent.known_urls());
+                if only_looks && drives {
+                    actuator.unless_taken(work).await
+                } else if only_looks {
+                    actuator.watched(work).await
+                } else {
+                    work.await
+                }
             }
         };
         // Never the text itself: only how much was typed, to spot truncation.
@@ -1933,8 +1954,15 @@ pub async fn drive(
             .ok()
             .and_then(|mut taken| taken.take());
         if let Some(reason) = taken {
-            agent.interrupt(&reason);
-            break;
+            if only_looks && !agent.plan_drives() {
+                // The rest of the plan may still be on its way.
+                agent.planned_ahead().await;
+            }
+            // The mouse is the user's in a plan that only waits and reads.
+            if !only_looks || agent.plan_drives() {
+                agent.interrupt(&reason);
+                break;
+            }
         }
         if matches!(call, ToolCall::Observe) {
             screen_changed = false;

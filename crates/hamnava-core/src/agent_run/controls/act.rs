@@ -339,11 +339,17 @@ impl Actuator {
 
     /// Does `work`, which can change something and so is never broken off.
     /// When the user takes the mouse meanwhile, whatever comes next is stopped.
-    pub(super) async fn watched<T>(&self, work: impl std::future::Future<Output = T>) -> T {
+    pub(in crate::agent_run) async fn watched<T>(
+        &self,
+        work: impl std::future::Future<Output = T>,
+    ) -> T {
         tokio::pin!(work);
         loop {
             tokio::select! {
-                done = &mut work => return done,
+                done = &mut work => {
+                    drop(self.check_mouse().await);
+                    return done;
+                }
                 // It is kept in `taken`, and the next check finds it there.
                 () = tokio::time::sleep(MOUSE_LOOK) => drop(self.check_mouse().await),
             }

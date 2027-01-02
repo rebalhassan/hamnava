@@ -550,6 +550,65 @@ async fn taking_the_mouse_during_an_action_that_works_stops_the_next_one() {
     assert_eq!(run.acts(), ["act:editor:Press:Save:None"]);
 }
 
+fn wait(ms: u32) -> (&'static str, serde_json::Value) {
+    ("wait", json!({"ms": ms}))
+}
+
+/// Runs the plans while the user takes the mouse, `after` the first `start`.
+async fn grabbed(
+    mut fake: FakeControls,
+    (start, after): (&str, u64),
+    plans: Vec<Vec<(&str, serde_json::Value)>>,
+) -> Run {
+    let hand = Arc::new(Mutex::new((10.0, 10.0)));
+    fake.hand = Some(Arc::clone(&hand));
+    let grab = async {
+        while fake.logged(start).is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(after)).await;
+        *hand.lock().unwrap() = (900.0, 900.0);
+    };
+    let run = run_batches(fake.clone(), FocusOptions::default(), "editor", plans);
+    let in_time = Duration::from_secs(60);
+    let both = async { tokio::join!(run, grab).0 };
+    tokio::time::timeout(in_time, both).await.unwrap()
+}
+
+#[tokio::test]
+async fn taking_the_mouse_during_a_wait_stops_a_plan_that_drives() {
+    // Both waits, after a press and as the first step of the plan.
+    for long in [wait(3_000), wait_for("Help", "gone", 3_000)] {
+        let later = vec![
+            use_control("Cancel", "press"),
+            long,
+            use_control("Save", "press"),
+        ];
+        let run = grabbed(FakeControls::of(app()), ("act:", 1_200), vec![later]).await;
+        assert_eq!(run.acts(), ["act:editor:Press:Cancel:None"]);
+    }
+    // The run may not know yet that a press follows.
+    let first = vec![
+        find("save"),
+        wait(1_500),
+        wait(10),
+        use_control("Save", "press"),
+    ];
+    let run = grabbed(FakeControls::of(app()), ("read:", 500), vec![first]).await;
+    assert_eq!(run.acts(), [] as [String; 0]);
+}
+
+#[tokio::test]
+async fn a_plan_that_only_waits_and_reads_leaves_the_mouse_to_the_user() {
+    let look = vec![find("save"), wait_for("Nowhere", "appears", 1_500)];
+    let rest = vec![find("save"), wait(1_500)];
+    for plan in [look, rest] {
+        let plans = vec![plan, vec![use_control("Save", "press")]];
+        let run = grabbed(FakeControls::of(app()), ("read:", 600), plans).await;
+        assert_eq!(run.acts(), ["act:editor:Press:Save:None"]);
+    }
+}
+
 #[tokio::test]
 async fn taking_the_mouse_stops_a_window_command() {
     // Also when the lookup is over before the mouse is looked at again.
