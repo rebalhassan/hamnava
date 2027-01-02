@@ -155,7 +155,11 @@ pub fn is_still(part: &Control, window: &[Control], nodes: &[ControlNode]) -> bo
         let node = window.get(*at).map(|control| &control.node);
         node.is_some_and(|node| is_list(node.role))
     };
-    if old.is_loose(at) || (around.iter().any(in_table) && new.is_entry.contains(&true)) {
+    let old_range = old.range(at);
+    let has_rows = new.is_entry.contains(&true)
+        || (0..window.len())
+            .any(|inner| inner != at && old.is_entry(inner) && old.is_in(inner, &old_range));
+    if old.is_loose(at) || (around.iter().any(in_table) && has_rows) {
         return false;
     }
     // A control may have come from elsewhere in the window, or one that now has
@@ -549,6 +553,8 @@ impl<'src> Tree<'src> {
                     | ControlRole::Link
                     | ControlRole::ListItem
                     | ControlRole::TreeItem
+                    // Cells of WPF have no role of their own.
+                    | ControlRole::Other
             )
         })
     }
@@ -575,9 +581,24 @@ impl<'src> Tree<'src> {
         let role = |at: usize| self.nodes.get(at).map(|node| node.role);
         let is_in_table = self.outer(at).and_then(role) == Some(ControlRole::Table);
         let inner = self.inner.get(at);
+        // A button that the app drew itself has no role and no value either.
+        let is_plain = role(at) == Some(ControlRole::Other)
+            && self.value(at).is_none()
+            && inner
+                .is_some_and(|inner| inner.iter().all(|at| role(*at) == Some(ControlRole::Text)));
         is_in_table
-            && !self.is_cell(at)
+            && (!self.is_cell(at) || is_plain)
             && !inner.is_some_and(|inner| inner.iter().any(|at| self.is_cell(*at)))
+    }
+
+    /// Whether this is a box of rows in a table with no row in it. It looks
+    /// like a row without cells.
+    fn is_empty_box(&self, at: usize) -> bool {
+        let role = |at: usize| self.nodes.get(at).map(|node| node.role);
+        matches!(role(at), Some(ControlRole::Group | ControlRole::Pane))
+            && self.name(at).is_none()
+            && self.inner.get(at).is_some_and(Vec::is_empty)
+            && self.outer(at).and_then(role) == Some(ControlRole::Table)
     }
 
     fn contents(&self, at: usize) -> Option<Contents> {
@@ -988,14 +1009,21 @@ fn partners(
 /// - Nobody can type into a field without a Fill verb, so a changed value there
 ///   makes the row new.
 /// - A changed value in another field was typed if it is the only one in the
-///   whole table and there are as many rows as before.
+///   whole table and there are as many rows as before. A field that the system
+///   now knows as another one was not typed into, unless the whole table was
+///   built again.
 ///
 /// In a table without rows each cell is on its own, and everything next to the
 /// cells is new as soon as one of them is.
 ///
-/// This has a price that was accepted. A row keeps its ids if it was replaced
-/// by one that differs in exactly one editable value, or only in digits, or in
-/// values that were left out because a window has more of them than are read.
+/// This has a price that was accepted. These rows keep their ids, though they
+/// can show someone else:
+/// - One that was replaced in its place, with the same identities, and differs
+///   in exactly one editable value. In a table with one column of text that is
+///   every replaced row.
+/// - One that differs only in digits.
+/// - One that shows neither a text nor a value, or whose values were not read
+///   while no other row changed.
 fn other_rows(new: &Tree<'_>, old: &Tree<'_>, partner: &[Option<usize>]) -> Vec<bool> {
     let changed: Vec<Option<&ControlNode>> = partner
         .iter()
@@ -1028,10 +1056,21 @@ fn other_rows(new: &Tree<'_>, old: &Tree<'_>, partner: &[Option<usize>]) -> Vec<
             around.1 |= own.1;
         }
     }
-    let in_table = sums_inside(new, |at| changed.get(at).is_some_and(Option::is_some));
+    let is_changed = |at: usize| changed.get(at).is_some_and(Option::is_some);
+    let in_table = sums_inside(new, is_changed);
+    let same_key = |at: usize| {
+        let before = old.nodes.get(partner.get(at).copied().flatten()?)?;
+        let (now, before) = (&new.nodes.get(at)?.key, &before.key);
+        (proves_identity(now) && proves_identity(before)).then_some(now == before)
+    };
+    let is_replaced = |at: usize| is_changed(at) && same_key(at) == Some(false);
+    let replaced = sums_inside(new, is_replaced);
+    let kept = sums_inside(new, |at| new.is_entry(at) && same_key(at) == Some(true));
     let rows = |tree: &Tree<'_>| {
         sums_inside(tree, |at| {
-            tree.is_entry(at) && !tree.outer(at).is_some_and(|outer| tree.is_entry(outer))
+            (tree.is_entry(at)
+                && !tree.is_empty_box(at)
+                && !tree.outer(at).is_some_and(|outer| tree.is_entry(outer)))
                 || tree.nodes.get(at).map(|node| node.role) == Some(ControlRole::TreeItem)
         })
     };
@@ -1055,7 +1094,10 @@ fn other_rows(new: &Tree<'_>, old: &Tree<'_>, partner: &[Option<usize>]) -> Vec<
             let only_one = around.and_then(|around| in_table.get(around)) == Some(&1);
             let before = before.and_then(|before| rows_before.get(before));
             let now = around.and_then(|around| rows_now.get(around));
-            count == 1 && !is_fixed && only_one && now == before
+            let is_rebuilt = around.and_then(|around| kept.get(around)) == Some(&0);
+            let is_replaced = is_replaced(at) || replaced.get(at).is_some_and(|count| *count > 0);
+            let is_same_field = is_rebuilt || !is_replaced;
+            count == 1 && !is_fixed && only_one && now == before && is_same_field
         };
         // A field that is an entry of a list is known by its name.
         let is_new = new.is_entry(at) && !is_field && count > 0 && !is_typed();
@@ -1064,11 +1106,50 @@ fn other_rows(new: &Tree<'_>, old: &Tree<'_>, partner: &[Option<usize>]) -> Vec<
             *entry |= is_new && new.is_cell(at) && is_in_table;
         }
     }
+    let has_same_count = |table: usize| {
+        let before = partner.get(table).copied().flatten();
+        before.and_then(|at| rows_before.get(at)) == rows_now.get(table)
+    };
+    add_unread_rows(new, old, partner, &table, has_same_count, &mut is_other);
     for (at, is_other) in is_other.iter_mut().enumerate() {
         let is_beside = new.outer(at).and_then(|outer| has_other.get(outer)) == Some(&true);
         *is_other |= is_beside && new.is_loose(at);
     }
     is_other
+}
+
+/// A window can have more values than are read. Once a row of a table is another
+/// one, and the number of rows changed or a second row is another one as well,
+/// the rows moved, so those without a compared value are not trusted either.
+fn add_unread_rows(
+    new: &Tree<'_>,
+    old: &Tree<'_>,
+    partner: &[Option<usize>],
+    table: &[Option<usize>],
+    has_same_count: impl Fn(usize) -> bool,
+    is_other: &mut [bool],
+) {
+    let is_compared = |at: usize| {
+        let before = partner.get(at).copied().flatten();
+        new.cell_value(at).is_some() && before.is_some_and(|at| old.cell_value(at).is_some())
+    };
+    let compared = sums_inside(new, is_compared);
+    let cells = sums_inside(new, |at| new.is_cell(at));
+    let is_row =
+        |at: usize| new.is_entry(at) && !new.outer(at).is_some_and(|outer| new.is_entry(outer));
+    let mut others = vec![0_usize; partner.len()];
+    for (at, (is_other, table)) in is_other.iter().zip(table).enumerate() {
+        if let Some(others) = table.and_then(|table| others.get_mut(table)) {
+            *others += usize::from(*is_other && is_row(at));
+        }
+    }
+    for (at, (is_other, table)) in is_other.iter_mut().zip(table).enumerate() {
+        let Some(table) = *table else { continue };
+        let is_unread = cells.get(at) != Some(&0) && compared.get(at) == Some(&0);
+        let enough = if has_same_count(table) { 2 } else { 1 };
+        let moved = others.get(table).is_some_and(|others| *others >= enough);
+        *is_other |= is_unread && moved && is_row(at);
+    }
 }
 
 /// How many controls inside each one, without itself, are like this.
@@ -1385,9 +1466,13 @@ impl<'src> Matcher<'src> {
         }
         let mut typed = 0;
         for (at, index) in open.iter().zip(free) {
+            // They can look the same and belong to another row by now.
+            if !self.has_same_values(*at, *index) {
+                return false;
+            }
             match self.new.agreement(*at, &self.old, *index, true) {
                 Agreement::Same => {}
-                Agreement::OneValue if typed == 0 && self.has_same_values(*at, *index) => {
+                Agreement::OneValue if typed == 0 => {
                     typed += 1;
                 }
                 _ => return false,
@@ -3344,5 +3429,301 @@ mod tests {
         let new = rows_of(&map);
         assert!(new[0].iter().all(|id| !old[0].contains(id)));
         assert_eq!(new[1], old[1]);
+    }
+
+    #[test]
+    fn an_empty_box_of_a_table_is_no_row() {
+        let read = |who: [Option<&str>; 2]| {
+            let mut nodes = vec![
+                node(1, None, ControlRole::Window, "App"),
+                node(2, Some(0), ControlRole::Table, "People"),
+            ];
+            for (place, who) in (1..).zip(who) {
+                let at = nodes.len();
+                nodes.push(node(place * 10, Some(1), ControlRole::Group, ""));
+                if let Some(who) = who {
+                    let name = format!("Row {place}");
+                    nodes.push(node(place * 10 + 1, Some(at), ControlRole::ListItem, &name));
+                    let mut field = node(place * 10 + 2, Some(at + 1), ControlRole::Edit, "Name");
+                    field.value = Some(who.to_owned());
+                    nodes.push(field);
+                }
+            }
+            window("1", nodes)
+        };
+        // A row goes or comes in the first box, and the other one is replaced.
+        for (before, after, row) in [
+            ([Some("Anna"), Some("Ben")], [None, Some("Dora")], id(7)),
+            ([None, Some("Ben")], [Some("Anna"), Some("Dora")], id(5)),
+        ] {
+            for whole in [true, false] {
+                let mut map = ControlMap::new();
+                map.apply(read(before));
+                assert_eq!(map.get(row).unwrap().node.name, "Row 2");
+                if !whole {
+                    // The box alone does not show the other rows.
+                    let now = window("1", part(&read(after).nodes, 2));
+                    assert_eq!(map.apply_part(id(3), now), Diff::default());
+                }
+                map.apply(read(after));
+                assert!(map.get(row).is_none(), "{before:?} {whole}");
+            }
+        }
+    }
+
+    /// A real `DataGridView` with one text column and one of buttons. A person
+    /// has the same number as long as the row exists.
+    fn winforms_grid(people: &[(i32, &str)]) -> hamnava_platform::WindowControls {
+        use hamnava_platform::ControlVerb::{Fill, Focus, Press};
+        let mut nodes = vec![
+            node(1, None, ControlRole::Window, "App"),
+            node(2, Some(0), ControlRole::Table, "Grid"),
+        ];
+        let mut add = |key, outer, role, name: &str, value: Option<&str>, verbs: &[_]| {
+            let mut control = node(key, Some(outer), role, name);
+            control.value = value.map(str::to_owned);
+            control.verbs = verbs.to_vec();
+            nodes.push(control);
+            nodes.len() - 1
+        };
+        let top = add(3, 1, ControlRole::Other, "Top Row", None, &[]);
+        let corner = "Top Left Header Cell";
+        add(4, top, ControlRole::Group, corner, None, &[Press]);
+        add(5, top, ControlRole::Group, "Name", None, &[Press, Fill]);
+        add(6, top, ControlRole::Group, "Delete", None, &[Fill]);
+        for (at, (person, who)) in people.iter().enumerate() {
+            let key = 100 + person * 10;
+            let name = format!("Row {at}");
+            let row = add(key, 1, ControlRole::Other, &name, None, &[]);
+            add(key + 1, row, ControlRole::Group, &name, None, &[Press]);
+            for (column, text, value) in [(2, "Name", *who), (3, "Delete", "Delete")] {
+                let name = format!("{text} Row {at}");
+                let verbs = [Press, Fill, Focus];
+                let role = ControlRole::ListItem;
+                add(key + column, row, role, &name, Some(value), &verbs);
+            }
+        }
+        window("1", nodes)
+    }
+
+    #[test]
+    fn a_row_with_a_new_identity_was_not_typed_into() {
+        let (anna, ben, cleo, dora) = ((1, "Anna"), (2, "Ben"), (3, "Cleo"), (4, "Dora"));
+        let grids = [
+            vec![anna, ben, cleo],
+            vec![ben, cleo],
+            vec![anna, cleo],
+            vec![anna, dora, cleo],
+            vec![dora, anna, ben, cleo],
+            vec![cleo, ben, anna],
+            vec![anna],
+            vec![dora],
+        ];
+        for before in &grids {
+            for after in &grids {
+                for whole in [true, false] {
+                    let mut map = ControlMap::new();
+                    map.apply(winforms_grid(before));
+                    let old = rows_of(&map);
+                    let now = winforms_grid(after);
+                    if !whole {
+                        // Refused if a row has a new identity: that can be a
+                        // control from elsewhere. Then the window is read.
+                        map.apply_part(id(2), window("1", part(&now.nodes, 1)));
+                    }
+                    map.apply(now);
+                    let new = rows_of(&map);
+                    assert_eq!(new[0], old[0], "the headers");
+                    for (at, (ids, who)) in new[1..].iter().zip(after).enumerate() {
+                        for (then, who_before) in old[1..].iter().zip(before) {
+                            let moved = ids.iter().any(|id| then.contains(id));
+                            assert!(
+                                !moved || who == who_before,
+                                "{before:?} {after:?} {whole}: {who_before:?} is now {who:?}"
+                            );
+                        }
+                        if before.get(at) == Some(who) {
+                            assert_eq!(ids, &old[at + 1], "{before:?} {after:?} {whole}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn typing_into_a_row_of_a_real_data_grid_renumbers_nothing() {
+        let mut map = ControlMap::new();
+        map.apply(winforms_grid(&[(1, "Anna"), (2, "Ben")]));
+        let diff = map.apply(winforms_grid(&[(1, "Anne"), (2, "Ben")]));
+        assert!(diff.added.is_empty() && diff.removed.is_empty());
+        assert_eq!(diff.changed.len(), 1);
+    }
+
+    #[test]
+    fn rows_that_were_not_read_are_not_trusted_when_others_changed() {
+        // Each person has other letters, as digits say nothing.
+        let who = |person: u8| {
+            let letter = |number: u8| char::from(b'a' + number);
+            format!("{}{}", letter(person / 10), letter(person % 10))
+        };
+        let read = |people: &[String]| {
+            let rows: Vec<[&str; 4]> = people.iter().map(|who| [who.as_str(); 4]).collect();
+            let rows: Vec<&[&str]> = rows.iter().map(<[&str; 4]>::as_slice).collect();
+            let mut nodes = data_grid(&rows, ControlRole::ListItem, true);
+            let mut read = 0;
+            for node in &mut nodes {
+                if node.role == ControlRole::Other {
+                    node.value = None;
+                } else if node.value.is_some() {
+                    read += 1;
+                    node.value = node.value.take().filter(|_| read <= 200);
+                }
+            }
+            window("1", nodes)
+        };
+        let all: Vec<String> = (0..100).map(who).collect();
+        let sorted: Vec<String> = all.iter().rev().cloned().collect();
+        // Only one row that was read shows someone else, but one is missing.
+        let mut one_less = all.clone();
+        one_less.remove(49);
+        for after in [&sorted, &one_less] {
+            for whole in [true, false] {
+                let mut map = ControlMap::new();
+                map.apply(read(&all));
+                let old = rows_of(&map);
+                if whole {
+                    map.apply(read(after));
+                } else {
+                    map.apply_part(id(2), window("1", part(&read(after).nodes, 1)));
+                }
+                for (at, ids) in rows_of(&map).iter().enumerate() {
+                    if after[at] == all[at] {
+                        assert_eq!(ids, &old[at], "{at}");
+                    } else {
+                        assert!(ids.iter().all(|id| !old[at].contains(id)), "{whole} {at}");
+                    }
+                }
+            }
+        }
+        // One typed cell says nothing about the others.
+        let mut map = ControlMap::new();
+        map.apply(read(&all));
+        let mut typed = read(&all);
+        typed.nodes[3].value = Some("typed".to_owned());
+        let diff = map.apply(typed);
+        assert!(diff.added.is_empty() && diff.removed.is_empty());
+        assert_eq!(diff.changed.len(), 1);
+    }
+
+    #[test]
+    fn no_id_goes_to_another_row_of_a_table_with_cells_without_a_role() {
+        // As WPF reports it: every row has the name of its type, or its own.
+        for has_own_name in [false, true] {
+            check_people_in(
+                |rows| {
+                    let mut nodes = data_grid(rows, ControlRole::Other, true);
+                    for node in nodes.iter_mut().filter(|node| node.parent == Some(1)) {
+                        node.role = ControlRole::ListItem;
+                        node.value = None;
+                        if !has_own_name {
+                            "App.Person".clone_into(&mut node.name);
+                        }
+                    }
+                    for node in &mut nodes {
+                        if node.role == ControlRole::Other {
+                            node.name.clear();
+                            node.verbs.clear();
+                        }
+                    }
+                    window("1", nodes)
+                },
+                |_, who| vec![who.to_owned(), format!("Home of {who}")],
+            );
+        }
+    }
+
+    #[test]
+    fn a_button_of_a_table_without_rows_stays_with_its_row() {
+        let tables = ["abc", "bc", "ac", "adbc", "dabc", "cba", "adc", "a", "d"];
+        // The button has a text in it or not, and the number of its row or not.
+        // An app that draws it itself gives it no role.
+        for (role, has_text, has_number) in [
+            (ControlRole::Other, false, true),
+            (ControlRole::Other, true, true),
+            (ControlRole::Other, false, false),
+            (ControlRole::Button, false, true),
+            (ControlRole::Button, false, false),
+        ] {
+            let read = |people: &str, keys: &str, read: i32| {
+                let mut nodes = vec![
+                    node(1, None, ControlRole::Window, "App"),
+                    node(2, Some(0), ControlRole::Table, "People"),
+                ];
+                for (place, who) in (1..).zip(people.chars()) {
+                    let key = match keys {
+                        "position" => place * 10,
+                        "row" => i32::try_from(u32::from(who)).unwrap() * 10,
+                        _ => read * 10_000 + place * 10,
+                    };
+                    for column in 1..3 {
+                        let name = format!("Column {column} Row {place}");
+                        let mut cell = node(key + column, Some(1), ControlRole::ListItem, &name);
+                        cell.value = Some(format!("{column} {who}"));
+                        nodes.push(cell);
+                    }
+                    let name = if has_number {
+                        format!("Delete Row {place}")
+                    } else {
+                        "Delete".to_owned()
+                    };
+                    let at = nodes.len();
+                    nodes.push(node(key + 3, Some(1), role, &name));
+                    if has_text {
+                        nodes.push(node(key + 4, Some(at), ControlRole::Text, "Delete"));
+                    }
+                }
+                nodes
+            };
+            let buttons = |map: &ControlMap| -> Vec<ControlId> {
+                let inside = map.children(Some(id(2)));
+                let buttons = inside.iter().filter(|c| c.node.role == role);
+                buttons.map(|c| c.id).collect()
+            };
+            for keys in ["position", "row", "rebuilt"] {
+                for before in tables {
+                    for after in tables {
+                        for whole in [true, false] {
+                            let mut map = ControlMap::new();
+                            map.apply(window("1", read(before, keys, 1)));
+                            let old = buttons(&map);
+                            let now = read(after, keys, 2);
+                            if !whole {
+                                map.apply_part(id(2), window("1", part(&now, 1)));
+                            }
+                            map.apply(window("1", now));
+                            let new = buttons(&map);
+                            let case =
+                                format!("{role:?} {has_text} {has_number} {keys} {before} {after}");
+                            for (now, who) in new.iter().zip(after.chars()) {
+                                for (then, who_before) in old.iter().zip(before.chars()) {
+                                    assert!(now != then || who == who_before, "{case} {whole}");
+                                }
+                            }
+                            if before == after {
+                                assert_eq!(new, old, "{case} {whole}");
+                            }
+                        }
+                    }
+                }
+            }
+            // Alone it does not show whose it is.
+            let mut map = ControlMap::new();
+            map.apply(window("1", read("ab", "position", 1)));
+            let mut alone = part(&read("bc", "position", 2), 4);
+            alone[0].enabled = false;
+            assert_eq!(map.apply_part(id(5), window("1", alone)), Diff::default());
+            assert!(map.get(id(5)).unwrap().node.enabled);
+        }
     }
 }
