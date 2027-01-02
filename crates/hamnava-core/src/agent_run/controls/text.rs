@@ -46,6 +46,7 @@ impl Controls {
             nodes,
             read_ms: 0,
             truncated: false,
+            menus_cut: false,
         };
         apply(state, &id, read).map(|_| ())
     }

@@ -844,6 +844,50 @@ async fn a_number_lost_in_an_incomplete_read_is_not_gone() {
     assert!(!run.outcome(2).contains("confirmed"), "{}", run.outcome(2));
 }
 
+/// A window with a menu bar, whose read missed the menu entries in `without`.
+fn with_menus(without: &[&str]) -> WindowControls {
+    let nodes = with(app(), |nodes| {
+        nodes.retain(|node| !without.contains(&node.name.as_str()));
+        // Without the menus there is still enough to read.
+        nodes.push(node(19, Some(0), ControlRole::Button, "More"));
+        let bar = nodes.len();
+        nodes.push(node(20, Some(0), ControlRole::MenuBar, ""));
+        nodes.push(node(21, Some(bar), ControlRole::MenuItem, "File > Export"));
+        if !without.contains(&"File > New") {
+            nodes.push(node(22, Some(bar), ControlRole::MenuItem, "File > New"));
+        }
+    });
+    let mut read = window("editor", nodes);
+    read.menus_cut = !without.is_empty();
+    read
+}
+
+#[tokio::test]
+async fn a_menu_entry_lost_in_cut_menus_is_not_gone() {
+    let gone = |cut: WindowControls, find_it: &'static str, target: String| async move {
+        let fake = FakeControls::default()
+            .then_read("editor", Ok(with_menus(&[])))
+            .then_read("editor", Ok(cut));
+        let run = run_batches(
+            fake,
+            FocusOptions::default(),
+            "editor",
+            vec![vec![find(find_it)], vec![wait_for(&target, "gone", 200)]],
+        )
+        .await;
+        run.outcome(1).to_owned()
+    };
+    let entry = format!("#{}", app().len() + 4);
+    for target in [entry.as_str(), "File > New", "New"] {
+        let outcome = gone(with_menus(&["File > New"]), "new", target.into()).await;
+        assert!(!outcome.contains("confirmed"), "{target}: {outcome}");
+        assert!(outcome.contains("menus"), "{target}: {outcome}");
+    }
+    // A control of the window itself was there to be read.
+    let outcome = gone(with_menus(&["File > New", "Save"]), "save", "#2".into()).await;
+    assert!(outcome.contains("confirmed"), "{outcome}");
+}
+
 #[tokio::test]
 async fn any_more_is_only_said_of_what_was_seen() {
     let run = steps(

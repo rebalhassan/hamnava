@@ -61,6 +61,15 @@ fn polkit_ctx() -> PolicyContext {
     c
 }
 
+fn in_front(app: &str, title: &str) -> PolicyContext {
+    let mut c = ctx();
+    c.foreground = Some(ForegroundWindowInfo {
+        title: Some(title.into()),
+        app_id: Some(app.into()),
+    });
+    c
+}
+
 fn password_observed_ctx() -> PolicyContext {
     let mut c = ctx();
     c.last_observation_text = Some("Please enter password".into());
@@ -113,6 +122,16 @@ fn canvas_code_that_only_draws_runs_without_asking() {
 }
 
 const CASES: &[Case] = &[
+    Case {
+        rule_id: "block-password-manager",
+        ctx: || in_front("Keychain Access", "login"),
+        call: click,
+    },
+    Case {
+        rule_id: "block-privacy-settings",
+        ctx: || in_front("System Settings", "Privacy & Security"),
+        call: click,
+    },
     Case {
         rule_id: "block-canvas-escape",
         ctx,

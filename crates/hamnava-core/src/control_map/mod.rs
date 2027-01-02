@@ -83,6 +83,8 @@ pub struct WindowMap {
     pub read_ms: u32,
     /// Whether a read stopped at the node limit.
     pub truncated: bool,
+    /// Whether a read left out entries of the app's menus.
+    pub menus_cut: bool,
     /// Every control, each parent before its children.
     controls: Vec<Control>,
     index: HashMap<ControlId, usize>,
@@ -104,6 +106,7 @@ impl WindowMap {
             app: read.app,
             read_ms: read.read_ms,
             truncated: read.truncated,
+            menus_cut: read.menus_cut,
             controls: Vec::new(),
             index: HashMap::new(),
             children: HashMap::new(),
@@ -179,6 +182,12 @@ impl WindowMap {
     fn ancestors(&self, id: ControlId) -> impl Iterator<Item = &Control> {
         let outer = |control: &Control| control.parent.and_then(|id| self.get(id));
         std::iter::successors(self.get(id).and_then(outer), move |control| outer(control))
+    }
+
+    /// Whether a control is in the menu bar, and not that bar itself.
+    fn is_in_menu_bar(&self, id: ControlId) -> bool {
+        self.ancestors(id)
+            .any(|outer| outer.node.role == ControlRole::MenuBar)
     }
 
     /// What is directly inside `parent`, or the outermost controls.
@@ -277,8 +286,18 @@ impl ControlMap {
         kept.splice(at..at, new);
         window.set_controls(kept);
         window.truncated |= read.truncated;
+        window.menus_cut |= read.menus_cut;
         self.pending.merge(&diff);
         diff
+    }
+
+    /// Every control of a window that is in its menu bar.
+    pub fn menu_entries(&self, window_id: &str) -> HashSet<ControlId> {
+        let window = self.windows.iter().find(|map| map.window_id == window_id);
+        window.map_or_else(HashSet::new, |window| {
+            let ids = window.controls.iter().map(|control| control.id);
+            ids.filter(|id| window.is_in_menu_bar(*id)).collect()
+        })
     }
 
     /// Everything that changed since the last time this was called.
@@ -511,6 +530,7 @@ pub mod fixtures {
             nodes,
             read_ms: 1,
             truncated: false,
+            menus_cut: false,
         }
     }
 }

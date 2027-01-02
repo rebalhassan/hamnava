@@ -6,6 +6,7 @@ use hamnava_platform::worker::Failure;
 use hamnava_platform::{ActOutcome, PlatformError, SettingsPage, SystemCommand};
 
 use crate::frame::Frame;
+use crate::undone::unknown;
 
 /// The address of a settings page, for `open`. A Mac has no page for apps.
 ///
@@ -158,6 +159,20 @@ const fn outcome(proved: bool) -> ActOutcome {
     }
 }
 
+/// What an error says that Core Audio gave for a change. Only with two codes it is
+/// certain that nothing was done: the output has no such property, or it cannot be
+/// changed.
+pub fn sound_error(status: i32) -> PlatformError {
+    const UNKNOWN_PROPERTY: i32 = i32::from_be_bytes(*b"who?");
+    const UNSUPPORTED: i32 = i32::from_be_bytes(*b"unop");
+    let why = format!("macOS could not change the sound (error {status})");
+    if matches!(status, UNKNOWN_PROPERTY | UNSUPPORTED) {
+        PlatformError::Unavailable(why)
+    } else {
+        unknown(&why)
+    }
+}
+
 /// A change that was under way when the wait ended may have been made.
 fn sound_result(result: Result<bool, Failure>) -> Result<ActOutcome, PlatformError> {
     match result {
@@ -193,7 +208,6 @@ pub fn is_level(level: f32) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-#[allow(unused_imports)] // not offered yet, see `lib.rs`
 pub use native::MacSystem;
 
 #[cfg(target_os = "macos")]
@@ -219,7 +233,8 @@ mod native {
     use crate::controls::open_window;
     use crate::frame::Frame;
     use crate::main_thread;
-    use crate::undone::Undone;
+    use crate::session::require_session;
+    use crate::undone::{none_done, sent, unknown, Undone};
     use crate::volume;
     use crate::windows_list::{ax_window, on_screen, Window};
 
@@ -277,7 +292,8 @@ mod native {
                 autoreleasepool(|_| run(command, window_id.as_deref()))
             })
             .await
-            .map_err(|_| unavailable("the system command failed"))?
+            // It ended in the middle of its work.
+            .map_err(|_| unknown("the system command failed"))?
         }
     }
 
@@ -292,6 +308,7 @@ mod native {
     }
 
     fn run(command: SystemCommand, window_id: Option<&str>) -> Result<ActOutcome, PlatformError> {
+        require_session()?;
         match command {
             SystemCommand::OpenSettings(page) => open_settings(page),
             SystemCommand::SetVolume(_) | SystemCommand::Mute | SystemCommand::Unmute => {
@@ -397,21 +414,19 @@ mod native {
     }
 
     fn minimize(window: &Element) -> Result<ActOutcome, PlatformError> {
+        require_session()?;
         let asked = window.set_bool("AXMinimized", true);
         if settled(|| flag(window, "AXMinimized") == Some(true)) {
             return Ok(ActOutcome::Confirmed);
         }
-        match asked {
-            Ok(()) => Ok(ActOutcome::Sent),
-            Err(undone) if undone.may_have_run() => Ok(ActOutcome::Sent),
-            Err(undone) => Err(undone.error()),
-        }
+        sent(asked)
     }
 
     /// Moves and resizes the window as far as its app allows. A window of fixed
     /// size is only moved, and one with a smallest size stays larger: both end as
     /// sent, and the log says which part was refused.
     fn place(window: &Element, wanted: Frame) -> Result<ActOutcome, PlatformError> {
+        require_session()?;
         let placed = window.set_frame(wanted)?;
         if settled(|| frame_of(window).is_some_and(|now| near(now, wanted))) {
             return Ok(ActOutcome::Confirmed);
@@ -419,10 +434,9 @@ mod native {
         let refused = |part: Result<(), Undone>| part.is_err_and(|undone| !undone.may_have_run());
         let (move_refused, resize_refused) = (refused(placed.moved), refused(placed.resized));
         tracing::info!(move_refused, resize_refused, "window not placed exactly");
-        if move_refused && resize_refused {
-            return Err(unavailable("the app does not let this window be moved"));
-        }
-        Ok(ActOutcome::Sent)
+        let parts = [placed.resized_first, placed.moved, placed.resized];
+        none_done(&parts, "the app does not let this window be moved")
+            .map_or(Ok(ActOutcome::Sent), Err)
     }
 
     fn settled(check: impl Fn() -> bool) -> bool {
@@ -710,6 +724,22 @@ mod tests {
             .unwrap();
         let ended = wait_for(&mut child, Duration::from_secs(20)).unwrap();
         assert!(ended.unwrap().success());
+    }
+
+    #[test]
+    fn a_failed_sound_change_is_unknown_unless_it_is_not_offered() {
+        for tag in [*b"who?", *b"unop"] {
+            let error = sound_error(i32::from_be_bytes(tag));
+            assert!(matches!(error, PlatformError::Unavailable(_)));
+        }
+        for status in [
+            i32::from_be_bytes(*b"what"),
+            i32::from_be_bytes(*b"stop"),
+            -1,
+        ] {
+            let error = sound_error(status);
+            assert!(matches!(error, PlatformError::ResultUnknown(_)));
+        }
     }
 
     #[test]

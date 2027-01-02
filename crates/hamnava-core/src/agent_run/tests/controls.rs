@@ -16,9 +16,20 @@ use crate::control_map::fixtures::{node, window};
 
 /// The platform's own type says so, not these words.
 const UNKNOWN: &str = "the app did not answer";
+/// The same: a permission that is missing.
+const NO_PERMISSION: &str = "Accessibility";
 
 type Read = Result<WindowControls, String>;
 type Acted = Result<ActOutcome, String>;
+
+/// How the platform says that an action ended with this error.
+fn failure(error: String) -> PlatformError {
+    match error.as_str() {
+        UNKNOWN => PlatformError::ResultUnknown(error),
+        NO_PERMISSION => PlatformError::PermissionDenied(error),
+        _ => PlatformError::Unavailable(error),
+    }
+}
 
 /// A scripted app. Every list is used from the front, and the last read of a
 /// window repeats.
@@ -84,6 +95,8 @@ pub(super) struct FakeControls {
     grab_at_look: Option<usize>,
     /// The looks at the list of windows before the first system command.
     lists: Arc<Mutex<Vec<usize>>>,
+    /// Whether the system does not let Hamnava look at other programs.
+    pub no_permission: bool,
     /// How often a source was started.
     pub starts: Arc<AtomicUsize>,
 }
@@ -347,13 +360,7 @@ impl ControlSource for FakeSource {
             self.foreground.lock().unwrap().clone_from(front);
         }
         let outcome = self.fake.outcomes.lock().unwrap().pop_front();
-        outcome.unwrap_or(Ok(ActOutcome::Sent)).map_err(|error| {
-            if error == UNKNOWN {
-                PlatformError::ResultUnknown(error)
-            } else {
-                PlatformError::Unavailable(error)
-            }
-        })
+        outcome.unwrap_or(Ok(ActOutcome::Sent)).map_err(failure)
     }
 }
 
@@ -377,9 +384,7 @@ impl SystemControl for FakeSystem {
             self.1.lock().unwrap().clone_from(front);
         }
         let outcome = self.0.outcomes.lock().unwrap().pop_front();
-        outcome
-            .unwrap_or(Ok(ActOutcome::Sent))
-            .map_err(PlatformError::Unavailable)
+        outcome.unwrap_or(Ok(ActOutcome::Sent)).map_err(failure)
     }
 }
 
@@ -691,6 +696,59 @@ async fn an_error_is_never_tried_another_way() {
         assert_eq!((run.acts().len(), run.clicks()), (1, 0));
         assert!(run.outcome(0).contains(says), "{}", run.outcome(0));
     }
+}
+
+fn says_what_is_missing(outcome: &str) {
+    for part in [
+        "the Accessibility permission",
+        "System Settings > Privacy & Security > Accessibility",
+        "Nothing was done.",
+    ] {
+        assert!(outcome.contains(part), "{outcome}");
+    }
+    assert!(!outcome.contains("It may have worked"), "{outcome}");
+    assert!(!outcome.contains("Look at the result"), "{outcome}");
+}
+
+#[tokio::test]
+async fn a_missing_permission_says_where_to_turn_it_on() {
+    // Taken away after the window was read.
+    for call in [use_control("Save", "press"), system("mute", None)] {
+        let fake = FakeControls::of(app()).acting(Err(NO_PERMISSION.into()));
+        let run = steps(fake, vec![call]).await;
+        says_what_is_missing(run.outcome(0));
+    }
+    // Never given.
+    for call in [
+        use_control("Save", "press"),
+        system("mute", None),
+        system("maximize", None),
+    ] {
+        let mut fake = FakeControls::of(app());
+        fake.no_permission = true;
+        let run = run_batches(fake, native(), "editor", vec![vec![call]]).await;
+        assert!(run.acts().is_empty() && run.fake.logged("system:").is_empty());
+        says_what_is_missing(run.outcome(0));
+    }
+}
+
+#[tokio::test]
+async fn without_the_permission_the_agent_still_sees_the_screen() {
+    let mut fake = FakeControls::of(app());
+    fake.no_permission = true;
+    let options = FocusOptions {
+        has_capturer: true,
+        ..native()
+    };
+    let run = run_batches(
+        fake,
+        options,
+        "editor",
+        vec![vec![wait_for("Save", "appears", 100)]],
+    )
+    .await;
+    says_what_is_missing(run.outcome(0));
+    assert!(run.run.mock.last_request().unwrap().image.is_some());
 }
 
 #[tokio::test]

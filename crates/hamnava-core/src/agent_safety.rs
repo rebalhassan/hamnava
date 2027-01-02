@@ -5,7 +5,7 @@ use hamnava_agent::{
     TrustLevel,
 };
 use hamnava_platform::{
-    ForegroundWindowInfo, InputSafetySnapshot, InputSensitivity, PlatformBackend,
+    ForegroundWindowInfo, InputSafetySnapshot, InputSensitivity, PlatformBackend, PlatformError,
 };
 use std::{
     collections::VecDeque,
@@ -77,6 +77,12 @@ pub struct FrontWindow {
 
 pub const NO_FRONT: &str =
     "No window of another program is in front; the screen may be locked. Nothing was done.";
+
+/// What to do about a permission that the system keeps back. Nothing can have
+/// been done without it.
+pub fn missing_permission(name: &str) -> String {
+    format!("Hamnava does not have the {name} permission; the user can turn it on in System Settings > Privacy & Security > {name}")
+}
 
 const OTHER_FRONT: &str = "Another window came to the front. Nothing was done.";
 
@@ -206,6 +212,17 @@ impl LiveSafety {
         })
     }
 
+    /// Why nothing that can be named has the front.
+    pub(super) async fn no_front(&self) -> String {
+        if let Some(windows) = self.platform.windows() {
+            let asked = tokio::time::timeout(Duration::from_secs(1), windows.foreground()).await;
+            if let Ok(Err(PlatformError::PermissionDenied(name))) = asked {
+                return format!("{}. Nothing was done.", missing_permission(&name));
+            }
+        }
+        NO_FRONT.into()
+    }
+
     /// What has the front now.
     pub(super) async fn front(&self) -> Front {
         self.front_of(self.snapshot().await)
@@ -273,7 +290,7 @@ impl LiveSafety {
             (Front::Window(front), _) => self.may_use(&front.title, &front.app)?,
             (Front::Own | Front::Unknown, Some(_)) => return Err(OTHER_FRONT.into()),
             (Front::Own, None) => {}
-            (Front::Unknown, None) => return Err(NO_FRONT.into()),
+            (Front::Unknown, None) => return Err(self.no_front().await),
         }
         let context = self.context_for(call, &snapshot, false);
         if let PolicyDecision::Blocked { reason, .. } =

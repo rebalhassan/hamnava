@@ -17,14 +17,15 @@ use super::act::refusal;
 use super::registry::{exited, Registry};
 use super::roles::{is_chromium, is_password, Field, WakeWatch};
 use super::walk::{
-    clip_from, in_window, mark_equal_rows, says_now, Entry, Facts, Found, Look, Place, Reading,
-    Says, Source, Value,
+    clip_from, in_window, mark_equal_rows, says_now, Again, Entry, Facts, Found, Look, Place,
+    Reading, Says, Source, Value,
 };
 use crate::ax::{frame, is_own, require_permission, within, Attribute, Element, MESSAGING_TIMEOUT};
 use crate::frame::Frame;
 use crate::geometry::displays;
 use crate::input_safety::secure_input_on;
 use crate::process::{self, started};
+use crate::session::require_session;
 use crate::windows_list::{all_anywhere, all_on_screen, ax_window, on_screen, parse_id, Window};
 
 /// The longest one read of a window may take, the menu bar not included.
@@ -241,9 +242,10 @@ pub(super) fn check_process(pid: i32) -> Result<(), PlatformError> {
         .map_or(Ok(()), |why| Err(unavailable(why)))
 }
 
-/// The window with this id, if it is on the screen and Hamnava may use it. Every
+/// The window with this id, if the user can see it and Hamnava may use it. Every
 /// way to a window goes through here.
 pub fn open_window(id: &str) -> Result<Window, PlatformError> {
+    require_session()?;
     let (pid, number) = parse_id(id).ok_or_else(|| unavailable("invalid window identifier"))?;
     check_process(pid)?;
     all_on_screen()?
@@ -452,7 +454,7 @@ impl Session {
     }
 
     /// What the entry with this key says now. `None` when `element` is no longer in
-    /// it, or when something in it gives no answer.
+    /// it; an entry that does not answer whole and in time is an error.
     fn row_now(
         &mut self,
         window: &Window,
@@ -460,12 +462,24 @@ impl Session {
         key: &ControlKey,
         look: &Look,
     ) -> Result<Option<Says>, PlatformError> {
+        let again = self.look_again(window, element, key, look);
+        Again::says(again, element.expired())
+    }
+
+    fn look_again(
+        &mut self,
+        window: &Window,
+        element: &Element,
+        key: &ControlKey,
+        look: &Look,
+    ) -> Result<Again, PlatformError> {
         let (entry, place) = self.control(&window.id(), key, element.deadline())?;
         let clip = clip_around(&entry, window.frame)?;
         if !is_in(element, &entry)? {
-            return Ok(None);
+            return Ok(Again::Left);
         }
-        Ok(says_now(&mut self.registry, look, entry, place, clip))
+        let says = says_now(&mut self.registry, look, entry, place, clip);
+        Ok(says.map_or(Again::Silent, Again::Says))
     }
 
     /// Lets go of everything that belongs to processes that have ended.
@@ -550,12 +564,13 @@ impl Session {
             .keep_only(&found.places.keys().cloned().collect());
         self.note_processes();
         let read_ms = millis(begun);
-        let truncated = found.incomplete();
+        let (truncated, menus_cut) = (found.truncated, found.menus_cut);
         tracing::info!(
             controls = found.nodes.len(),
             ms = read_ms,
             woke = wakes,
             truncated,
+            menus_cut,
             "window controls read"
         );
         self.known = Some(Known {
@@ -569,6 +584,7 @@ impl Session {
             nodes: found.nodes,
             read_ms,
             truncated,
+            menus_cut,
         })
     }
 
@@ -603,7 +619,7 @@ impl Session {
         match bar {
             Ok(Some(bar)) => reading.menus(&bar, Place::MenuBar),
             Ok(None) => {}
-            Err(_) => reading.missed(),
+            Err(_) => reading.missed_menus(),
         }
         let found = reading.finish();
         if found.nodes.is_empty() {
@@ -656,12 +672,13 @@ impl Session {
             return Err(unavailable(OUT_OF_VIEW));
         }
         let read_ms = millis(started);
-        let truncated = found.incomplete();
+        let (truncated, menus_cut) = (found.truncated, found.menus_cut);
         tracing::info!(
             controls = found.nodes.len(),
             ms = read_ms,
             woke = false,
             truncated,
+            menus_cut,
             "part of a window read"
         );
         self.note_processes();
@@ -676,6 +693,7 @@ impl Session {
             nodes: found.nodes,
             read_ms,
             truncated,
+            menus_cut,
         })
     }
 }

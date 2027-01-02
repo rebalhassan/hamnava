@@ -167,6 +167,9 @@ pub struct WindowControls {
     pub read_ms: u32,
     /// Whether the read stopped at the node limit.
     pub truncated: bool,
+    /// Whether only entries of the app's menus are missing. The window itself
+    /// was read whole, unless `truncated` is set too.
+    pub menus_cut: bool,
 }
 
 /// The control an action is meant for, checked again just before it runs.

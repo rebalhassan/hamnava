@@ -1128,6 +1128,8 @@ fn controls(
         nodes,
         read_ms,
         truncated,
+        // Menus are read as any other control here.
+        menus_cut: false,
     }
 }
 

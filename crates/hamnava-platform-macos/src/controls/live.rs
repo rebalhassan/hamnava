@@ -15,10 +15,11 @@ use crate::windows_list::on_screen;
 
 fn report(what: &str, read: &WindowControls) {
     println!(
-        "{what}: {} controls in {} ms, truncated: {}",
+        "{what}: {} controls in {} ms, truncated: {}, menus cut: {}",
         read.nodes.len(),
         read.read_ms,
-        read.truncated
+        read.truncated,
+        read.menus_cut
     );
 }
 
@@ -65,7 +66,7 @@ async fn live_ci_reads_the_same_keys_twice() {
     );
     assert!(!window.is_empty() && window == keys(&second, false));
     // A slow moment can cost a read its menu entries, and it then says so.
-    if first.truncated || second.truncated {
+    if first.menus_cut || second.menus_cut {
         println!("menus not compared: a read was not complete");
     } else {
         assert!(menus == keys(&second, true), "other keys in the menus");
@@ -142,7 +143,7 @@ async fn target(
         report("the control to use is not in", &read);
         let entries = read.nodes.iter().filter(|node| node.name.contains(" > "));
         println!("menu entries in it: {}", entries.count());
-        if !read.truncated {
+        if !(read.truncated || read.menus_cut) {
             break;
         }
     }
@@ -444,6 +445,10 @@ async fn live_ci_a_covered_point_does_not_take_the_click() {
     };
     assert!(look("open", 300.0, 300.0).await);
     assert!(!look("beside it", 20.0, 300.0).await);
+    // No window of this process is there, and the form is another program's.
+    let pixel = rect_to_bounds(&displays().unwrap(), 300.0, 300.0, 1.0, 1.0).unwrap();
+    let own = controls.hamnava_takes_click(pixel.x, pixel.y).await;
+    assert!(!own.unwrap(), "only Hamnava's own windows count");
     {
         let _overlay = Form::open_at(200, 200, true, 25);
         assert!(look("under a click-through window", 300.0, 300.0).await);

@@ -11,7 +11,8 @@ use objc2_core_audio::{
     AudioObjectPropertyAddress, AudioObjectSetPropertyData,
 };
 
-use crate::system::is_level;
+use crate::session::require_session;
+use crate::system::{is_level, sound_error};
 
 /// `kAudioHardwareServiceDeviceProperty_VirtualMainVolume` ("vmvc"), the volume
 /// that the volume keys change. Copied, to save a dependency for one number.
@@ -111,9 +112,7 @@ impl Output {
         if status == 0 {
             Ok(())
         } else {
-            Err(PlatformError::Unavailable(format!(
-                "macOS could not change the sound (error {status})"
-            )))
+            Err(sound_error(status))
         }
     }
 }
@@ -122,6 +121,7 @@ const NO_VOLUME: &str = "this sound output has no volume control";
 const NO_MUTE: &str = "this sound output cannot be muted";
 
 fn allowed(begin: impl FnOnce() -> bool) -> Result<(), PlatformError> {
+    require_session()?;
     if begin() {
         Ok(())
     } else {

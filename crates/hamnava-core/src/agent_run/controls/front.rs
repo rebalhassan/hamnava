@@ -74,7 +74,7 @@ impl Controls {
                     tokio::time::sleep(FRONT_PAUSE).await;
                     continue;
                 }
-                Front::Unknown => return Err(NO_FRONT.into()),
+                Front::Unknown => return Err(self.safety.no_front().await),
             };
             if place.is_opening(&window) {
                 tokio::time::sleep(FRONT_PAUSE).await;

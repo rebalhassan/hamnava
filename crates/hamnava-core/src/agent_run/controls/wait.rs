@@ -12,7 +12,7 @@ use super::{
     text::{is_picture, pick_line},
     Controls, Seen, State, POLL,
 };
-use crate::control_map::{Control, ControlId, ControlMap};
+use crate::control_map::{Control, ControlId};
 
 /// How long `wait_for` waits when the agent does not say.
 const DEFAULT_WAIT_MS: u32 = 3_000;
@@ -87,7 +87,7 @@ impl Controls {
             Err(reason) => return Look::NotYet(reason.trim_end_matches('.').to_owned()),
         };
         let read = self.refresh(state, &seen.window.id, None).await;
-        let is_cut = read.is_ok() && is_incomplete(&state.map);
+        let is_cut = read.is_ok() && is_incomplete(state, target);
         let mut found = read
             .as_ref()
             .map_or(Pick::None, |_| pick(&state.map, target));
@@ -122,7 +122,7 @@ impl Controls {
             }
         };
         let look = match (hit, wanted) {
-            (None, ControlState::Gone) if is_cut => Look::not_yet(TOO_LARGE),
+            (None, ControlState::Gone) if is_cut => not_sure(state),
             (None, ControlState::Gone) => match self.is_gone(state, target, &seen).await {
                 // A picture can be read wrongly.
                 Look::Met(..) if by_sight => Look::met("not seen in the window"),
@@ -177,7 +177,7 @@ impl Controls {
                 Ok(_) if pick(&state.map, target) != Pick::None => {
                     return Look::not_yet("it is still there, behind the window in front")
                 }
-                Ok(_) if is_incomplete(&state.map) => return Look::not_yet(TOO_LARGE),
+                Ok(_) if is_incomplete(state, target) => return not_sure(state),
                 Err(_) if seen.open.contains(&other) => {
                     return Look::not_yet("the window it was in could not be read")
                 }
@@ -210,8 +210,11 @@ impl Controls {
             let key = state.map.get(id).map(|control| control.node.key.clone());
             if let Some(key) = key {
                 if let Ok(read) = self.source.read_part(window_id, &key).await {
+                    let menus_cut = read.menus_cut;
                     let diff = state.map.apply_part(id, read);
-                    state.remember_gone(&diff);
+                    if !menus_cut {
+                        state.remember_gone(&diff);
+                    }
                 }
             }
         }
@@ -255,9 +258,25 @@ impl Controls {
 
 const TOO_LARGE: &str = "the window has too many controls to read them all, so that is not sure";
 
-/// Whether the last read left controls out.
-fn is_incomplete(map: &ControlMap) -> bool {
-    map.current().is_some_and(|window| window.truncated)
+const MENUS_CUT: &str = "the app's menus could not be read whole, so that is not sure; for a control of the window itself use its number";
+
+/// Why a control that was not found may still be there.
+fn not_sure(state: &State) -> Look {
+    let is_cut = state.map.current().is_some_and(|window| window.truncated);
+    Look::not_yet(if is_cut { TOO_LARGE } else { MENUS_CUT })
+}
+
+/// Whether the last read may have left `target` out.
+fn is_incomplete(state: &State, target: &str) -> bool {
+    state.map.current().is_some_and(|window| {
+        // A number that was seen to go, other than a menu entry that may only
+        // have been left out, is gone whatever the menus have.
+        let is_gone = || {
+            let id = target.parse::<ControlId>().ok();
+            id.is_some_and(|id| state.gone.contains_key(&id))
+        };
+        window.truncated || (window.menus_cut && !is_gone())
+    })
 }
 
 /// Whether the last read says what text the control has.
