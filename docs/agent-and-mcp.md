@@ -33,7 +33,7 @@ The built-in tools cover capture, [app controls](#using-apps-through-their-contr
 - Input budgets include the proposed call: at most 5 mouse-button pairs (a double-click counts twice; a drag or a `use_control` counts once) and 200 typed Unicode characters per rolling second. Larger typing calls are refused before any characters are sent; use shorter actions and wait between batches. Partially failed emissions still consume their reserved budget.
 - On Windows, a second launch signals the authenticated, same-user/login-session instance instead of starting another pet/agent. Busy or unresponsive instances do not cause a duplicate launch; restart after terminating the existing process if necessary.
 - KDE Wayland agent capture and input share a consented, run-scoped portal session. Chat capture remains read-only. Typing assumes a US layout and rejects unsupported characters; window enumeration/focusing are unavailable on Wayland.
-- Application identifiers are plain names on Windows (`notepad`) and installed desktop IDs on Linux (`org.kde.kwrite`). `find_on_screen` returns normalized coordinates on the captured monitor, not an automatic click.
+- Application identifiers are plain names on Windows (`notepad`) and installed desktop IDs on Linux (`org.kde.kwrite`). `click_on` takes a description of the target and clicks it. It looks for the target among the app's controls first, and in a screenshot only if it is not found there.
 - `remember`/`recall` use encrypted memory and respect the memory setting.
 - Windows config is under `%APPDATA%/hamnava`, data under `%LOCALAPPDATA%/hamnava`. Linux uses XDG config/data locations, falling back to `~/.config/hamnava` and `~/.local/share/hamnava`. Environment values are never stored in these config files.
 

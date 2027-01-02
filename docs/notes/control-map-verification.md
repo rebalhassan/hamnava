@@ -4,7 +4,7 @@ What was tested before the agent could use apps through their own controls, and 
 
 ## Windows
 
-Run on 2 January 2027 on a real Windows 11 desktop. 11 live tests passed. They used small test windows, a Windows Forms table and Chrome.
+Run on 2 January 2027 on a real Windows 11 desktop. 11 of the 12 tests listed below were run, and all 11 passed. `live_reads_notepad` was not run. The others used small test windows, a Windows Forms table and Chrome.
 
 | Measured | Result |
 |---|---|
