@@ -3,6 +3,10 @@
 
 use hamnava_platform::{ActOutcome, PlatformError};
 
+use crate::permissions::{denied, Permission};
+
+/// `kAXErrorAPIDisabled`: the Accessibility permission is missing.
+pub const API_DISABLED: i32 = -25211;
 /// `kAXErrorInvalidUIElement`.
 pub const INVALID_ELEMENT: i32 = -25202;
 /// `kAXErrorCannotComplete`.
@@ -60,6 +64,7 @@ pub fn sent(result: Result<(), Undone>) -> Result<ActOutcome, PlatformError> {
         Err(Undone::NeverSent) => Err(PlatformError::Unavailable(
             "the app did not answer in time; nothing was done".into(),
         )),
+        Err(Undone::Answered(API_DISABLED)) => Err(denied(Permission::Accessibility)),
         Err(Undone::Answered(code)) => Err(unknown(&format!("the app reported an error ({code})"))),
     }
 }
@@ -92,10 +97,16 @@ mod tests {
     #[test]
     fn another_error_leaves_the_result_unknown() {
         // -25200 is the general failure that macOS gives back itself.
-        for code in [-25200, -25201, -25211, 1] {
+        for code in [-25200, -25201, 1] {
             let error = sent(Err(Undone::Answered(code))).unwrap_err();
             assert!(matches!(error, PlatformError::ResultUnknown(_)), "{code}");
         }
+    }
+
+    #[test]
+    fn without_the_permission_nothing_was_done() {
+        let error = sent(Err(Undone::Answered(API_DISABLED))).unwrap_err();
+        assert!(matches!(error, PlatformError::PermissionDenied(_)));
     }
 
     #[test]
