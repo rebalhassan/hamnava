@@ -16,6 +16,32 @@ use windows_sys::Win32::{
 /// Enumerates visible Windows application windows.
 pub struct WindowsWindowManager;
 
+/// The file name of a process's program without `.exe`; empty when Windows
+/// does not tell.
+pub fn program_of(pid: u32) -> String {
+    let mut path = vec![0_u16; 32768];
+    let mut length = 32768;
+    // SAFETY: the handle is checked and closed; path holds `length` units.
+    let is_named = unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return String::new();
+        }
+        let done = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &raw mut length);
+        CloseHandle(process);
+        done != 0
+    };
+    if !is_named {
+        return String::new();
+    }
+    let length = usize::try_from(length).unwrap_or(0);
+    let path = String::from_utf16_lossy(path.get(..length).unwrap_or_default());
+    std::path::Path::new(&path)
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 unsafe extern "system" fn collect(window: HWND, data: LPARAM) -> BOOL {
     // SAFETY: EnumWindows supplies a valid window handle; data points to the
     // exclusively borrowed Vec for this synchronous enumeration call.
@@ -39,23 +65,7 @@ unsafe extern "system" fn collect(window: HWND, data: LPARAM) -> BOOL {
         let title = String::from_utf16_lossy(text.get(..len).unwrap_or_default());
         let mut pid = 0;
         GetWindowThreadProcessId(window, &raw mut pid);
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        let mut app = String::new();
-        if !process.is_null() {
-            let mut path = vec![0_u16; 32768];
-            let mut length = 32768;
-            if QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &raw mut length) != 0 {
-                let path = String::from_utf16_lossy(
-                    path.get(..usize::try_from(length).unwrap_or(0))
-                        .unwrap_or_default(),
-                );
-                app = std::path::Path::new(&path)
-                    .file_stem()
-                    .map(|stem| stem.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-            }
-            CloseHandle(process);
-        }
+        let app = program_of(pid);
         let output = &mut *(data as *mut Vec<WindowSummary>);
         output.push(WindowSummary {
             id: (window as usize).to_string(),

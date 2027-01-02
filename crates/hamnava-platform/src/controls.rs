@@ -248,8 +248,8 @@ pub trait ControlSource: Send + Sync {
     }
 
     /// Whether one of Hamnava's own windows would take a click at this point,
-    /// in physical pixels of the virtual desktop. Windows of Hamnava that let
-    /// clicks through do not count.
+    /// in physical pixels of the virtual desktop. Those of a second Hamnava
+    /// count too; windows that let clicks through do not.
     ///
     /// # Errors
     /// Returns an error if the system cannot say. Callers must then not click.

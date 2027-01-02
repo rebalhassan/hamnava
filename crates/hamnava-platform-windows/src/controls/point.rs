@@ -8,6 +8,7 @@ use windows_sys::Win32::{
 };
 
 use super::read::{process_of, unavailable};
+use crate::windows_list::program_of;
 
 /// Far longer than Windows needs to answer.
 const WAIT: Duration = Duration::from_millis(500);
@@ -17,12 +18,25 @@ fn goes_to(at: Option<u32>, app: u32, own: u32) -> bool {
     app != 0 && app != own && at == Some(app)
 }
 
-/// Whether the app at the point is Hamnava. Nothing at the point is not.
-fn is_own(at: Option<u32>, own: u32) -> Result<bool, PlatformError> {
+/// Whether the app at the point is Hamnava, this process or another one of the
+/// same program. Nothing at the point is not.
+fn is_own(
+    at: Option<u32>,
+    own: u32,
+    program_of: impl Fn(u32) -> String,
+) -> Result<bool, PlatformError> {
+    let unknown = || unavailable("the window at that point is not known");
     match at {
         // It closed meanwhile, or Windows did not name its process.
-        Some(0) => Err(unavailable("the window at that point is not known")),
-        at => Ok(at == Some(own)),
+        Some(0) => Err(unknown()),
+        Some(at) if at != own => {
+            let (there, hamnava) = (program_of(at), program_of(own));
+            if there.is_empty() || hamnava.is_empty() {
+                return Err(unknown());
+            }
+            Ok(there.eq_ignore_ascii_case(&hamnava))
+        }
+        at => Ok(at.is_some()),
     }
 }
 
@@ -56,7 +70,7 @@ pub(super) async fn takes_click(window_id: &str, x: i32, y: i32) -> Result<bool,
 }
 
 pub(super) async fn hamnava_takes_click(x: i32, y: i32) -> Result<bool, PlatformError> {
-    look(move || is_own(process_at(x, y), std::process::id())).await
+    look(move || is_own(process_at(x, y), std::process::id(), program_of)).await
 }
 
 /// Not on the controls thread, which an app can keep busy.
@@ -101,12 +115,33 @@ mod tests {
     }
 
     #[test]
-    fn only_hamnavas_own_window_is_its_own() {
-        let (own, other) = (1, 2);
-        assert!(is_own(Some(own), own).unwrap());
-        assert!(!is_own(Some(other), own).unwrap());
-        assert!(!is_own(None, own).unwrap());
-        assert!(is_own(Some(0), own).is_err());
+    fn hamnavas_windows_are_known_by_process_and_program() {
+        let (own, twin, other, nameless) = (1, 2, 3, 4);
+        let is_own = |at| {
+            is_own(at, own, |process| {
+                match process {
+                    1 => "hamnava",
+                    2 => "Hamnava",
+                    3 => "explorer",
+                    _ => "",
+                }
+                .into()
+            })
+        };
+        assert!(is_own(Some(own)).unwrap());
+        assert!(is_own(Some(twin)).unwrap(), "a second Hamnava");
+        assert!(!is_own(Some(other)).unwrap());
+        assert!(!is_own(None).unwrap());
+        assert!(is_own(Some(0)).is_err());
+        assert!(is_own(Some(nameless)).is_err(), "it could be Hamnava");
+    }
+
+    #[test]
+    fn a_process_is_named_by_its_program() {
+        let exe = std::env::current_exe().unwrap();
+        let stem = exe.file_stem().unwrap().to_string_lossy();
+        assert_eq!(program_of(std::process::id()), stem);
+        assert_eq!(program_of(0), "");
     }
 
     #[tokio::test]

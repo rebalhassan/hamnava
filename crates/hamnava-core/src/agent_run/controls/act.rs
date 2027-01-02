@@ -34,6 +34,13 @@ pub(in crate::agent_run) const SELECT_ALL: &str = if cfg!(target_os = "macos") {
     "Ctrl+A"
 };
 
+/// The keys go to where the cursor is, and a press can put it anywhere.
+const TYPE_IT_YOURSELF: &str = if cfg!(target_os = "macos") {
+    "This field only takes typing, and that goes for one line of 200 characters at most. Nothing was done. For more, press the field, then press_keys Cmd+Down to add at the end or Cmd+A to replace all, then type_text for each part of a line. For a new line, use press_keys with Shift+Enter or Enter; Enter may send a form."
+} else {
+    "This field only takes typing, and that goes for one line of 200 characters at most. Nothing was done. For more, press the field, then press_keys Ctrl+End to add at the end or Ctrl+A to replace all, then type_text for each part of a line. For a new line, use press_keys with Shift+Enter or Enter; Enter may send a form."
+};
+
 const NO_INPUT: &str = "this platform cannot inject input";
 const NO_CONTROLS: &str = "app controls are not available on this system";
 
@@ -199,9 +206,7 @@ impl Actuator {
         let controls = self.controls.as_ref().ok_or(NO_CONTROLS)?;
         // Enter or Tab would leave the field, or send what is in it.
         if text.chars().count() > MAX_TYPED || text.chars().any(char::is_control) {
-            return Err(
-                "This field only takes typing, and that goes for one line of 200 characters at most. Nothing was done. For more, press the field and use type_text for each part of a line; it adds to what is there. For a new line, use press_keys with Shift+Enter or Enter; Enter may send a form.".into(),
-            );
+            return Err(TYPE_IT_YOURSELF.into());
         }
         let not_typed = |reason: String| format!("Nothing was typed into the field: {reason}");
         // The platform checks that the field and its row are still the same.
