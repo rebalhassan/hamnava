@@ -666,10 +666,11 @@ async fn taking_the_mouse_during_a_wait_stops_a_plan_that_drives() {
     let first = vec![
         wait_for("Save", "appears", 100),
         wait(1_500),
-        wait(10),
+        wait(200),
         use_control("Save", "press"),
     ];
     let run = grabbed(FakeControls::of(app()), ("read:", 500), vec![first]).await;
+    assert_eq!(run.run.summary.rows.len(), 2, "the rest of the plan ran");
     assert_eq!(run.acts(), [] as [String; 0]);
 }
 
