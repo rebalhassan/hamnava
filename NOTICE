@@ -13,3 +13,7 @@ This repository includes third-party code under its own licence:
 - vendor/bindgen
   rust-bindgen 0.69.5 with one backported fix, described in vendor/bindgen/PATCH.md.
   BSD 3-Clause License: vendor/bindgen/LICENSE
+
+- vendor/tauri-runtime-wry
+  tauri-runtime-wry 2.11.4 with one backported fix, described in vendor/tauri-runtime-wry/PATCH.md.
+  Apache License 2.0 or MIT License: vendor/tauri-runtime-wry/LICENSE_APACHE-2.0, LICENSE_MIT

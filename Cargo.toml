@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-# Third-party compatibility backport, not an application workspace member.
-exclude = ["vendor/bindgen"]
+# Third-party backports, not application workspace members.
+exclude = ["vendor/bindgen", "vendor/tauri-runtime-wry"]
 members = [
   "crates/hamnava-audio",
   "crates/hamnava-core",
@@ -27,6 +27,8 @@ members = [
 # Preserve whisper-rs 0.13.2 and its MSRV while fixing LLVM 22 forward declarations.
 [patch.crates-io]
 bindgen = { path = "vendor/bindgen" }
+# Window handles cloned off the main thread corrupted memory; see its PATCH.md.
+tauri-runtime-wry = { path = "vendor/tauri-runtime-wry" }
 
 [workspace.package]
 edition = "2021"
