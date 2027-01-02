@@ -317,7 +317,7 @@ impl ControlSource for FakeSource {
         self.log(format!("takes_click:{window_id}"));
         self.fake
             .takes_click
-            .unwrap_or(Ok(!self.fake.pet_is_solid()))
+            .unwrap_or_else(|| Ok(!self.fake.pet_is_solid()))
             .map_err(|error| PlatformError::Unavailable(error.into()))
     }
 
@@ -325,7 +325,7 @@ impl ControlSource for FakeSource {
         self.log("hamnava_takes_click".into());
         self.fake
             .hamnava_takes_click
-            .unwrap_or(Ok(self.fake.pet_is_solid()))
+            .unwrap_or_else(|| Ok(self.fake.pet_is_solid()))
             .map_err(|error| PlatformError::Unavailable(error.into()))
     }
 

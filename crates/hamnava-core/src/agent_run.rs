@@ -1899,18 +1899,18 @@ pub async fn drive(
             })
             .await;
         let started = std::time::Instant::now();
-        let result = match crate::agent_tools::perform_tool(&toolbox, &call).await {
-            Some(result) => result.map(|outcome| learn(&mut agent, outcome)),
-            None => {
-                let drives = agent.plan_drives();
-                let work = actuator.perform_approved(&call, keyboard_target, agent.known_urls());
-                if only_looks && drives {
-                    actuator.unless_taken(work).await
-                } else if only_looks {
-                    actuator.watched(work).await
-                } else {
-                    work.await
-                }
+        let tool = crate::agent_tools::perform_tool(&toolbox, &call).await;
+        let result = if let Some(result) = tool {
+            result.map(|outcome| learn(&mut agent, outcome))
+        } else {
+            let is_driving = agent.plan_drives();
+            let work = actuator.perform_approved(&call, keyboard_target, agent.known_urls());
+            if only_looks && is_driving {
+                actuator.unless_taken(work).await
+            } else if only_looks {
+                actuator.watched(work).await
+            } else {
+                work.await
             }
         };
         // Never the text itself: only how much was typed, to spot truncation.

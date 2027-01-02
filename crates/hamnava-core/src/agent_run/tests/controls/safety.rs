@@ -664,7 +664,7 @@ async fn taking_the_mouse_during_a_wait_stops_a_plan_that_drives() {
     }
     // The run may not know yet that a press follows.
     let first = vec![
-        find("save"),
+        wait_for("Save", "appears", 100),
         wait(1_500),
         wait(10),
         use_control("Save", "press"),
@@ -675,9 +675,8 @@ async fn taking_the_mouse_during_a_wait_stops_a_plan_that_drives() {
 
 #[tokio::test]
 async fn a_plan_that_only_waits_and_reads_leaves_the_mouse_to_the_user() {
-    let look = vec![find("save"), wait_for("Nowhere", "appears", 1_500)];
-    let rest = vec![find("save"), wait(1_500)];
-    for plan in [look, rest] {
+    for long in [wait_for("Nowhere", "appears", 1_500), wait(1_500)] {
+        let plan = vec![wait_for("Save", "appears", 100), long];
         let plans = vec![plan, vec![use_control("Save", "press")]];
         let run = grabbed(FakeControls::of(app()), ("read:", 600), plans).await;
         assert_eq!(run.acts(), ["act:editor:Press:Save:None"]);
@@ -723,7 +722,7 @@ async fn taking_the_mouse_right_before_the_pointer_moves_stops_that() {
     fake = with_hand(fake.acting(Ok(ActOutcome::Unsupported)));
     fake.grab_at_hit = true;
     let run = steps(fake, vec![use_control("Save", "press")]).await;
-    assert!(!run.fake.logged("grab").is_empty());
+    assert_ne!(run.fake.logged("grab"), [] as [String; 0]);
     assert_eq!(run.fake.logged("move"), [] as [String; 0]);
     assert_eq!(run.clicks(), 0);
 }
