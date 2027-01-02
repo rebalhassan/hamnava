@@ -893,9 +893,10 @@ named mcp__* come from external servers the user enabled. Never invent a result 
 /// One line per built-in tool `role` may use, `name(args): description`,
 /// so models with weak native tool calling still see the full tool set.
 fn tool_reference(role: AgentRole, disabled: &[String]) -> String {
-    let lines: Vec<String> = hamnava_agent::schema::builtin_schemas()
+    let registry = hamnava_agent::schema::McpToolRegistry::default();
+    let hidden = disabled.iter().cloned().collect();
+    let lines: Vec<String> = hamnava_agent::schema::offered(role, &registry, &hidden)
         .into_iter()
-        .filter(|tool| role.allows_name(&tool.name) && !disabled.contains(&tool.name))
         .map(|tool| {
             let args = tool.input_schema["properties"]
                 .as_object()
@@ -1252,6 +1253,7 @@ mod tests {
         for name in hidden.iter().map(String::as_str).chain(["Screen now"]) {
             assert!(!prompt.contains(name), "{name}");
         }
+        assert!(prompt.contains("for example after opening an app so its window can appear"));
         // Not one byte differs from the two texts as they are written.
         let tools = tool_reference(AgentRole::Main, &hidden);
         let whole = format!("{AGENT_CORE}\n\n{tools}\n\n{AGENT_PLAYBOOK}\n\n{TEAMWORK_GUIDANCE}");

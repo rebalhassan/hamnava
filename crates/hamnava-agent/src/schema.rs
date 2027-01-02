@@ -207,7 +207,17 @@ const WAIT_FOR_WINDOW: &str =
     "Pause 100-5000 ms, for example after opening an app so its window can appear.";
 
 /// The tools a run is offered: those of its role without the ones in `hidden`.
-pub(crate) fn offered(
+///
+/// # Examples
+/// ```
+/// use hamnava_agent::{role::AgentRole, schema::{offered, McpToolRegistry}};
+/// let hidden = std::iter::once("click".to_owned()).collect();
+/// let tools = offered(AgentRole::Main, &McpToolRegistry::default(), &hidden);
+/// assert!(!tools.iter().any(|tool| tool.name == "click"));
+/// ```
+#[must_use]
+#[allow(clippy::implicit_hasher)] // Only ever called with the set of a run.
+pub fn offered(
     role: AgentRole,
     mcp: &McpToolRegistry,
     hidden: &HashSet<String>,
