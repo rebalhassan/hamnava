@@ -1432,6 +1432,39 @@ async fn what_was_seen_in_a_picture_is_not_gone_when_there_is_none() {
 }
 
 #[tokio::test]
+async fn a_classic_window_is_used_by_name_and_seen_in_words_and_in_a_picture() {
+    let fake = FakeControls::default()
+        .then_read("editor", Ok(classic(&[])))
+        .then_read("editor", Ok(classic(&[])))
+        .then_read("editor", Ok(classic(&["File > Save"])));
+    let run = run_batches(
+        fake,
+        capturing(),
+        "editor",
+        vec![
+            vec![find("save")],
+            vec![
+                use_control("File > Save", "press"),
+                wait_for("File > Save", "gone", 400),
+            ],
+        ],
+    )
+    .await;
+    assert_eq!(run.acts(), ["act:editor:Press:File > Save:None"]);
+    assert_eq!(run.clicks(), 0);
+    assert!(run.outcome(1).contains("sent: pressed #7"));
+    let gone = "confirmed: it is not there any more";
+    assert!(run.outcome(2).contains(gone), "{}", run.outcome(2));
+    let prompt = run.prompt();
+    let (_, view) = prompt.split_once("Screen now:").expect("a view");
+    assert!(
+        view.contains("#8 menu item") && view.contains("\"Note\""),
+        "{view}"
+    );
+    assert!(run.run.mock.last_request().unwrap().image.is_some());
+}
+
+#[tokio::test]
 async fn looking_keeps_the_controls_of_a_classic_window_with_its_picture() {
     let fake = FakeControls::default().then_read("editor", Ok(classic(&[])));
     let run = run_batches(fake, capturing(), "editor", vec![vec![find("save")]]).await;
