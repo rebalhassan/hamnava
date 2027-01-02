@@ -95,13 +95,14 @@ fn field_after(
 }
 
 /// Whether a name ends in words for a text field, as in "File name edit".
+/// "Budget document" and "Add field" are as often a file or a button.
 /// "Edit" alone is more often a menu or a button.
 fn is_text_field(name: &str) -> bool {
     let words = name_words(name);
     match words.as_slice() {
         [.., before, last] => match last.as_str() {
-            "edit" | "field" | "textbox" | "input" | "document" | "editor" => true,
-            "box" => matches!(before.as_str(), "text" | "search"),
+            "edit" | "textbox" | "editor" => true,
+            "box" | "field" | "input" => matches!(before.as_str(), "text" | "search"),
             _ => false,
         },
         _ => false,
@@ -324,7 +325,7 @@ fn text_for(field: Option<&str>, text: &str) -> Option<String> {
 /// Whether a field's name says that it takes a password or a code.
 fn is_private_field(name: &str) -> bool {
     /// Found anywhere in the name, with its spaces and signs left out.
-    const PARTS: [&str; 12] = [
+    const PARTS: [&str; 14] = [
         "password",
         "passcode",
         "passphrase",
@@ -337,6 +338,8 @@ fn is_private_field(name: &str) -> bool {
         "cvc",
         "گذرواژه",
         "پسورد",
+        "کلمهعبور",
+        "رمزعبور",
     ];
     /// Whole words only: "Shipping", "Footprint" and the Persian word for
     /// cryptocurrency hold some of these letters too.
@@ -625,10 +628,9 @@ mod tests {
     fn typed_text_shows_right_after_a_named_text_field_gets_the_keyboard() {
         for before in [
             vec![click_on("User name edit")],
-            vec![click_on("Address field")],
+            vec![click_on("Address text field")],
             vec![click_on("Notes text box")],
-            vec![click_on("Chat input")],
-            vec![click_on("Main document")],
+            vec![click_on("Chat text input")],
             vec![click_on("Code Editor")],
             vec![focus("Search box")],
             vec![focus("#63")],
@@ -661,6 +663,9 @@ mod tests {
             vec![click_on("User name")],
             vec![click_on("Edit")],
             vec![click_on("Edit button")],
+            vec![click_on("Budget document")],
+            vec![click_on("Add field")],
+            vec![click_on("Chat input")],
             vec![click_on("Password edit")],
             vec![focus("#12")],
             vec![click("right")],
@@ -726,6 +731,10 @@ mod tests {
             "\u{6af}\u{630}\u{631}\u{648}\u{627}\u{698}\u{647}",
             "\u{6af}\u{630}\u{631}\u{200c}\u{648}\u{627}\u{698}\u{647}",
             "\u{67e}\u{633}\u{648}\u{631}\u{62f}",
+            // Other words for a password, in two words and joined.
+            "\u{6a9}\u{644}\u{645}\u{647} \u{639}\u{628}\u{648}\u{631}",
+            "\u{6a9}\u{644}\u{645}\u{647}\u{200c}\u{639}\u{628}\u{648}\u{631}",
+            "\u{631}\u{645}\u{632}\u{639}\u{628}\u{648}\u{631}",
         ] {
             assert!(is_private_field(name), "{name:?}");
         }
