@@ -37,7 +37,7 @@ services below. The server does not save them.
 
 | Service | What it gets | When |
 |---|---|---|
-| Your model provider, such as Anthropic | Prompts, screenshots, recalled memories | You ask something. Not with a model on your own computer. |
+| Your model provider, such as Anthropic | Prompts, screenshots, recalled memories, and the names and texts of the controls in the window the agent works in, but never the content of password fields | You ask something. Not with a model on your own computer. |
 | ElevenLabs | The text of spoken answers | Hamnava speaks |
 | Tavily | Web searches | Hamnava searches the web |
 | Supabase | Your account data; it hosts the server and database | You sign in or use starter credits |
