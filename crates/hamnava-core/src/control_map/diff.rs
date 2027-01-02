@@ -581,8 +581,13 @@ impl<'src> Tree<'src> {
         let role = |at: usize| self.nodes.get(at).map(|node| node.role);
         let is_in_table = self.outer(at).and_then(role) == Some(ControlRole::Table);
         let inner = self.inner.get(at);
+        // A button that the app drew itself has no role and no value either.
+        let is_plain = role(at) == Some(ControlRole::Other)
+            && self.value(at).is_none()
+            && inner
+                .is_some_and(|inner| inner.iter().all(|at| role(*at) == Some(ControlRole::Text)));
         is_in_table
-            && !self.is_cell(at)
+            && (!self.is_cell(at) || is_plain)
             && !inner.is_some_and(|inner| inner.iter().any(|at| self.is_cell(*at)))
     }
 
@@ -1461,9 +1466,13 @@ impl<'src> Matcher<'src> {
         }
         let mut typed = 0;
         for (at, index) in open.iter().zip(free) {
+            // They can look the same and belong to another row by now.
+            if !self.has_same_values(*at, *index) {
+                return false;
+            }
             match self.new.agreement(*at, &self.old, *index, true) {
                 Agreement::Same => {}
-                Agreement::OneValue if typed == 0 && self.has_same_values(*at, *index) => {
+                Agreement::OneValue if typed == 0 => {
                     typed += 1;
                 }
                 _ => return false,
@@ -3631,6 +3640,90 @@ mod tests {
                 },
                 |_, who| vec![who.to_owned(), format!("Home of {who}")],
             );
+        }
+    }
+
+    #[test]
+    fn a_button_of_a_table_without_rows_stays_with_its_row() {
+        let tables = ["abc", "bc", "ac", "adbc", "dabc", "cba", "adc", "a", "d"];
+        // The button has a text in it or not, and the number of its row or not.
+        // An app that draws it itself gives it no role.
+        for (role, has_text, has_number) in [
+            (ControlRole::Other, false, true),
+            (ControlRole::Other, true, true),
+            (ControlRole::Other, false, false),
+            (ControlRole::Button, false, true),
+            (ControlRole::Button, false, false),
+        ] {
+            let read = |people: &str, keys: &str, read: i32| {
+                let mut nodes = vec![
+                    node(1, None, ControlRole::Window, "App"),
+                    node(2, Some(0), ControlRole::Table, "People"),
+                ];
+                for (place, who) in (1..).zip(people.chars()) {
+                    let key = match keys {
+                        "position" => place * 10,
+                        "row" => i32::try_from(u32::from(who)).unwrap() * 10,
+                        _ => read * 10_000 + place * 10,
+                    };
+                    for column in 1..3 {
+                        let name = format!("Column {column} Row {place}");
+                        let mut cell = node(key + column, Some(1), ControlRole::ListItem, &name);
+                        cell.value = Some(format!("{column} {who}"));
+                        nodes.push(cell);
+                    }
+                    let name = if has_number {
+                        format!("Delete Row {place}")
+                    } else {
+                        "Delete".to_owned()
+                    };
+                    let at = nodes.len();
+                    nodes.push(node(key + 3, Some(1), role, &name));
+                    if has_text {
+                        nodes.push(node(key + 4, Some(at), ControlRole::Text, "Delete"));
+                    }
+                }
+                nodes
+            };
+            let buttons = |map: &ControlMap| -> Vec<ControlId> {
+                let inside = map.children(Some(id(2)));
+                let buttons = inside.iter().filter(|c| c.node.role == role);
+                buttons.map(|c| c.id).collect()
+            };
+            for keys in ["position", "row", "rebuilt"] {
+                for before in tables {
+                    for after in tables {
+                        for whole in [true, false] {
+                            let mut map = ControlMap::new();
+                            map.apply(window("1", read(before, keys, 1)));
+                            let old = buttons(&map);
+                            let now = read(after, keys, 2);
+                            if !whole {
+                                map.apply_part(id(2), window("1", part(&now, 1)));
+                            }
+                            map.apply(window("1", now));
+                            let new = buttons(&map);
+                            let case =
+                                format!("{role:?} {has_text} {has_number} {keys} {before} {after}");
+                            for (now, who) in new.iter().zip(after.chars()) {
+                                for (then, who_before) in old.iter().zip(before.chars()) {
+                                    assert!(now != then || who == who_before, "{case} {whole}");
+                                }
+                            }
+                            if before == after {
+                                assert_eq!(new, old, "{case} {whole}");
+                            }
+                        }
+                    }
+                }
+            }
+            // Alone it does not show whose it is.
+            let mut map = ControlMap::new();
+            map.apply(window("1", read("ab", "position", 1)));
+            let mut alone = part(&read("bc", "position", 2), 4);
+            alone[0].enabled = false;
+            assert_eq!(map.apply_part(id(5), window("1", alone)), Diff::default());
+            assert!(map.get(id(5)).unwrap().node.enabled);
         }
     }
 }
