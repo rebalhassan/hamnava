@@ -242,7 +242,12 @@ async fn after_focus_window_only_that_window_is_used() {
 
 #[tokio::test]
 async fn after_opening_a_program_only_that_program_is_used() {
-    for (id, app_name, uses) in [("mail", "mail", 0), ("settings", "SystemSettings", 1)] {
+    let settings = if cfg!(target_os = "macos") {
+        "System Settings"
+    } else {
+        "SystemSettings"
+    };
+    for (id, app_name, uses) in [("mail", "mail", 0), ("settings", settings, 1)] {
         let mut fake = FakeControls::of(app())
             .then(id, app())
             .with_window(id, app_name);
