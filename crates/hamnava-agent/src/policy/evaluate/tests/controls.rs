@@ -222,7 +222,15 @@ fn a_mac_permission_prompt_blocks_use_control() {
 
 #[test]
 fn password_managers_are_left_alone() {
-    for app in ["Keychain Access", "Passwords", "1Password", "bitwarden"] {
+    for app in [
+        "Keychain Access",
+        "Passwords",
+        "1Password",
+        "bitwarden",
+        "KeePass",
+        "keeperpasswordmanager",
+        "pwsafe",
+    ] {
         for call in inputs() {
             let rule = blocked_by(app, "Vault", &call);
             let expected = Some("block-password-manager");
@@ -242,14 +250,62 @@ fn password_managers_are_left_alone() {
 #[test]
 fn only_the_privacy_panes_of_the_mac_settings_are_left_alone() {
     for call in inputs() {
-        for title in ["Privacy & Security", "Full Disk Access", "Accessibility"] {
+        for title in [
+            "Privacy & Security",
+            "Full Disk Access",
+            "Accessibility",
+            "Camera",
+            "Microphone",
+            "Location Services",
+            "Files & Folders",
+            "Photos",
+            "Contacts",
+            "Calendars",
+            "Reminders",
+            "Bluetooth",
+            "Local Network",
+            "Login Items & Extensions",
+            "Login Items",
+            "Profiles",
+            "Device Management",
+            "Users & Groups",
+            "Remote Desktop",
+            "Sharing",
+            "Lock Screen",
+        ] {
             let rule = blocked_by("System Settings", title, &call);
             let expected = Some("block-privacy-settings");
             assert_eq!(rule.as_deref(), expected, "{title}: {}", call.name());
             // The title alone says nothing: it can be a page or a document.
             assert_eq!(blocked_by("TextEdit", title, &call), None, "{title}");
         }
-        assert_eq!(blocked_by("System Settings", "Displays", &call), None);
+        for title in ["Displays", "Sound", "Appearance", "Date & Time"] {
+            assert_eq!(blocked_by("System Settings", title, &call), None, "{title}");
+        }
+    }
+}
+
+#[test]
+fn mac_settings_without_a_title_are_left_alone() {
+    let mut ctx = base_ctx();
+    ctx.builtin_auto_approved = true;
+    for title in [None, Some(""), Some(" \u{200b}\n")] {
+        for (app, expected) in [
+            ("System Settings", Some("block-privacy-settings")),
+            ("TextEdit", None),
+        ] {
+            ctx.foreground = Some(ForegroundWindowInfo {
+                title: title.map(Into::into),
+                app_id: Some(app.into()),
+            });
+            for call in inputs() {
+                let rule = match evaluate(&call, &ctx, &file()) {
+                    PolicyDecision::Blocked { rule_id, .. } => rule_id,
+                    _ => None,
+                };
+                assert_eq!(rule.as_deref(), expected, "{app} {title:?}");
+            }
+        }
     }
 }
 

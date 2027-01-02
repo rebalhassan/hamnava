@@ -85,7 +85,8 @@ pub struct MatchPredicate {
     pub foreground_class_in: Option<Vec<String>>,
     /// Foreground window title contains one of these.
     pub foreground_title_matches: Option<Vec<String>>,
-    /// The class and the title must both match. Otherwise one is enough.
+    /// The class and the title must both match, and an empty or missing title
+    /// matches. Otherwise one is enough.
     pub foreground_needs_both: Option<bool>,
     /// Foreground window info is unavailable.
     pub foreground_unavailable: Option<bool>,
