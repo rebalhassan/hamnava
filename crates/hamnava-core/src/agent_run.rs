@@ -4,6 +4,7 @@
 //! driver never touches it: it reports what happened as [`RunMsg`]s and
 //! the actor applies them. The driver keeps a private mirror of the state
 //! only to avoid sending a transition that would be illegal.
+use controls::act::Receiver;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,6 +31,7 @@ use crate::event::{CoreEvent, DrawShape};
 use crate::fsm::{transition, AgentState, SessionState, TransitionEvent};
 use crate::types::{ActionId, RiskLevel, StepOutcome};
 
+mod controls;
 mod steps;
 
 /// Extra pause before the screenshot after a batch that launched an app or
@@ -467,7 +469,7 @@ async fn restore_external_focus(
 }
 
 /// This executable's name, as window listings report an app (Windows: exe stem).
-fn own_app_name() -> Option<String> {
+pub fn own_app_name() -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     Some(exe.file_stem()?.to_string_lossy().into_owned())
 }
@@ -540,6 +542,22 @@ pub const fn policy_context() -> PolicyContext {
     }
 }
 
+/// Steps that change nothing and can take long. They can be broken off, and a
+/// plan made of them alone leaves the mouse to the user.
+const fn is_wait_or_read(call: &ToolCall) -> bool {
+    matches!(
+        call,
+        ToolCall::Wait { .. }
+            | ToolCall::WaitFor { .. }
+            | ToolCall::FindControl { .. }
+            | ToolCall::ShowPart { .. }
+    )
+}
+
+fn clicked_at(u: f64, v: f64, monitor: &str) -> String {
+    format!("clicked at u={u:.3} v={v:.3} on monitor {monitor}")
+}
+
 fn monitor_index(monitor: &str) -> Result<u32, String> {
     monitor
         .parse()
@@ -572,6 +590,12 @@ struct Actuator {
     secrets: Arc<dyn SecretStore>,
     observation: ObservationSlot,
     safety: Arc<crate::agent_safety::LiveSafety>,
+    /// `None` where app controls cannot be read, and in a turn no user started.
+    controls: Option<controls::Controls>,
+    /// Watches whether the user takes the mouse; `None` where it cannot.
+    pointer: Option<Arc<PointerMonitor>>,
+    /// Why a step stopped because the user took the mouse. The run stops too.
+    taken: std::sync::Mutex<Option<String>>,
     /// The session's workers, for the main agent's teamwork tools.
     team: Option<Team>,
 }
@@ -714,6 +738,13 @@ impl Actuator {
         &self,
         call: Option<&ToolCall>,
     ) -> Result<Option<crate::agent_safety::KeyboardTarget>, String> {
+        if let (
+            Some(ToolCall::UseControl { .. } | ToolCall::SystemCommand { .. }),
+            Some(controls),
+        ) = (call, &self.controls)
+        {
+            controls.expect_front().await;
+        }
         if !matches!(
             call,
             Some(
@@ -748,6 +779,12 @@ impl Actuator {
         target: Result<Option<crate::agent_safety::KeyboardTarget>, String>,
         known: &KnownUrls,
     ) -> Result<String, String> {
+        if let Some(result) = self.perform_control(call).await {
+            return result;
+        }
+        if let Some(controls) = &self.controls {
+            controls.before(call).await;
+        }
         let target = match target {
             Err(pending) if pending == FOCUS_AFTER_APPROVAL => {
                 let windows = self
@@ -780,47 +817,88 @@ impl Actuator {
                 );
             }
         }
+        let is_click_on = matches!(call, ToolCall::ClickOn { .. });
         let resolved;
+        let mut receiver = Receiver::Window;
         let call = if let ToolCall::ClickOn {
             description,
             button,
             count,
         } = call
         {
-            resolved = self.locate(description, *button, *count).await?;
+            let control = self
+                .unless_taken(self.locate_control(description, *button, *count, target.as_ref()))
+                .await?;
+            let search = self.locate(description, *button, *count);
+            resolved = if let Some(click) = control {
+                click
+            } else {
+                let (click, by_sight) = if self.controls.is_some() {
+                    self.unless_taken(search).await?
+                } else {
+                    search.await?
+                };
+                if by_sight {
+                    receiver = Receiver::NotHamnava;
+                }
+                click
+            };
             &resolved
         } else {
             call
         };
+        if let (ToolCall::Click { u, v, monitor, .. }, Some(_), true) =
+            (call, &self.controls, is_click_on)
+        {
+            let window = target.ok_or("target window control is unavailable")?;
+            self.unless_taken(async {
+                self.show_motion(call).await;
+                Ok(())
+            })
+            .await?;
+            self.click_in(call, &window.window_id, receiver).await?;
+            return Ok(clicked_at(*u, *v, monitor));
+        }
         // A located click_on is guarded exactly like a click the model aimed itself.
         self.safety.guard(call, target.as_ref()).await?;
         self.show_motion(call).await;
         let done = self.perform(call, known).await?;
         Ok(match call {
-            ToolCall::Click { u, v, monitor, .. } if done.is_empty() => {
-                format!("clicked at u={u:.3} v={v:.3} on monitor {monitor}")
-            }
+            ToolCall::Click { u, v, monitor, .. } if done.is_empty() => clicked_at(*u, *v, monitor),
             _ => done,
         })
     }
 
     /// Captures the screen and turns a `click_on` into a click at the centre
-    /// of the described element.
+    /// of the described element. Also whether it was only seen on the screen,
+    /// and not found in the window in front.
     async fn locate(
         &self,
         description: &str,
         button: hamnava_agent::ClickButton,
         count: hamnava_agent::ClickCount,
-    ) -> Result<ToolCall, String> {
+    ) -> Result<(ToolCall, bool), String> {
         if let Some((u, v, monitor)) = self.locate_accessible(description).await {
-            return Ok(ToolCall::Click {
+            let click = ToolCall::Click {
                 u,
                 v,
                 monitor: monitor.to_string(),
                 button,
                 count,
-            });
+            };
+            return Ok((click, false));
         }
+        let click = self.locate_by_sight(description, button, count).await?;
+        Ok((click, true))
+    }
+
+    /// The same by the vision model alone.
+    async fn locate_by_sight(
+        &self,
+        description: &str,
+        button: hamnava_agent::ClickButton,
+        count: hamnava_agent::ClickCount,
+    ) -> Result<ToolCall, String> {
         self.observe().await?;
         let image = self
             .observation
@@ -1301,6 +1379,28 @@ impl Actuator {
     }
 }
 
+/// Clicks where the pointer is.
+async fn press(
+    injector: &ActiveInjector,
+    button: hamnava_agent::ClickButton,
+    count: hamnava_agent::ClickCount,
+) -> Result<(), String> {
+    let button = match button {
+        hamnava_agent::ClickButton::Left => MouseButton::Left,
+        hamnava_agent::ClickButton::Right => MouseButton::Right,
+        hamnava_agent::ClickButton::Middle => MouseButton::Middle,
+    };
+    let count = match count {
+        hamnava_agent::ClickCount::One => 1,
+        hamnava_agent::ClickCount::Two => 2,
+    };
+    injector
+        .click_tagged(button, count)
+        .await
+        .map(drop)
+        .map_err(|e| e.to_string())
+}
+
 async fn act(injector: &ActiveInjector, call: &ToolCall) -> Result<(), String> {
     match call {
         ToolCall::MovePointer { u, v, monitor } => {
@@ -1323,20 +1423,7 @@ async fn act(injector: &ActiveInjector, call: &ToolCall) -> Result<(), String> {
                 .move_pointer_tagged(*u, *v, monitor)
                 .await
                 .map_err(|e| e.to_string())?;
-            let button = match button {
-                hamnava_agent::ClickButton::Left => MouseButton::Left,
-                hamnava_agent::ClickButton::Right => MouseButton::Right,
-                hamnava_agent::ClickButton::Middle => MouseButton::Middle,
-            };
-            let count = match count {
-                hamnava_agent::ClickCount::One => 1,
-                hamnava_agent::ClickCount::Two => 2,
-            };
-            injector
-                .click_tagged(button, count)
-                .await
-                .map(drop)
-                .map_err(|e| e.to_string())
+            press(injector, *button, *count).await
         }
         ToolCall::Scroll {
             u,
@@ -1373,8 +1460,21 @@ async fn act(injector: &ActiveInjector, call: &ToolCall) -> Result<(), String> {
 /// Built-in tools the model is not offered: the user's Never list plus
 /// tools this platform can't perform.
 pub fn hidden_builtin_tools(platform: &dyn PlatformBackend, mut never: Vec<String>) -> Vec<String> {
-    if !platform.draw_supported() && !never.iter().any(|t| t == "draw") {
-        never.push("draw".into());
+    let mut hide = |tools: &[&str]| {
+        for tool in tools {
+            if !never.iter().any(|known| known == tool) {
+                never.push((*tool).to_owned());
+            }
+        }
+    };
+    if !platform.draw_supported() {
+        hide(&["draw"]);
+    }
+    if platform.controls().is_none() {
+        hide(&["find_control", "show_part", "use_control", "wait_for"]);
+    }
+    if platform.system().is_none() {
+        hide(&["system_command"]);
     }
     never.extend(always_hidden());
     never
@@ -1515,8 +1615,14 @@ pub async fn drive(
     });
     let pointer_monitor = platform
         .pointer()
-        .map(hamnava_agent::interrupt::PointerDisplacementMonitor::new);
+        .map(hamnava_agent::interrupt::PointerDisplacementMonitor::new)
+        .map(Arc::new);
     let builtin_never = hidden_builtin_tools(platform.as_ref(), Vec::new());
+    let controls = if unattended {
+        None
+    } else {
+        controls::Controls::new(Arc::clone(&platform), Arc::clone(&safety))
+    };
     let actuator = Actuator {
         events: out.clone(),
         monitor: std::sync::Mutex::new(0),
@@ -1535,6 +1641,9 @@ pub async fn drive(
         secrets,
         observation: Arc::clone(&observation),
         safety: Arc::clone(&safety),
+        controls,
+        pointer: pointer_monitor.clone(),
+        taken: std::sync::Mutex::new(None),
         team: supervisor.map(|supervisor| Team {
             supervisor,
             run_id: run_id.clone(),
@@ -1564,7 +1673,8 @@ pub async fn drive(
     // A follow-up ("label this") is matched with the open canvas's title;
     // an unrelated request is matched alone.
     // Earlier exchanges would match cards for topics that are over.
-    let search_request = crate::prompt::current_request(&request).to_owned();
+    let current = crate::prompt::current_request(&request);
+    let search_request = current.to_owned();
     let search = async move {
         if unattended {
             return None;
@@ -1634,7 +1744,7 @@ pub async fn drive(
     let mut launching = false;
 
     // The user's own movement while submitting the goal is not interference.
-    rebaseline(pointer_monitor.as_ref());
+    rebaseline(pointer_monitor.as_deref());
     laps.lap("loop_setup");
     let mut first_plan = true;
     loop {
@@ -1642,12 +1752,12 @@ pub async fn drive(
         // pointing, drawing and answering leave the pointer to the user.
         // Polling even then keeps the baseline from before planning, so a grab
         // while the model thinks is still caught before the next input action.
-        if let Some(reason) = interference(pointer_monitor.as_ref()).await {
+        if let Some(reason) = interference(pointer_monitor.as_deref()).await {
             if agent.plan_drives() {
                 agent.interrupt(&reason);
                 break;
             }
-            rebaseline(pointer_monitor.as_ref());
+            rebaseline(pointer_monitor.as_deref());
         }
         let report = match agent.run_step().await {
             Ok(report) => report,
@@ -1679,7 +1789,7 @@ pub async fn drive(
             };
             agent.exclude_wait(asked.elapsed());
             agent.resolve_answer(&answer)?;
-            rebaseline(pointer_monitor.as_ref());
+            rebaseline(pointer_monitor.as_deref());
             driver
                 .emit(CoreEvent::AgentStep {
                     step: agent.step(),
@@ -1696,9 +1806,9 @@ pub async fn drive(
                 let Some(prompt) = report.confirm else { break };
                 // Capture before clicking the card can move foreground to Hamnava.
                 keyboard_target = actuator.confirmation_target(agent.pending_call()).await;
-                // No control map to ask yet, so a control number stays "a control".
+                let name_of = |target: &str| actuator.controls.as_ref()?.name_of(target);
                 let steps =
-                    steps::for_card(&mut agent, &prompt.summary, steps::PLAN_WAIT, |_| None).await;
+                    steps::for_card(&mut agent, &prompt.summary, steps::PLAN_WAIT, name_of).await;
                 driver.go(TransitionEvent::PlanProduced).await;
                 driver.go(TransitionEvent::ObservationComplete).await;
                 let details = crate::agent_tools::mcp::confirm_details(agent.pending_call());
@@ -1720,7 +1830,7 @@ pub async fn drive(
                 let (approved, always_allow) = decisions.recv().await.unwrap_or((false, false));
                 agent.exclude_wait(asked.elapsed());
                 // Reaching for the card moved the pointer; that is not interference.
-                rebaseline(pointer_monitor.as_ref());
+                rebaseline(pointer_monitor.as_deref());
                 if approved && asks_computer_use {
                     // Kept for the rest of the session only; never written to disk.
                     computer_use.store(true, std::sync::atomic::Ordering::Release);
@@ -1771,9 +1881,12 @@ pub async fn drive(
         let Some(call) = call else { continue };
 
         // The model may have planned for seconds; check nothing moved meanwhile.
-        if !call.controls_computer() {
-            rebaseline(pointer_monitor.as_ref());
-        } else if let Some(reason) = interference(pointer_monitor.as_ref()).await {
+        let only_looks = is_wait_or_read(&call);
+        if only_looks {
+            // It is watched below: whether its plan drives may not be known yet.
+        } else if !call.controls_computer() {
+            rebaseline(pointer_monitor.as_deref());
+        } else if let Some(reason) = interference(pointer_monitor.as_deref()).await {
             agent.record_outcome(Err(format!("not run: {reason}")))?;
             agent.interrupt(&reason);
             break;
@@ -1786,12 +1899,18 @@ pub async fn drive(
             })
             .await;
         let started = std::time::Instant::now();
-        let result = match crate::agent_tools::perform_tool(&toolbox, &call).await {
-            Some(result) => result.map(|outcome| learn(&mut agent, outcome)),
-            None => {
-                actuator
-                    .perform_approved(&call, keyboard_target, agent.known_urls())
-                    .await
+        let tool = crate::agent_tools::perform_tool(&toolbox, &call).await;
+        let result = if let Some(result) = tool {
+            result.map(|outcome| learn(&mut agent, outcome))
+        } else {
+            let is_driving = agent.plan_drives();
+            let work = actuator.perform_approved(&call, keyboard_target, agent.known_urls());
+            if only_looks && is_driving {
+                actuator.unless_taken(work).await
+            } else if only_looks {
+                actuator.watched(work).await
+            } else {
+                work.await
             }
         };
         // Never the text itself: only how much was typed, to spot truncation.
@@ -1807,7 +1926,15 @@ pub async fn drive(
             typed_chars,
             "action finished"
         );
-        rebaseline(pointer_monitor.as_ref());
+        rebaseline(pointer_monitor.as_deref());
+        // A name that was not found is looked for in a picture next.
+        let missed = actuator
+            .controls
+            .as_ref()
+            .is_some_and(controls::Controls::take_missed)
+            || matches!(call, ToolCall::ClickOn { .. });
+        let missed = missed && result.is_err();
+        let read_now = result.is_ok();
         let outcome = match &result {
             Ok(_) => StepOutcome::Success,
             Err(reason) => StepOutcome::Failure {
@@ -1825,17 +1952,44 @@ pub async fn drive(
                 outcome,
             })
             .await;
+        // What was read goes to the model only: results are stored and shown.
+        for note in actuator
+            .controls
+            .iter()
+            .flat_map(controls::Controls::take_notes)
+        {
+            agent.note_result(call.name().as_ref(), &note);
+        }
+        // Bound first, so that the lock is free again while the run ends.
+        let taken = actuator
+            .taken
+            .lock()
+            .ok()
+            .and_then(|mut taken| taken.take());
+        if let Some(reason) = taken {
+            if only_looks && !agent.plan_drives() {
+                // The rest of the plan may still be on its way.
+                agent.planned_ahead().await;
+            }
+            // The mouse is the user's in a plan that only waits and reads.
+            if !only_looks || agent.plan_drives() {
+                agent.interrupt(&reason);
+                break;
+            }
+        }
         if matches!(call, ToolCall::Observe) {
             screen_changed = false;
         } else {
             screen_changed |= call.changes_screen();
         }
-        launching = match call {
+        launching = match &call {
             ToolCall::OpenApplication { .. } | ToolCall::OpenUrl { .. } => true,
+            ToolCall::SystemCommand { command, .. } if command == "open_settings" => true,
             ToolCall::Wait { .. } => false,
             _ => launching,
         };
-        // Show the planner what its batch did, saving it an observe round trip.
+        // Show the planner what its batch did, saving it an observe round trip:
+        // the controls in words, or a picture where they cannot be read.
         if screen_changed && after == LoopState::Planning && !agent.batch_continues().await {
             screen_changed = false;
             let started = std::time::Instant::now();
@@ -1844,16 +1998,43 @@ pub async fn drive(
             if std::mem::take(&mut launching) {
                 tokio::time::sleep(LAUNCH_SETTLE).await;
             }
-            match actuator.observe_settled().await {
-                Ok(note) => agent.note_result("auto_observe", &note),
-                Err(error) => tracing::debug!(%error, "no screenshot after the batch"),
+            let view = match &actuator.controls {
+                Some(controls) => controls.screen_now(current).await,
+                None => None,
+            };
+            let is_readable = view.is_some();
+            agent.set_view(view);
+            if is_readable && !missed {
+                // What is left here was taken before the screen changed.
+                if let Ok(mut slot) = actuator.observation.lock() {
+                    *slot = None;
+                }
+            } else {
+                match actuator.observe_settled().await {
+                    Ok(note) => agent.note_result("auto_observe", &note),
+                    Err(error) => tracing::debug!(%error, "no screenshot after the batch"),
+                }
             }
             tracing::info!(
                 target: "hamnava_agent::action",
-                tool = "auto_observe",
+                tool = if is_readable { "screen_now" } else { "auto_observe" },
                 ms = started.elapsed().as_millis(),
                 "action finished"
             );
+        } else if matches!(
+            call,
+            ToolCall::FindControl { .. } | ToolCall::ShowPart { .. }
+        ) {
+            let view = match &actuator.controls {
+                Some(controls) if read_now => controls.view(current).await,
+                _ => None,
+            };
+            agent.set_view(view);
+        }
+        if let Some(controls) = &actuator.controls {
+            if after == LoopState::Planning && !agent.batch_continues().await {
+                controls.planning().await;
+            }
         }
         if !matches!(after, LoopState::Done | LoopState::Paused) {
             driver.go(TransitionEvent::StepComplete).await;
@@ -1957,6 +2138,7 @@ mod motion_tests {
 
 #[cfg(test)]
 mod tests {
+    mod controls;
     mod steps;
     mod tools;
 
@@ -2320,10 +2502,15 @@ mod tests {
         );
         assert_eq!(
             never,
-            vec![
-                "click".to_string(),
-                "draw".to_string(),
-                "download_file".to_string()
+            [
+                "click",
+                "draw",
+                "find_control",
+                "show_part",
+                "use_control",
+                "wait_for",
+                "system_command",
+                "download_file"
             ]
         );
         let backend = ScreenBackend {
@@ -2333,7 +2520,14 @@ mod tests {
         };
         assert_eq!(
             hidden_builtin_tools(&backend, Vec::new()),
-            vec!["download_file".to_string()]
+            [
+                "find_control",
+                "show_part",
+                "use_control",
+                "wait_for",
+                "system_command",
+                "download_file"
+            ]
         );
     }
 
@@ -2992,6 +3186,9 @@ mod tests {
         change_foreground_in_plan: bool,
         change_field_during_approval: bool,
         always_allow_input: bool,
+        controls: Option<controls::FakeControls>,
+        has_capturer: bool,
+        unattended: bool,
     }
     #[derive(Clone)]
     struct FocusDesktop {
@@ -3052,10 +3249,13 @@ mod tests {
         }
         async fn foreground(&self) -> Result<Option<String>, PlatformError> {
             let foreground = self.foreground.lock().unwrap().clone();
+            if let Some(fake) = &self.options.controls {
+                fake.looked(&self.foreground);
+            }
             Ok((foreground != "panel").then_some(foreground))
         }
         async fn list(&self) -> Result<Vec<hamnava_platform::WindowSummary>, PlatformError> {
-            Ok(vec![
+            let usual = [
                 hamnava_platform::WindowSummary {
                     id: "editor".into(),
                     app: "editor".into(),
@@ -3071,7 +3271,30 @@ mod tests {
                     app: "Consent".into(),
                     title: "Windows Security".into(),
                 },
-            ])
+            ];
+            let Some(fake) = &self.options.controls else {
+                return Ok(usual.into());
+            };
+            let mut all = fake.windows();
+            let at = if fake.windows_first { all.len() } else { 0 };
+            all.splice(at..at, usual);
+            fake.looked(&self.foreground);
+            fake.grab_while_looking().await;
+            Ok(all)
+        }
+        async fn element_at(
+            &self,
+            _x: i32,
+            _y: i32,
+        ) -> Result<Option<hamnava_platform::MonitorBounds>, PlatformError> {
+            let fake = self.options.controls.as_ref();
+            if let Some(front) = fake.and_then(|fake| fake.front_after_hit.clone()) {
+                *self.foreground.lock().unwrap() = front;
+            }
+            if let Some(fake) = fake {
+                fake.grab_at_hit().await;
+            }
+            Ok(fake.and_then(|fake| fake.hit))
         }
         async fn focus(&self, id: &str) -> Result<(), PlatformError> {
             if !self.restore_allowed {
@@ -3123,11 +3346,17 @@ mod tests {
         async fn press_chord(&self, chord: &str) -> Result<(), PlatformError> {
             self.type_text(chord).await
         }
-        async fn move_pointer(&self, _u: f64, _v: f64, _monitor: u32) -> Result<(), PlatformError> {
+        async fn move_pointer(&self, u: f64, v: f64, _monitor: u32) -> Result<(), PlatformError> {
+            if let Some(fake) = &self.options.controls {
+                fake.moved(u, v, &self.foreground);
+            }
             Ok(())
         }
         async fn click(&self, _button: MouseButton, _count: u8) -> Result<(), PlatformError> {
             self.events.lock().unwrap().push("native-click".into());
+            if let Some(fake) = &self.options.controls {
+                fake.clicked(&self.foreground);
+            }
             Ok(())
         }
         async fn scroll(&self, _dx: i32, _dy: i32) -> Result<(), PlatformError> {
@@ -3137,12 +3366,42 @@ mod tests {
             Ok(())
         }
     }
+    impl FocusDesktop {
+        fn new(restore_allowed: bool, initial: &str, options: FocusOptions) -> Self {
+            Self {
+                foreground: Arc::new(Mutex::new(initial.into())),
+                events: Arc::new(Mutex::new(Vec::new())),
+                restore_allowed,
+                native: Arc::new(Mutex::new(options.native)),
+                inspections: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                focus_epoch: Arc::new(Mutex::new(1)),
+                options,
+            }
+        }
+    }
     impl PlatformBackend for FocusDesktop {
+        fn controls(&self) -> Option<Box<dyn hamnava_platform::ControlSource>> {
+            let fake = self.options.controls.clone()?;
+            fake.starts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(Box::new(controls::FakeSource {
+                fake,
+                foreground: Arc::clone(&self.foreground),
+            }))
+        }
+        fn system(&self) -> Option<Box<dyn hamnava_platform::SystemControl>> {
+            let fake = self.options.controls.clone()?;
+            Some(Box::new(controls::FakeSystem(
+                fake,
+                Arc::clone(&self.foreground),
+            )))
+        }
         fn requires_input_safety(&self) -> bool {
             self.native.lock().unwrap().is_some()
         }
         fn monitor_bounds(&self, monitor: u32) -> Option<hamnava_platform::MonitorBounds> {
-            (monitor == 0).then_some(hamnava_platform::MonitorBounds {
+            // 42 is the screen of `FixedFrameCapturer`.
+            matches!(monitor, 0 | 42).then_some(hamnava_platform::MonitorBounds {
                 x: 0,
                 y: 0,
                 width: 1000,
@@ -3156,12 +3415,18 @@ mod tests {
             None
         }
         fn capturer(&self) -> Option<Box<dyn hamnava_platform::ScreenCapturer>> {
-            None
+            self.options
+                .has_capturer
+                .then(|| Box::new(FixedFrameCapturer) as Box<dyn hamnava_platform::ScreenCapturer>)
         }
         fn injector(&self) -> Option<Box<dyn InputInjector>> {
             Some(Box::new(self.clone()))
         }
         fn pointer(&self) -> Option<Box<dyn hamnava_platform::PointerTracker>> {
+            let fake = self.options.controls.as_ref();
+            if let Some(hand) = fake.and_then(controls::HandPointer::of) {
+                return Some(Box::new(hand));
+            }
             self.options
                 .always_allow_input
                 .then(|| Box::new(StillPointer) as Box<dyn hamnava_platform::PointerTracker>)
@@ -3198,26 +3463,34 @@ mod tests {
         options: FocusOptions,
         responses: Vec<MockResponse>,
     ) -> (RunSummary, Vec<String>) {
-        let desktop = FocusDesktop {
-            foreground: Arc::new(Mutex::new(initial.into())),
-            events: Arc::new(Mutex::new(Vec::new())),
-            restore_allowed,
-            native: Arc::new(Mutex::new(options.native)),
-            inspections: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            focus_epoch: Arc::new(Mutex::new(1)),
-            options: options.clone(),
-        };
+        let run = drive_desktop(approved, restore_allowed, initial, options, responses).await;
+        (run.summary, run.events)
+    }
+    struct DesktopRun {
+        summary: RunSummary,
+        events: Vec<String>,
+        mock: Arc<MockProvider>,
+        msgs: Vec<RunMsg>,
+    }
+    async fn drive_desktop(
+        approved: bool,
+        restore_allowed: bool,
+        initial: &str,
+        options: FocusOptions,
+        responses: Vec<MockResponse>,
+    ) -> DesktopRun {
+        let desktop = FocusDesktop::new(restore_allowed, initial, options.clone());
         let mock = Arc::new(MockProvider::new(ProviderId::Anthropic));
         for response in responses {
             mock.push(response);
         }
         let provider: Arc<dyn Provider> = if options.change_foreground_in_plan {
             Arc::new(safety_driver_tests::ChangingProvider {
-                inner: mock,
+                inner: Arc::clone(&mock),
                 foreground: desktop.foreground.clone(),
             })
         } else {
-            mock
+            Arc::clone(&mock) as Arc<dyn Provider>
         };
         let directory = tempfile::tempdir().unwrap();
         let mut conn = hamnava_memory::db::open_encrypted(
@@ -3247,7 +3520,11 @@ mod tests {
                 )),
                 snip: None,
                 snip_region: None,
-                role: AgentRole::Main,
+                role: if options.unattended {
+                    AgentRole::MainUnattended
+                } else {
+                    AgentRole::Main
+                },
                 supervisor: None,
                 team_context: String::new(),
                 tools: crate::agent_tools::toolbox::ToolDeps::new(Arc::new(
@@ -3266,6 +3543,7 @@ mod tests {
             decide_rx,
             mpsc::channel(1).1,
         ));
+        let mut msgs = Vec::new();
         while let Some(msg) = rx.recv().await {
             if matches!(msg, RunMsg::Event(CoreEvent::ConfirmRequested { .. })) {
                 // Clicking Approve/Deny steals foreground from the editor.
@@ -3273,6 +3551,9 @@ mod tests {
                     .changed_foreground
                     .clone()
                     .unwrap_or_else(|| "panel".into());
+                if let Some(fake) = &options.controls {
+                    fake.card_opened();
+                }
                 if let Some(sensitivity) = options.after_approval {
                     *desktop.native.lock().unwrap() = Some(sensitivity);
                 }
@@ -3281,10 +3562,16 @@ mod tests {
                 }
                 decide_tx.send((approved, false)).await.unwrap();
             }
+            msgs.push(msg);
         }
         let summary = task.await.unwrap().unwrap();
         let events = desktop.events.lock().unwrap().clone();
-        (summary, events)
+        DesktopRun {
+            summary,
+            events,
+            mock,
+            msgs,
+        }
     }
 
     include!("agent_safety_driver_tests.rs");
