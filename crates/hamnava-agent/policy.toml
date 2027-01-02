@@ -104,11 +104,53 @@ description = "Foreground window is a privilege-escalation or lock prompt"
 match.foreground_class_in = [
   "polkit-gnome-authentication-agent-1", "Polkit-kde-authentication-agent-1",
   "Consent.exe", "LockApp.exe", "LogonUI.exe", "winlogon.exe", "CredentialUIBroker.exe",
-  "SecurityAgent",
+  # macOS. The same list as SYSTEM_PROMPTS in hamnava-platform-macos; which of
+  # these really show a prompt is question 8 of docs/notes/mac-live-checks.md.
+  "SecurityAgent", "loginwindow", "coreauthd", "coreautha",
+  "LocalAuthenticationRemoteService", "CoreServicesUIAgent", "UserNotificationCenter",
+  "universalAccessAuthWarn",
 ]
 match.foreground_title_matches = ["screen lock", "enter password"]
 action = "block"
 reason = "The foreground window looks like a system permission or lock prompt."
+
+# The names are those macOS shows. Several are the same on Windows, where the
+# rule counts too. Going to another window stays possible.
+[[rules]]
+id = "block-password-manager"
+description = "Foreground program keeps passwords"
+match.tool_in = [
+  "use_control", "system_command", "type_text", "press_keys",
+  "click", "click_on", "drag", "scroll",
+]
+match.foreground_class_in = [
+  "Keychain Access", "Passwords",
+  "1Password", "1Password 7", "Bitwarden", "Dashlane", "LastPass", "KeePassXC",
+  "MacPass", "Strongbox", "Enpass", "NordPass", "Proton Pass",
+  "Keeper Password Manager", "RoboForm",
+]
+action = "block"
+reason = "The program in front keeps passwords, so Hamnava leaves it alone."
+
+# ASSUMPTION: the title of the window is the name of the pane. Both names are the
+# English ones: on a Mac in another language this rule does not match. The pane
+# for accessibility features has the same title as the one for the permission.
+[[rules]]
+id = "block-privacy-settings"
+description = "The macOS settings that decide what programs may do"
+match.tool_in = [
+  "use_control", "system_command", "type_text", "press_keys",
+  "click", "click_on", "drag", "scroll",
+]
+match.foreground_class_in = ["System Settings"]
+match.foreground_title_matches = [
+  "Privacy & Security", "Accessibility", "Full Disk Access", "Input Monitoring",
+  "Screen Recording", "Screen & System Audio Recording", "Automation",
+  "App Management", "Developer Tools", "Passwords", "Touch ID & Password",
+]
+match.foreground_needs_both = true
+action = "block"
+reason = "These settings decide what programs may do, so Hamnava leaves them to the user."
 
 [[rules]]
 id = "escalate-password-context"

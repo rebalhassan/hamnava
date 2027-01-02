@@ -85,6 +85,8 @@ pub struct MatchPredicate {
     pub foreground_class_in: Option<Vec<String>>,
     /// Foreground window title contains one of these.
     pub foreground_title_matches: Option<Vec<String>>,
+    /// The class and the title must both match. Otherwise one is enough.
+    pub foreground_needs_both: Option<bool>,
     /// Foreground window info is unavailable.
     pub foreground_unavailable: Option<bool>,
     /// Last observation text contains one of these.
@@ -185,7 +187,7 @@ mod tests {
     fn bundled_policy_parses_and_validates() {
         let file = PolicyFile::load_bundled().expect("bundled policy.toml must parse");
         assert_eq!(file.version, 1);
-        assert_eq!(file.rules.len(), 10);
+        assert_eq!(file.rules.len(), 12);
         assert!(file.rules.iter().any(|r| r.id == "block-chord-power"));
     }
 

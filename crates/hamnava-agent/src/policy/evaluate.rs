@@ -66,7 +66,8 @@ fn contains_any(haystack: &str, needles: &[String]) -> bool {
 
 /// Foreground predicates: `foreground_class_in` and
 /// `foreground_title_matches` are alternatives when both are present (a
-/// privileged prompt is recognised by either its class or its title).
+/// privileged prompt is recognised by either its class or its title), unless
+/// `foreground_needs_both` is set.
 fn foreground_matches(m: &MatchPredicate, ctx: &PolicyContext) -> bool {
     if m.foreground_class_in.is_none() && m.foreground_title_matches.is_none() {
         return true;
@@ -88,7 +89,11 @@ fn foreground_matches(m: &MatchPredicate, ctx: &PolicyContext) -> bool {
             .as_ref()
             .is_some_and(|title| contains_any(title, titles))
     });
-    class_hit || title_hit
+    if m.foreground_needs_both == Some(true) {
+        class_hit && title_hit
+    } else {
+        class_hit || title_hit
+    }
 }
 
 fn matches_predicate(m: &MatchPredicate, call: &ToolCall, ctx: &PolicyContext) -> bool {

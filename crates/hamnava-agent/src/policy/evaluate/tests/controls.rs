@@ -174,6 +174,85 @@ fn windows_lock_and_sign_in_screens_block_using_a_control() {
     }
 }
 
+/// The rule that blocks `call` while this window is in front, whatever the user
+/// has allowed.
+fn blocked_by(app: &str, title: &str, call: &ToolCall) -> Option<String> {
+    let mut ctx = base_ctx();
+    ctx.builtin_auto_approved = true;
+    ctx.foreground = Some(ForegroundWindowInfo {
+        title: Some(title.into()),
+        app_id: Some(app.into()),
+    });
+    match evaluate(call, &ctx, &file()) {
+        PolicyDecision::Blocked { rule_id, .. } => rule_id,
+        _ => None,
+    }
+}
+
+fn inputs() -> [ToolCall; 3] {
+    [
+        use_control("Open", ControlAction::Press, None),
+        ToolCall::SystemCommand {
+            command: "mute".into(),
+            value: None,
+        },
+        ToolCall::TypeText { text: "a".into() },
+    ]
+}
+
+#[test]
+fn a_mac_permission_prompt_blocks_use_control() {
+    for app in [
+        "SecurityAgent",
+        "loginwindow",
+        "coreauthd",
+        "coreautha",
+        "LocalAuthenticationRemoteService",
+        "CoreServicesUIAgent",
+        "UserNotificationCenter",
+        "universalAccessAuthWarn",
+    ] {
+        for call in inputs() {
+            let rule = blocked_by(app, "", &call);
+            let expected = Some("block-privileged-foreground");
+            assert_eq!(rule.as_deref(), expected, "{app}: {}", call.name());
+        }
+    }
+}
+
+#[test]
+fn password_managers_are_left_alone() {
+    for app in ["Keychain Access", "Passwords", "1Password", "bitwarden"] {
+        for call in inputs() {
+            let rule = blocked_by(app, "Vault", &call);
+            let expected = Some("block-password-manager");
+            assert_eq!(rule.as_deref(), expected, "{app}: {}", call.name());
+        }
+        // The agent may still go to another window.
+        let leave = ToolCall::FocusWindow {
+            window_id: "7:1".into(),
+        };
+        assert_eq!(blocked_by(app, "Vault", &leave), None);
+    }
+    // Only the program counts: a page about passwords is no password manager.
+    let press = use_control("Open", ControlAction::Press, None);
+    assert_eq!(blocked_by("Safari", "1Password", &press), None);
+}
+
+#[test]
+fn only_the_privacy_panes_of_the_mac_settings_are_left_alone() {
+    for call in inputs() {
+        for title in ["Privacy & Security", "Full Disk Access", "Accessibility"] {
+            let rule = blocked_by("System Settings", title, &call);
+            let expected = Some("block-privacy-settings");
+            assert_eq!(rule.as_deref(), expected, "{title}: {}", call.name());
+            // The title alone says nothing: it can be a page or a document.
+            assert_eq!(blocked_by("TextEdit", title, &call), None, "{title}");
+        }
+        assert_eq!(blocked_by("System Settings", "Displays", &call), None);
+    }
+}
+
 #[test]
 fn the_card_names_a_control_only_by_what_the_user_can_see() {
     let ctx = base_ctx();
