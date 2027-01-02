@@ -302,10 +302,7 @@ mod native {
     ) -> Result<ActOutcome, PlatformError> {
         sound_result(
             SOUND
-                .run(SOUND_TIME, move |(), caller| {
-                    require_session()?;
-                    change(caller)
-                })
+                .run(SOUND_TIME, move |(), caller| change(caller))
                 .await,
         )
     }
@@ -417,6 +414,7 @@ mod native {
     }
 
     fn minimize(window: &Element) -> Result<ActOutcome, PlatformError> {
+        require_session()?;
         let asked = window.set_bool("AXMinimized", true);
         if settled(|| flag(window, "AXMinimized") == Some(true)) {
             return Ok(ActOutcome::Confirmed);
@@ -428,6 +426,7 @@ mod native {
     /// size is only moved, and one with a smallest size stays larger: both end as
     /// sent, and the log says which part was refused.
     fn place(window: &Element, wanted: Frame) -> Result<ActOutcome, PlatformError> {
+        require_session()?;
         let placed = window.set_frame(wanted)?;
         if settled(|| frame_of(window).is_some_and(|now| near(now, wanted))) {
             return Ok(ActOutcome::Confirmed);

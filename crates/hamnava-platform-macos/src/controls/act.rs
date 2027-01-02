@@ -275,6 +275,7 @@ mod native {
         Typed, Ways, APPS_NOTICE,
     };
     use crate::ax::{require_permission, within, Element, MESSAGING_TIMEOUT};
+    use crate::session::require_session;
     use crate::undone::{unknown, Undone, NO_ANSWER};
     use crate::windows_list::{focused_id, Window};
 
@@ -428,6 +429,8 @@ mod native {
             call: impl FnOnce(&Element) -> Result<(), Undone>,
         ) -> Result<ActOutcome, PlatformError> {
             let element = self.element.until(within(ACTION_TIME), ACTION_TIME)?;
+            // The checks took a while, and the screen can be locked since.
+            require_session()?;
             once(|| self.caller.begin_action(), || call(&element))
         }
 
@@ -455,6 +458,7 @@ mod native {
                 element: self.element.until(within(ACTION_TIME), ACTION_TIME)?,
                 text,
             };
+            require_session()?;
             if !self.caller.begin_action() {
                 return Err(left());
             }

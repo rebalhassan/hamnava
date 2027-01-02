@@ -11,6 +11,7 @@ use objc2_core_audio::{
     AudioObjectPropertyAddress, AudioObjectSetPropertyData,
 };
 
+use crate::session::require_session;
 use crate::system::{is_level, sound_error};
 
 /// `kAudioHardwareServiceDeviceProperty_VirtualMainVolume` ("vmvc"), the volume
@@ -120,6 +121,7 @@ const NO_VOLUME: &str = "this sound output has no volume control";
 const NO_MUTE: &str = "this sound output cannot be muted";
 
 fn allowed(begin: impl FnOnce() -> bool) -> Result<(), PlatformError> {
+    require_session()?;
     if begin() {
         Ok(())
     } else {
