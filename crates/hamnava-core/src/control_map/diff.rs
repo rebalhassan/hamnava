@@ -1094,11 +1094,50 @@ fn other_rows(new: &Tree<'_>, old: &Tree<'_>, partner: &[Option<usize>]) -> Vec<
             *entry |= is_new && new.is_cell(at) && is_in_table;
         }
     }
+    let has_same_count = |table: usize| {
+        let before = partner.get(table).copied().flatten();
+        before.and_then(|at| rows_before.get(at)) == rows_now.get(table)
+    };
+    add_unread_rows(new, old, partner, &table, has_same_count, &mut is_other);
     for (at, is_other) in is_other.iter_mut().enumerate() {
         let is_beside = new.outer(at).and_then(|outer| has_other.get(outer)) == Some(&true);
         *is_other |= is_beside && new.is_loose(at);
     }
     is_other
+}
+
+/// A window can have more values than are read. Once a row of a table is another
+/// one, and the number of rows changed or a second row is another one as well,
+/// the rows moved, so those without a compared value are not trusted either.
+fn add_unread_rows(
+    new: &Tree<'_>,
+    old: &Tree<'_>,
+    partner: &[Option<usize>],
+    table: &[Option<usize>],
+    has_same_count: impl Fn(usize) -> bool,
+    is_other: &mut [bool],
+) {
+    let is_compared = |at: usize| {
+        let before = partner.get(at).copied().flatten();
+        new.cell_value(at).is_some() && before.is_some_and(|at| old.cell_value(at).is_some())
+    };
+    let compared = sums_inside(new, is_compared);
+    let cells = sums_inside(new, |at| new.is_cell(at));
+    let is_row =
+        |at: usize| new.is_entry(at) && !new.outer(at).is_some_and(|outer| new.is_entry(outer));
+    let mut others = vec![0_usize; partner.len()];
+    for (at, (is_other, table)) in is_other.iter().zip(table).enumerate() {
+        if let Some(others) = table.and_then(|table| others.get_mut(table)) {
+            *others += usize::from(*is_other && is_row(at));
+        }
+    }
+    for (at, (is_other, table)) in is_other.iter_mut().zip(table).enumerate() {
+        let Some(table) = *table else { continue };
+        let is_unread = cells.get(at) != Some(&0) && compared.get(at) == Some(&0);
+        let enough = if has_same_count(table) { 2 } else { 1 };
+        let moved = others.get(table).is_some_and(|others| *others >= enough);
+        *is_other |= is_unread && moved && is_row(at);
+    }
 }
 
 /// How many controls inside each one, without itself, are like this.
@@ -3501,6 +3540,62 @@ mod tests {
         let mut map = ControlMap::new();
         map.apply(winforms_grid(&[(1, "Anna"), (2, "Ben")]));
         let diff = map.apply(winforms_grid(&[(1, "Anne"), (2, "Ben")]));
+        assert!(diff.added.is_empty() && diff.removed.is_empty());
+        assert_eq!(diff.changed.len(), 1);
+    }
+
+    #[test]
+    fn rows_that_were_not_read_are_not_trusted_when_others_changed() {
+        // Each person has other letters, as digits say nothing.
+        let who = |person: u8| {
+            let letter = |number: u8| char::from(b'a' + number);
+            format!("{}{}", letter(person / 10), letter(person % 10))
+        };
+        let read = |people: &[String]| {
+            let rows: Vec<[&str; 4]> = people.iter().map(|who| [who.as_str(); 4]).collect();
+            let rows: Vec<&[&str]> = rows.iter().map(<[&str; 4]>::as_slice).collect();
+            let mut nodes = data_grid(&rows, ControlRole::ListItem, true);
+            let mut read = 0;
+            for node in &mut nodes {
+                if node.role == ControlRole::Other {
+                    node.value = None;
+                } else if node.value.is_some() {
+                    read += 1;
+                    node.value = node.value.take().filter(|_| read <= 200);
+                }
+            }
+            window("1", nodes)
+        };
+        let all: Vec<String> = (0..100).map(who).collect();
+        let sorted: Vec<String> = all.iter().rev().cloned().collect();
+        // Only one row that was read shows someone else, but one is missing.
+        let mut one_less = all.clone();
+        one_less.remove(49);
+        for after in [&sorted, &one_less] {
+            for whole in [true, false] {
+                let mut map = ControlMap::new();
+                map.apply(read(&all));
+                let old = rows_of(&map);
+                if whole {
+                    map.apply(read(after));
+                } else {
+                    map.apply_part(id(2), window("1", part(&read(after).nodes, 1)));
+                }
+                for (at, ids) in rows_of(&map).iter().enumerate() {
+                    if after[at] == all[at] {
+                        assert_eq!(ids, &old[at], "{at}");
+                    } else {
+                        assert!(ids.iter().all(|id| !old[at].contains(id)), "{whole} {at}");
+                    }
+                }
+            }
+        }
+        // One typed cell says nothing about the others.
+        let mut map = ControlMap::new();
+        map.apply(read(&all));
+        let mut typed = read(&all);
+        typed.nodes[3].value = Some("typed".to_owned());
+        let diff = map.apply(typed);
         assert!(diff.added.is_empty() && diff.removed.is_empty());
         assert_eq!(diff.changed.len(), 1);
     }
