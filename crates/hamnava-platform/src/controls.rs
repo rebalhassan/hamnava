@@ -246,6 +246,18 @@ pub trait ControlSource: Send + Sync {
             "this system cannot say where a click would go".into(),
         ))
     }
+
+    /// Whether one of Hamnava's own windows would take a click at this point,
+    /// in physical pixels of the virtual desktop. Windows of Hamnava that let
+    /// clicks through do not count.
+    ///
+    /// # Errors
+    /// Returns an error if the system cannot say. Callers must then not click.
+    async fn hamnava_takes_click(&self, _x: i32, _y: i32) -> Result<bool, PlatformError> {
+        Err(PlatformError::Unavailable(
+            "this system cannot say where a click would go".into(),
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -278,5 +290,6 @@ mod tests {
     #[tokio::test]
     async fn a_source_that_cannot_look_never_allows_a_click() {
         assert!(Plain.takes_click("1", 0, 0).await.is_err());
+        assert!(Plain.hamnava_takes_click(0, 0).await.is_err());
     }
 }

@@ -58,6 +58,8 @@ pub(super) struct FakeControls {
     after_card: Option<Vec<ControlNode>>,
     /// Whether a click reaches the window; `None` for what fits the pet.
     takes_click: Option<Result<bool, &'static str>>,
+    /// The same for the windows of Hamnava.
+    hamnava_takes_click: Option<Result<bool, &'static str>>,
     /// A window of Hamnava that takes the pointer a moment after it arrives.
     pet: bool,
     arrived: Arc<Mutex<Option<std::time::Instant>>>,
@@ -221,6 +223,11 @@ impl FakeControls {
         }
     }
 
+    fn pet_is_solid(&self) -> bool {
+        let arrived = *self.arrived.lock().unwrap();
+        self.pet && arrived.is_some_and(|at| at.elapsed() >= Duration::from_millis(100))
+    }
+
     fn logged(&self, start: &str) -> Vec<String> {
         let log = self.log.lock().unwrap();
         log.iter()
@@ -294,11 +301,17 @@ impl ControlSource for FakeSource {
 
     async fn takes_click(&self, window_id: &str, _x: i32, _y: i32) -> Result<bool, PlatformError> {
         self.log(format!("takes_click:{window_id}"));
-        let arrived = *self.fake.arrived.lock().unwrap();
-        let is_solid = arrived.is_some_and(|at| at.elapsed() >= Duration::from_millis(100));
         self.fake
             .takes_click
-            .unwrap_or(Ok(!(self.fake.pet && is_solid)))
+            .unwrap_or(Ok(!self.fake.pet_is_solid()))
+            .map_err(|error| PlatformError::Unavailable(error.into()))
+    }
+
+    async fn hamnava_takes_click(&self, _x: i32, _y: i32) -> Result<bool, PlatformError> {
+        self.log("hamnava_takes_click".into());
+        self.fake
+            .hamnava_takes_click
+            .unwrap_or(Ok(self.fake.pet_is_solid()))
             .map_err(|error| PlatformError::Unavailable(error.into()))
     }
 

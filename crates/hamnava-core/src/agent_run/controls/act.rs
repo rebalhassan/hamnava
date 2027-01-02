@@ -45,6 +45,16 @@ enum Hit {
     Unknown,
 }
 
+/// Who may get a click.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::agent_run) enum Receiver {
+    /// Only the program of the window, for a control in it.
+    Window,
+    /// Any but Hamnava, for what was seen on the screen: it can be on the
+    /// taskbar, the desktop or in another program's window.
+    NotHamnava,
+}
+
 /// How a use ended, and what was done to the control.
 struct Done {
     outcome: ActOutcome,
@@ -267,16 +277,18 @@ impl Actuator {
         if !self.may_click(self.hit(&now).await) {
             return Err("Something else may be in front of that control. Nothing was done.".into());
         }
-        self.click_in(&click, &aim.window.id).await
+        self.click_in(&click, &aim.window.id, Receiver::Window)
+            .await
     }
 
     /// Moves the pointer to where `click` goes, and clicks once it is certain
-    /// that the program of `window_id` gets it. The pointer animation is left
-    /// out: the control could move meanwhile.
+    /// that `receiver` gets it. `window_id` must still be in front. The pointer
+    /// animation is left out: the control could move meanwhile.
     pub(in crate::agent_run) async fn click_in(
         &self,
         click: &ToolCall,
         window_id: &str,
+        receiver: Receiver,
     ) -> Result<(), String> {
         let controls = self.controls.as_ref().ok_or(NO_CONTROLS)?;
         let injector = self.injector.as_ref().ok_or(NO_INPUT)?;
@@ -311,8 +323,14 @@ impl Actuator {
         })
         .await?;
         self.safety.guard(click, Some(&window)).await?;
-        if !controls.takes_click(window_id, point).await {
-            return Err("Something else would get that click. Nothing was clicked.".into());
+        match receiver {
+            Receiver::Window if !controls.takes_click(window_id, point).await => {
+                return Err("Something else would get that click. Nothing was clicked.".into());
+            }
+            Receiver::NotHamnava if !controls.misses_hamnava(point).await => {
+                return Err("Hamnava itself may be in front of that. Nothing was clicked. Look again, and use click with u, v if it is free.".into());
+            }
+            Receiver::Window | Receiver::NotHamnava => {}
         }
         press(injector, *button, *count).await
     }
@@ -495,7 +513,7 @@ impl Actuator {
         }
         self.check_mouse().await?;
         self.safety.guard_control(call, Some(window_id)).await?;
-        self.click_in(&click, window_id).await?;
+        self.click_in(&click, window_id, Receiver::Window).await?;
         Ok("sent: clicked where it was seen on the screen".into())
     }
 

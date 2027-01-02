@@ -427,6 +427,14 @@ impl Controls {
         matches!(self.source.takes_click(window_id, x, y).await, Ok(true))
     }
 
+    /// Whether a click here would surely not go to Hamnava itself.
+    async fn misses_hamnava(&self, (x, y): (i64, i64)) -> bool {
+        let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) else {
+            return false;
+        };
+        matches!(self.source.hamnava_takes_click(x, y).await, Ok(false))
+    }
+
     fn miss(&self) {
         self.missed.store(true, Ordering::Relaxed);
     }

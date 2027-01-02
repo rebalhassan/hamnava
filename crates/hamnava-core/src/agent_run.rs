@@ -4,6 +4,7 @@
 //! driver never touches it: it reports what happened as [`RunMsg`]s and
 //! the actor applies them. The driver keeps a private mirror of the state
 //! only to avoid sending a transition that would be illegal.
+use controls::act::Receiver;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -818,6 +819,7 @@ impl Actuator {
         }
         let is_click_on = matches!(call, ToolCall::ClickOn { .. });
         let resolved;
+        let mut receiver = Receiver::Window;
         let call = if let ToolCall::ClickOn {
             description,
             button,
@@ -828,10 +830,18 @@ impl Actuator {
                 .unless_taken(self.locate_control(description, *button, *count, target.as_ref()))
                 .await?;
             let search = self.locate(description, *button, *count);
-            resolved = match control {
-                Some(click) => click,
-                None if self.controls.is_some() => self.unless_taken(search).await?,
-                None => search.await?,
+            resolved = if let Some(click) = control {
+                click
+            } else {
+                let (click, by_sight) = if self.controls.is_some() {
+                    self.unless_taken(search).await?
+                } else {
+                    search.await?
+                };
+                if by_sight {
+                    receiver = Receiver::NotHamnava;
+                }
+                click
             };
             &resolved
         } else {
@@ -846,7 +856,7 @@ impl Actuator {
                 Ok(())
             })
             .await?;
-            self.click_in(call, &window.window_id).await?;
+            self.click_in(call, &window.window_id, receiver).await?;
             return Ok(clicked_at(*u, *v, monitor));
         }
         // A located click_on is guarded exactly like a click the model aimed itself.
@@ -860,23 +870,26 @@ impl Actuator {
     }
 
     /// Captures the screen and turns a `click_on` into a click at the centre
-    /// of the described element.
+    /// of the described element. Also whether it was only seen on the screen,
+    /// and not found in the window in front.
     async fn locate(
         &self,
         description: &str,
         button: hamnava_agent::ClickButton,
         count: hamnava_agent::ClickCount,
-    ) -> Result<ToolCall, String> {
+    ) -> Result<(ToolCall, bool), String> {
         if let Some((u, v, monitor)) = self.locate_accessible(description).await {
-            return Ok(ToolCall::Click {
+            let click = ToolCall::Click {
                 u,
                 v,
                 monitor: monitor.to_string(),
                 button,
                 count,
-            });
+            };
+            return Ok((click, false));
         }
-        self.locate_by_sight(description, button, count).await
+        let click = self.locate_by_sight(description, button, count).await?;
+        Ok((click, true))
     }
 
     /// The same by the vision model alone.

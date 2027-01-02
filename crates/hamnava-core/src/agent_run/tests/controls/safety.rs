@@ -38,8 +38,12 @@ fn wide() -> Vec<ControlNode> {
 
 /// A press of something that only the vision model finds, at the middle.
 async fn by_sight(fake: FakeControls) -> Run {
+    seen(fake, use_control("Round knob", "press")).await
+}
+
+async fn seen(fake: FakeControls, step: (&'static str, serde_json::Value)) -> Run {
     let script = vec![
-        batch(vec![use_control("Round knob", "press")]),
+        batch(vec![step]),
         MockResponse::Events(vec![
             ChatEvent::TextDelta {
                 text: r#"{"found":true,"u":0.5,"v":0.5}"#.into(),
@@ -432,6 +436,42 @@ async fn no_click_is_made_that_another_app_would_get() {
             assert!(!run.outcome(0).starts_with("executed"));
         }
     }
+}
+
+#[tokio::test]
+async fn click_on_by_sight_reaches_the_taskbar_and_other_programs() {
+    let knob = |own| {
+        let mut fake = FakeControls::of(wide());
+        // The program in front would not get it.
+        fake.takes_click = Some(Ok(false));
+        fake.hamnava_takes_click = own;
+        seen(fake, click_on("Round knob"))
+    };
+    let run = knob(None).await;
+    assert_eq!(run.clicks(), 1, "{}", run.outcome(0));
+    let log = run.fake.log.lock().unwrap().clone();
+    let at = log.iter().position(|line| line == "click").unwrap();
+    assert_eq!(log[at - 2..=at], ["move", "hamnava_takes_click", "click"]);
+    // Only Hamnava itself is never clicked, nor when that is not certain.
+    for own in [Ok(true), Err("Hamnava could not check its own windows")] {
+        let run = knob(Some(own)).await;
+        assert_eq!(run.clicks(), 0);
+        let outcome = run.outcome(0);
+        assert!(
+            outcome.contains("Look again") && outcome.contains("click with u, v"),
+            "{outcome}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_control_of_the_window_keeps_the_strict_rule() {
+    // The map has no "Save button" here; the system finds it in the window.
+    let mut fake = FakeControls::of(with(app(), |nodes| nodes[1].name = "Store".into()));
+    fake.takes_click = Some(Ok(false));
+    let run = steps(fake, vec![click_on("Save button")]).await;
+    assert_eq!(run.fake.logged("takes_click").len(), 1);
+    assert_eq!(run.clicks(), 0);
 }
 
 #[tokio::test]
