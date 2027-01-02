@@ -387,7 +387,6 @@ impl Element {
 }
 
 // The control map and the system commands are the callers.
-#[allow(dead_code)]
 impl Element {
     /// The same element, ready for new calls: they fail after `deadline`, and
     /// each may wait `timeout` for the app. The timeout also holds for the

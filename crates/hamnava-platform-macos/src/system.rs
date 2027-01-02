@@ -193,7 +193,6 @@ pub fn is_level(level: f32) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-#[allow(unused_imports)] // not offered yet, see `lib.rs`
 pub use native::MacSystem;
 
 #[cfg(target_os = "macos")]

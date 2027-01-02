@@ -26,22 +26,20 @@ mod process;
 #[cfg(target_os = "macos")]
 mod windows_list;
 
-// Not offered yet: `controls()` and `system()` still return `None`.
-#[allow(dead_code)]
+// Partly gated: off macOS only their tests use the pure half.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod controls;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod session;
-#[allow(dead_code)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod system;
-#[allow(dead_code)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod text;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod undone;
 #[cfg(target_os = "macos")]
-#[allow(dead_code)]
 mod volume;
 
-// Partly gated: off macOS only their tests use the pure half.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod elements;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -56,8 +54,9 @@ mod input_safety;
 mod live;
 
 use hamnava_platform::{
-    AppLauncher, BackendProbe, Capability, CapabilityStatus, HotkeyRegistrar, InputInjector,
-    MonitorBounds, MonitorIdRef, PlatformBackend, PointerTracker, ScreenCapturer, WindowManager,
+    AppLauncher, BackendProbe, Capability, CapabilityStatus, ControlSource, HotkeyRegistrar,
+    InputInjector, MonitorBounds, MonitorIdRef, PlatformBackend, PointerTracker, ScreenCapturer,
+    SystemControl, WindowManager,
 };
 use permissions::{granted, Permission};
 
@@ -210,6 +209,28 @@ impl PlatformBackend for MacosBackend {
         }
     }
 
+    fn controls(&self) -> Option<Box<dyn ControlSource>> {
+        #[cfg(target_os = "macos")]
+        {
+            Some(Box::new(controls::MacControls::new()))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    }
+
+    fn system(&self) -> Option<Box<dyn SystemControl>> {
+        #[cfg(target_os = "macos")]
+        {
+            Some(Box::new(system::MacSystem))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    }
+
     fn launcher(&self) -> Option<Box<dyn AppLauncher>> {
         #[cfg(target_os = "macos")]
         {
@@ -241,6 +262,8 @@ mod tests {
         assert_eq!(b.pointer().is_some(), mac);
         assert_eq!(b.launcher().is_some(), mac);
         assert_eq!(b.windows().is_some(), mac);
+        assert_eq!(b.controls().is_some(), mac);
+        assert_eq!(b.system().is_some(), mac);
         assert_eq!(b.draw_supported(), mac);
         assert_eq!(b.requires_input_safety(), mac);
     }

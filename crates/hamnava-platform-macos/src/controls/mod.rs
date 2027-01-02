@@ -14,7 +14,6 @@ pub use roles::bounds;
 mod live;
 
 #[cfg(target_os = "macos")]
-#[allow(unused_imports)] // not offered yet, see `lib.rs`
 pub use native::MacControls;
 #[cfg(target_os = "macos")]
 pub use read::open_window;
