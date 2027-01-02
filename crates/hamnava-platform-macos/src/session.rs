@@ -88,6 +88,22 @@ mod native {
 
     #[cfg(test)]
     mod tests {
+        use std::time::{Duration, Instant};
+
+        #[test]
+        #[ignore = "live: lock the screen within 10 s, wait 10 s, unlock it"]
+        fn live_a_locked_screen_is_refused() {
+            let end = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < end {
+                if let Err(error) = super::require_session() {
+                    assert!(error.to_string().contains(super::super::LOCKED));
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            panic!("macOS did not say that the screen is locked");
+        }
+
         #[test]
         #[ignore = "live: needs a session with a screen that is not locked"]
         fn live_ci_this_session_is_in_front() {
