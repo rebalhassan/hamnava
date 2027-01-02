@@ -95,6 +95,8 @@ pub(super) struct FakeControls {
     grab_at_look: Option<usize>,
     /// The looks at the list of windows before the first system command.
     lists: Arc<Mutex<Vec<usize>>>,
+    /// Whether only the first picture of a window can be taken.
+    one_picture: bool,
     /// Whether the system does not let Hamnava look at other programs.
     pub no_permission: bool,
     /// How often a source was started.
@@ -322,7 +324,8 @@ impl ControlSource for FakeSource {
 
     async fn recognise_text(&self, window_id: &str) -> Result<Vec<ControlNode>, PlatformError> {
         self.log(format!("text:{window_id}"));
-        let lines = self.fake.text.clone();
+        let is_later = self.fake.one_picture && self.fake.logged("text:").len() > 1;
+        let lines = self.fake.text.clone().filter(|_| !is_later);
         lines.ok_or_else(|| PlatformError::Unavailable("the window is not in front".into()))
     }
 

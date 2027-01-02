@@ -35,7 +35,7 @@ use self::{
     names::{is_number, label, pick, Pick},
     place::Place,
     shown::Shown,
-    text::{is_line, pick_line},
+    text::{is_line, is_picture, pick_line},
 };
 use crate::{
     agent_safety::{missing_permission, FrontWindow, LiveSafety},
@@ -75,9 +75,17 @@ struct State {
     gone: HashMap<ControlId, String>,
     shown: Shown,
     /// Targets that were found at some time.
-    /// A name that one control of a window had, menu entries aside, comes with
-    /// that control and its window.
-    met: HashMap<String, Option<(ControlId, String)>>,
+    met: HashMap<String, Met>,
+}
+
+/// What a target was when it was last found.
+enum Met {
+    /// One control, not a menu entry, and the window it was in.
+    Control(ControlId, String),
+    /// Text that only the picture of a window shows.
+    InPicture,
+    /// A menu entry, or several controls.
+    Other,
 }
 
 impl State {
@@ -93,21 +101,30 @@ impl State {
 
     /// Remembers what was found for `target`, if anything was.
     fn meet(&mut self, target: &str, found: &Pick) {
-        let known = match found {
-            Pick::One(id) => self.map.window_of(*id).and_then(|window| {
-                let is_entry = self.map.menu_entries(window).contains(id);
-                (!is_entry).then(|| (*id, window.to_owned()))
-            }),
+        let id = match found {
+            Pick::One(id) => Some(*id),
             Pick::Equal => None,
             Pick::Close(_) | Pick::Several | Pick::None => return,
         };
-        self.met.insert(target.to_owned(), known);
+        let Some(window) = self.map.current().map(|window| &window.window_id) else {
+            return;
+        };
+        let met = match id {
+            _ if is_picture(window) => Met::InPicture,
+            Some(id) if !self.map.menu_entries(window).contains(&id) => {
+                Met::Control(id, window.clone())
+            }
+            _ => Met::Other,
+        };
+        self.met.insert(target.to_owned(), met);
     }
 
     /// The control of this window that was last found under that name.
     fn met_in(&self, target: &str, window_id: &str) -> Option<ControlId> {
-        let (id, window) = self.met.get(target)?.as_ref()?;
-        (window == window_id).then_some(*id)
+        match self.met.get(target)? {
+            Met::Control(id, window) if window == window_id => Some(*id),
+            _ => None,
+        }
     }
 
     fn remember_gone(&mut self, diff: &Diff) {

@@ -10,7 +10,7 @@ use super::{
     names::{is_text, label, pick, Pick},
     needs_picture,
     text::{is_picture, pick_line},
-    Controls, Seen, State, POLL,
+    Controls, Met, Seen, State, POLL,
 };
 use crate::control_map::{Control, ControlId};
 
@@ -94,12 +94,20 @@ impl Controls {
             .as_ref()
             .map_or(Pick::None, |_| pick(&state.map, target));
         let by_sight = found == Pick::None && needs_picture(&state.map, &read);
+        // Without a picture the controls decide, if only what a menu bar does not
+        // say is missing and the target was not seen in a picture before.
+        let can_decide = wanted == ControlState::Gone
+            && state.map.has_only_menus()
+            && !matches!(state.met.get(target), Some(Met::InPicture));
+        let mut has_picture = false;
         if by_sight {
-            if self.read_text(state, &seen.window).await.is_err() {
+            has_picture = self.read_text(state, &seen.window).await.is_ok();
+            if has_picture {
+                found = pick_line(&state.map, target);
+            } else if read.is_err() || !can_decide {
                 self.miss();
                 return Look::not_yet("the window could not be read");
             }
-            found = pick_line(&state.map, target);
         }
         if read.is_err() && found == Pick::None && wanted == ControlState::Gone {
             return Look::not_yet("the window could not be read");
@@ -109,12 +117,8 @@ impl Controls {
             Pick::One(id) => Some(id),
             Pick::None => None,
             Pick::Equal if wanted == ControlState::Appears => {
-                return self.met(
-                    state,
-                    target,
-                    seen,
-                    Look::met("confirmed: several controls with that name are there"),
-                );
+                let look = Look::met("confirmed: several controls with that name are there");
+                return self.met(state, &seen, look);
             }
             _ if wanted == ControlState::Gone => {
                 return Look::not_yet("something with that name is still there")
@@ -124,11 +128,13 @@ impl Controls {
                 return Look::not_yet("only names with more words in them are there")
             }
         };
+        let was_there = state.met.contains_key(target);
         let look = match (hit, wanted) {
             (None, ControlState::Gone) if is_cut => not_sure(state),
             (None, ControlState::Gone) => match self.is_gone(state, target, &seen).await {
                 // A picture can be read wrongly.
-                Look::Met(..) if by_sight => Look::met("not seen in the window"),
+                Look::Met(..) if has_picture => Look::met("not seen in the window"),
+                Look::Met(..) if by_sight && !was_there => Look::met(NO_CONTROL),
                 look => look,
             },
             (None, _) => {
@@ -142,17 +148,16 @@ impl Controls {
             }
         };
         if matches!(look, Look::Met(..)) {
-            self.met(state, target, seen, look)
+            self.met(state, &seen, look)
         } else {
             look
         }
     }
 
-    fn met(&self, state: &mut State, target: &str, seen: Seen, look: Look) -> Look {
+    fn met(&self, state: &mut State, seen: &Seen, look: Look) -> Look {
         self.missed.store(false, Ordering::Relaxed);
-        state.met.entry(target.to_owned()).or_default();
         if !state.place.needs_look() {
-            state.place.settle(&seen.window, seen.open);
+            state.place.settle(&seen.window, seen.open.clone());
         }
         look
     }
@@ -265,6 +270,10 @@ impl Controls {
         )
     }
 }
+
+/// What a complete read says about a window that may show more than its controls.
+const NO_CONTROL: &str =
+    "no such control is there; whether the window shows that text in another way could not be seen";
 
 const TOO_LARGE: &str = "the window has too many controls to read them all, so that is not sure";
 

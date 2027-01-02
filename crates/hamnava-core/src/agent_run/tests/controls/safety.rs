@@ -895,9 +895,11 @@ async fn gone_after(
     first: Vec<Vec<(&str, serde_json::Value)>>,
     target: &str,
 ) -> String {
-    let fake = reads.into_iter().fold(FakeControls::default(), |fake, read| {
-        fake.then_read("editor", Ok(read))
-    });
+    let fake = reads
+        .into_iter()
+        .fold(FakeControls::default(), |fake, read| {
+            fake.then_read("editor", Ok(read))
+        });
     let steps = first.iter().map(Vec::len).sum();
     let mut batches = first;
     batches.push(vec![wait_for(target, "gone", 400)]);
@@ -1326,4 +1328,105 @@ async fn a_control_that_changed_before_the_click_gets_none() {
             assert_eq!(run.clicks(), 0);
         }
     }
+}
+
+/// A window whose menu bar has most of what can be used in it.
+fn classic(without: &[&str]) -> WindowControls {
+    let mut nodes = vec![
+        node(1, None, ControlRole::Window, "Notes"),
+        node(2, Some(0), ControlRole::Edit, "Note"),
+        node(3, Some(0), ControlRole::Button, "Minimise"),
+        node(4, Some(0), ControlRole::Button, "Maximise"),
+        node(5, Some(0), ControlRole::Button, "Close"),
+        node(6, Some(0), ControlRole::MenuBar, ""),
+        node(7, Some(5), ControlRole::MenuItem, "File > Save"),
+        node(8, Some(5), ControlRole::MenuItem, "File > Print"),
+    ];
+    nodes.retain(|node| !without.contains(&node.name.as_str()));
+    window("editor", nodes)
+}
+
+/// What the window draws itself, as a picture of it shows.
+fn drawn(line: &str) -> Vec<ControlNode> {
+    let mut line = node(1, None, ControlRole::Text, line);
+    line.origin = hamnava_platform::ControlOrigin::RecognisedText;
+    vec![line]
+}
+
+async fn classic_wait(
+    text: Option<Vec<ControlNode>>,
+    reads: Vec<WindowControls>,
+    target: &str,
+) -> Run {
+    let mut fake = reads
+        .into_iter()
+        .fold(FakeControls::default(), |fake, read| {
+            fake.then_read("editor", Ok(read))
+        });
+    fake.text = text;
+    let batches = vec![vec![wait_for(target, "gone", 400)]];
+    run_batches(fake, FocusOptions::default(), "editor", batches).await
+}
+
+#[tokio::test]
+async fn without_a_picture_a_complete_read_says_what_is_gone() {
+    // This one was there, and its window was read whole.
+    let run = classic_wait(
+        None,
+        vec![classic(&[]), classic(&["File > Print"])],
+        "File > Print",
+    )
+    .await;
+    let gone = "confirmed: it is not there any more";
+    assert!(run.outcome(0).contains(gone), "{}", run.outcome(0));
+    // This one may be drawn by the window, which nobody could look at.
+    let run = classic_wait(None, vec![classic(&[])], "Loading").await;
+    let outcome = run.outcome(0);
+    assert!(
+        outcome.contains("executed: no such control is there"),
+        "{outcome}"
+    );
+    assert!(!outcome.contains("confirmed"), "{outcome}");
+}
+
+#[tokio::test]
+async fn without_a_picture_an_incomplete_read_says_nothing() {
+    for is_cut in [false, true] {
+        let mut last = classic(&["Close"]);
+        last.truncated = is_cut;
+        last.menus_cut = !is_cut;
+        let run = classic_wait(None, vec![last], "Loading").await;
+        let outcome = run.outcome(0);
+        assert!(outcome.contains("failed"), "{outcome}");
+    }
+    // Too little of this window can be read to say anything without a picture.
+    let run = classic_wait(
+        None,
+        vec![classic(&["File > Save", "File > Print"])],
+        "Loading",
+    )
+    .await;
+    let outcome = run.outcome(0);
+    assert!(outcome.contains("could not be read"), "{outcome}");
+}
+
+#[tokio::test]
+async fn what_a_window_draws_is_looked_for_in_its_picture() {
+    let run = classic_wait(Some(drawn("Loading")), vec![classic(&[])], "Loading").await;
+    assert!(run.outcome(0).contains("still there"), "{}", run.outcome(0));
+    let run = classic_wait(Some(Vec::new()), vec![classic(&[])], "Loading").await;
+    let outcome = run.outcome(0);
+    assert!(outcome.contains("not seen in the window"), "{outcome}");
+}
+
+#[tokio::test]
+async fn what_was_seen_in_a_picture_is_not_gone_when_there_is_none() {
+    let mut fake = FakeControls::default().then_read("editor", Ok(classic(&[])));
+    fake.text = Some(drawn("Loading"));
+    fake.one_picture = true;
+    let batches = vec![vec![wait_for("Loading", "gone", 400)]];
+    let run = run_batches(fake, FocusOptions::default(), "editor", batches).await;
+    let outcome = run.outcome(0);
+    assert!(run.fake.logged("text:").len() > 1);
+    assert!(outcome.contains("could not be read"), "{outcome}");
 }

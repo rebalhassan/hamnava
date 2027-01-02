@@ -92,13 +92,18 @@ impl ControlMap {
     /// Whether the current window shows too few usable controls to work with. Its
     /// menu bar says nothing about what is in it.
     pub fn blind(&self) -> bool {
-        self.current().map_or(true, |window| {
-            let usable = window
-                .controls
-                .iter()
-                .filter(|c| is_usable(&c.node) && !window.is_in_menu_bar(c.id));
-            usable.take(MIN_USABLE).count() < MIN_USABLE
-        })
+        !self
+            .current()
+            .is_some_and(|window| window.has_enough(|control| !window.is_in_menu_bar(control.id)))
+    }
+
+    /// Whether only the menu bar has enough to work with in a [`Self::blind`]
+    /// window: its controls could be read, but may not be all there is to see.
+    pub fn has_only_menus(&self) -> bool {
+        self.blind()
+            && self
+                .current()
+                .is_some_and(|window| window.has_enough(|_| true))
     }
 
     /// The control that fills over half of the window without saying what is
@@ -109,6 +114,13 @@ impl ControlMap {
 }
 
 impl WindowMap {
+    /// Whether it has enough usable controls of those that `counts` accepts.
+    fn has_enough(&self, counts: impl Fn(&Control) -> bool) -> bool {
+        let usable = self.controls.iter();
+        let usable = usable.filter(|control| is_usable(&control.node) && counts(control));
+        usable.take(MIN_USABLE).count() == MIN_USABLE
+    }
+
     /// The window itself, as opposed to something in it.
     pub(super) fn is_root(&self, control: &Control) -> bool {
         control.node.role == ControlRole::Window
@@ -1266,10 +1278,13 @@ Other parts: #3 menu bar (5), #4 toolbar "Tabs" (4), #9 status bar (6)"#
         let menus = nodes.len();
         fill(&mut nodes, 0, 4, ControlRole::Button);
         let few = map(nodes.clone());
-        assert!(few.blind());
+        assert!(few.blind() && few.has_only_menus());
         assert_eq!(few.unreadable_area(), None);
         fill(&mut nodes, 0, 1, ControlRole::Button);
-        assert!(!map(nodes.clone()).blind());
+        let enough = map(nodes.clone());
+        assert!(!enough.blind() && !enough.has_only_menus());
+        let none = map(nodes.iter().take(1).cloned().collect());
+        assert!(none.blind() && !none.has_only_menus());
         // An open menu that is not in the bar counts.
         nodes.truncate(menus);
         nodes.push(node(900, Some(0), ControlRole::Menu, ""));
