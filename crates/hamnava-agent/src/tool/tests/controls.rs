@@ -300,3 +300,19 @@ fn every_wrong_system_command_can_be_planned_again() {
         assert!(can_be_replanned(&result), "{input}: {result:?}");
     }
 }
+
+#[test]
+fn a_run_without_controls_is_told_to_wait_after_opening_an_app() {
+    let wait = |hidden: &[&str]| {
+        let hidden = hidden.iter().map(|name| (*name).to_owned()).collect();
+        let registry = crate::schema::McpToolRegistry::default();
+        crate::schema::offered(crate::role::AgentRole::Main, &registry, &hidden)
+            .into_iter()
+            .find(|schema| schema.name == "wait")
+            .unwrap()
+            .description
+    };
+    let old = "Pause 100-5000 ms, for example after opening an app so its window can appear.";
+    assert_eq!(wait(&["wait_for"]), old);
+    assert!(!wait(&[]).contains("opening an app"));
+}

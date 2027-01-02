@@ -242,7 +242,12 @@ async fn after_focus_window_only_that_window_is_used() {
 
 #[tokio::test]
 async fn after_opening_a_program_only_that_program_is_used() {
-    for (id, app_name, uses) in [("mail", "mail", 0), ("settings", "SystemSettings", 1)] {
+    let settings = if cfg!(target_os = "macos") {
+        "System Settings"
+    } else {
+        "SystemSettings"
+    };
+    for (id, app_name, uses) in [("mail", "mail", 0), ("settings", settings, 1)] {
         let mut fake = FakeControls::of(app())
             .then(id, app())
             .with_window(id, app_name);
@@ -888,6 +893,108 @@ async fn a_menu_entry_lost_in_cut_menus_is_not_gone() {
     assert!(outcome.contains("confirmed"), "{outcome}");
 }
 
+/// What `wait_for` gone says when the window is read like this, one read
+/// after the other, after these steps.
+async fn gone_after(
+    reads: Vec<WindowControls>,
+    first: Vec<Vec<(&str, serde_json::Value)>>,
+    target: &str,
+) -> String {
+    let fake = reads
+        .into_iter()
+        .fold(FakeControls::default(), |fake, read| {
+            fake.then_read("editor", Ok(read))
+        });
+    let steps = first.iter().map(Vec::len).sum();
+    let mut batches = first;
+    batches.push(vec![wait_for(target, "gone", 400)]);
+    let run = run_batches(fake, FocusOptions::default(), "editor", batches).await;
+    run.outcome(steps).to_owned()
+}
+
+#[tokio::test]
+async fn a_named_control_of_the_window_is_gone_though_menus_are_cut() {
+    let all = || with_menus(&[]);
+    let cut = || with_menus(&["File > New", "Save"]);
+    for (reads, first) in [
+        // Found earlier in this wait, in the map, and by an earlier step.
+        (vec![all(), cut()], vec![]),
+        (vec![all(), cut()], vec![vec![find("help")]]),
+        (
+            vec![all(), all(), cut()],
+            vec![vec![use_control("Save", "press")], vec![find("help")]],
+        ),
+    ] {
+        let outcome = gone_after(reads, first, "Save").await;
+        assert!(
+            outcome.contains("confirmed: #2, which had that name"),
+            "{outcome}"
+        );
+    }
+    // Nothing says that this was ever in the window itself.
+    let outcome = gone_after(vec![cut()], vec![], "Save").await;
+    assert!(!outcome.contains("confirmed"), "{outcome}");
+}
+
+#[tokio::test]
+async fn a_menu_entry_that_went_once_is_not_gone_when_menus_are_cut() {
+    // It went in a complete read and can have come back since.
+    let mut without = with_menus(&["File > New"]);
+    without.menus_cut = false;
+    let reads = vec![
+        with_menus(&[]),
+        without.clone(),
+        without,
+        with_menus(&["File > New"]),
+    ];
+    let first = vec![vec![use_control("File > New", "press")]];
+    let outcome = gone_after(reads, first, "File > New").await;
+    assert!(!outcome.contains("confirmed"), "{outcome}");
+}
+
+#[tokio::test]
+async fn a_control_that_went_in_another_window_says_nothing_about_this_one() {
+    let mut without = with_menus(&["Save"]);
+    without.menus_cut = false;
+    let fake = FakeControls::default()
+        .then_read("editor", Ok(with_menus(&[])))
+        .then_read("editor", Ok(without));
+    let mut cut = with_menus(&["Save"]);
+    cut.window_id = "mail".into();
+    let fake = fake.then_read("mail", Ok(cut)).with_window("mail", "mail");
+    let batches = vec![
+        vec![use_control("Save", "press")],
+        vec![
+            ("focus_window", json!({"window_id": "mail"})),
+            wait_for("Save", "gone", 200),
+        ],
+    ];
+    let run = run_batches(fake, FocusOptions::default(), "editor", batches).await;
+    assert!(run.outcome(0).contains("pressed #2"));
+    let outcome = run.outcome(2);
+    assert!(outcome.contains("menus"), "{outcome}");
+}
+
+#[tokio::test]
+async fn a_name_that_a_menu_entry_has_by_now_is_not_gone_with_the_menus() {
+    let named = |with_button: bool, without: &[&str]| {
+        let mut read = with_menus(without);
+        if with_button {
+            read.nodes[1].name = "New".into();
+        }
+        read
+    };
+    let reads = vec![
+        named(true, &["File > New"]),
+        named(false, &["Save"]),
+        named(false, &["File > New", "Save"]),
+    ];
+    let first = vec![vec![find("help")], vec![find("help")]];
+    let outcome = gone_after(reads, first, "New").await;
+    assert!(!outcome.contains("confirmed"), "{outcome}");
+    assert!(outcome.contains("menus"), "{outcome}");
+}
+
 #[tokio::test]
 async fn any_more_is_only_said_of_what_was_seen() {
     let run = steps(
@@ -1265,4 +1372,216 @@ async fn a_control_that_changed_before_the_click_gets_none() {
             assert_eq!(run.clicks(), 0);
         }
     }
+}
+
+/// A window whose menu bar has most of what can be used in it.
+fn classic(without: &[&str]) -> WindowControls {
+    let mut nodes = vec![
+        node(1, None, ControlRole::Window, "Notes"),
+        node(2, Some(0), ControlRole::Edit, "Note"),
+        node(3, Some(0), ControlRole::Button, "Minimise"),
+        node(4, Some(0), ControlRole::Button, "Maximise"),
+        node(5, Some(0), ControlRole::Button, "Close"),
+        node(6, Some(0), ControlRole::MenuBar, ""),
+        node(7, Some(5), ControlRole::MenuItem, "File > Save"),
+        node(8, Some(5), ControlRole::MenuItem, "File > Print"),
+    ];
+    nodes.retain(|node| !without.contains(&node.name.as_str()));
+    window("editor", nodes)
+}
+
+/// What the window draws itself, as a picture of it shows.
+fn drawn(line: &str) -> Vec<ControlNode> {
+    let mut line = node(1, None, ControlRole::Text, line);
+    line.origin = hamnava_platform::ControlOrigin::RecognisedText;
+    vec![line]
+}
+
+async fn classic_wait(
+    text: Option<Vec<ControlNode>>,
+    reads: Vec<WindowControls>,
+    target: &str,
+) -> Run {
+    let mut fake = reads
+        .into_iter()
+        .fold(FakeControls::default(), |fake, read| {
+            fake.then_read("editor", Ok(read))
+        });
+    fake.text = text;
+    let batches = vec![vec![wait_for(target, "gone", 400)]];
+    run_batches(fake, FocusOptions::default(), "editor", batches).await
+}
+
+#[tokio::test]
+async fn without_a_picture_a_complete_read_says_what_is_gone() {
+    // This one was there, and its window was read whole.
+    let run = classic_wait(
+        None,
+        vec![classic(&[]), classic(&["File > Print"])],
+        "File > Print",
+    )
+    .await;
+    let gone = "confirmed: it is not there any more";
+    assert!(run.outcome(0).contains(gone), "{}", run.outcome(0));
+    // This one may be drawn by the window, which nobody could look at.
+    let run = classic_wait(None, vec![classic(&[])], "Loading").await;
+    let outcome = run.outcome(0);
+    assert!(
+        outcome.contains("executed: no such control is there"),
+        "{outcome}"
+    );
+    assert!(!outcome.contains("confirmed"), "{outcome}");
+}
+
+#[tokio::test]
+async fn without_a_picture_an_incomplete_read_says_nothing() {
+    for is_cut in [false, true] {
+        let mut last = classic(&["Close"]);
+        last.truncated = is_cut;
+        last.menus_cut = !is_cut;
+        let run = classic_wait(None, vec![last], "Loading").await;
+        let outcome = run.outcome(0);
+        assert!(outcome.contains("failed"), "{outcome}");
+    }
+    // Too little of this window can be read to say anything without a picture.
+    let run = classic_wait(
+        None,
+        vec![classic(&["File > Save", "File > Print"])],
+        "Loading",
+    )
+    .await;
+    let outcome = run.outcome(0);
+    assert!(outcome.contains("could not be read"), "{outcome}");
+}
+
+#[tokio::test]
+async fn what_a_window_draws_is_looked_for_in_its_picture() {
+    let run = classic_wait(Some(drawn("Loading")), vec![classic(&[])], "Loading").await;
+    assert!(run.outcome(0).contains("still there"), "{}", run.outcome(0));
+    let run = classic_wait(Some(Vec::new()), vec![classic(&[])], "Loading").await;
+    let outcome = run.outcome(0);
+    assert!(outcome.contains("not seen in the window"), "{outcome}");
+}
+
+#[tokio::test]
+async fn what_was_seen_in_a_picture_is_not_gone_when_there_is_none() {
+    let mut fake = FakeControls::default().then_read("editor", Ok(classic(&[])));
+    fake.text = Some(drawn("Loading"));
+    fake.one_picture = true;
+    let batches = vec![vec![wait_for("Loading", "gone", 400)]];
+    let run = run_batches(fake, FocusOptions::default(), "editor", batches).await;
+    let outcome = run.outcome(0);
+    assert!(run.fake.logged("text:").len() > 1);
+    assert!(outcome.contains("could not be read"), "{outcome}");
+}
+
+#[tokio::test]
+async fn a_classic_window_is_used_by_name_and_seen_in_words_and_in_a_picture() {
+    let fake = FakeControls::default()
+        .then_read("editor", Ok(classic(&[])))
+        .then_read("editor", Ok(classic(&[])))
+        .then_read("editor", Ok(classic(&["File > Save"])));
+    let run = run_batches(
+        fake,
+        capturing(),
+        "editor",
+        vec![
+            vec![find("save")],
+            vec![
+                use_control("File > Save", "press"),
+                wait_for("File > Save", "gone", 400),
+            ],
+        ],
+    )
+    .await;
+    assert_eq!(run.acts(), ["act:editor:Press:File > Save:None"]);
+    assert_eq!(run.clicks(), 0);
+    assert!(run.outcome(1).contains("sent: pressed #7"));
+    let gone = "confirmed: it is not there any more";
+    assert!(run.outcome(2).contains(gone), "{}", run.outcome(2));
+    let prompt = run.prompt();
+    let (_, view) = prompt.split_once("Screen now:").expect("a view");
+    assert!(
+        view.contains("#8 menu item") && view.contains("\"Note\""),
+        "{view}"
+    );
+    assert!(run.run.mock.last_request().unwrap().image.is_some());
+}
+
+#[tokio::test]
+async fn looking_keeps_the_controls_of_a_classic_window_with_its_picture() {
+    let fake = FakeControls::default().then_read("editor", Ok(classic(&[])));
+    let run = run_batches(fake, capturing(), "editor", vec![vec![find("save")]]).await;
+    assert!(run.prompt().contains("Screen now:"));
+    // The controls alone would look like all there is.
+    assert!(run.run.mock.last_request().unwrap().image.is_some());
+}
+
+/// Opens a program that shows `id`, a window of `app_name`.
+async fn launching(
+    app_id: &str,
+    app_name: &str,
+    later: Vec<Vec<(&'static str, serde_json::Value)>>,
+) -> Run {
+    let mut fake = FakeControls::of(app())
+        .then("new", app())
+        .with_window("new", app_name);
+    fake.front_after_launch = Some("new".into());
+    let open = ("open_application", json!({"app_id": app_id}));
+    let mut batches = later;
+    batches[0].insert(0, open);
+    run_batches(fake, native(), "editor", batches).await
+}
+
+#[tokio::test]
+async fn a_program_with_another_name_is_looked_at_and_then_used() {
+    for (id, name) in [
+        ("calc", "ApplicationFrameHost"),
+        ("wt", "WindowsTerminal"),
+        ("com.google.Chrome", "Google Chrome"),
+        ("com.apple.systempreferences", "System Settings"),
+    ] {
+        // It can be waited for, which does not make it the one to use.
+        let run = launching(
+            id,
+            name,
+            vec![
+                vec![
+                    wait_for("Save", "appears", 2_500),
+                    use_control("Save", "press"),
+                ],
+                vec![use_control("Save", "press")],
+            ],
+        )
+        .await;
+        let outcome = run.outcome(1);
+        assert!(outcome.contains("confirmed"), "{id}: {outcome}");
+        let outcome = run.outcome(2);
+        assert!(outcome.contains("look at it first"), "{id}: {outcome}");
+        assert_eq!(run.acts(), ["act:new:Press:Save:None"], "{id}");
+    }
+}
+
+#[tokio::test]
+async fn a_program_that_did_not_come_up_is_never_waited_for_in_the_old_window() {
+    let mut fake = FakeControls::of(app());
+    fake.front_after_launch = None;
+    let run = run_batches(
+        fake,
+        native(),
+        "editor",
+        vec![
+            vec![
+                ("open_application", json!({"app_id": "calc"})),
+                wait_for("Save", "appears", 200),
+            ],
+            vec![use_control("Save", "press")],
+        ],
+    )
+    .await;
+    let outcome = run.outcome(1);
+    assert!(outcome.contains("has not come to the front"), "{outcome}");
+    assert!(!outcome.contains("wait_for"), "{outcome}");
+    // It was in front all along, perhaps. Once seen, it can be used.
+    assert_eq!(run.acts(), ["act:editor:Press:Save:None"]);
 }

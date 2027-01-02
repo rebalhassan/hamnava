@@ -35,7 +35,7 @@ use self::{
     names::{is_number, label, pick, Pick},
     place::Place,
     shown::Shown,
-    text::{is_line, pick_line},
+    text::{is_line, is_picture, pick_line},
 };
 use crate::{
     agent_safety::{missing_permission, FrontWindow, LiveSafety},
@@ -75,7 +75,24 @@ struct State {
     gone: HashMap<ControlId, String>,
     shown: Shown,
     /// Targets that were found at some time.
-    met: HashSet<String>,
+    met: HashMap<String, Met>,
+}
+
+/// The window in front in words.
+pub(super) struct View {
+    pub text: String,
+    /// Whether little more than the menu bar could be read.
+    pub needs_picture: bool,
+}
+
+/// What a target was when it was last found.
+enum Met {
+    /// One control, not a menu entry, and the window it was in.
+    Control(ControlId, String),
+    /// Text that only the picture of a window shows.
+    InPicture,
+    /// A menu entry, or several controls.
+    Other,
 }
 
 impl State {
@@ -85,7 +102,35 @@ impl State {
             place: Place::Start,
             gone: HashMap::new(),
             shown: Shown::default(),
-            met: HashSet::new(),
+            met: HashMap::new(),
+        }
+    }
+
+    /// Remembers what was found for `target`, if anything was.
+    fn meet(&mut self, target: &str, found: &Pick) {
+        let id = match found {
+            Pick::One(id) => Some(*id),
+            Pick::Equal => None,
+            Pick::Close(_) | Pick::Several | Pick::None => return,
+        };
+        let Some(window) = self.map.current().map(|window| &window.window_id) else {
+            return;
+        };
+        let met = match id {
+            _ if is_picture(window) => Met::InPicture,
+            Some(id) if !self.map.menu_entries(window).contains(&id) => {
+                Met::Control(id, window.clone())
+            }
+            _ => Met::Other,
+        };
+        self.met.insert(target.to_owned(), met);
+    }
+
+    /// The control of this window that was last found under that name.
+    fn met_in(&self, target: &str, window_id: &str) -> Option<ControlId> {
+        match self.met.get(target)? {
+            Met::Control(id, window) if window == window_id => Some(*id),
+            _ => None,
         }
     }
 
@@ -254,7 +299,7 @@ impl Controls {
     /// The window in front for the next plan, read until it is at rest.
     /// `None` when it cannot be read well, may not be read, or is Hamnava's
     /// to leave alone; a screenshot has to do then.
-    pub(super) async fn screen_now(&self, request: &str) -> Option<String> {
+    pub(super) async fn screen_now(&self, request: &str) -> Option<View> {
         let mut state = self.state.lock().await;
         let seen = self.look_at_front(&state.place, false).await.ok()?;
         // The agent is about to see this window, so its next steps mean it.
@@ -270,7 +315,7 @@ impl Controls {
     }
 
     /// The same from what was just read.
-    pub(super) async fn view(&self, request: &str) -> Option<String> {
+    pub(super) async fn view(&self, request: &str) -> Option<View> {
         view(&mut *self.state.lock().await, request)
     }
 
@@ -306,6 +351,9 @@ impl Controls {
         if let Ok(Pick::One(id)) = found {
             self.as_shown(&mut state, target, id)?;
         }
+        if let Ok(found) = &found {
+            state.meet(target, found);
+        }
         let found = match found {
             Ok(Pick::One(id)) => aim(&state.map, id, &seen.window, frame).map_or_else(
                 || Found::NotInMap(seen.window.clone(), frame),
@@ -338,9 +386,6 @@ impl Controls {
                 Found::NotInMap(seen.window.clone(), frame)
             }
         };
-        if matches!(found, Found::Control(_)) {
-            state.met.insert(target.to_owned());
-        }
         state.place.settle(&seen.window, seen.open);
         drop(state);
         Ok(found)
@@ -530,14 +575,18 @@ fn is_same(now: &Control, aim: &Aim) -> bool {
     now.node.role == aim.node.role && now.node.name == aim.node.name
 }
 
-fn view(state: &mut State, request: &str) -> Option<String> {
+fn view(state: &mut State, request: &str) -> Option<View> {
     let changes = state.map.take_changes();
-    if state.map.blind() {
+    let needs_picture = state.map.blind();
+    if needs_picture && !state.map.has_only_menus() {
         return None;
     }
-    let view = state.map.screen_now(&changes, request);
-    state.shown.add(&state.map, &view);
-    Some(view)
+    let text = state.map.screen_now(&changes, request);
+    state.shown.add(&state.map, &text);
+    Some(View {
+        text,
+        needs_picture,
+    })
 }
 
 /// Takes in a full read of `window_id`. Returns whether nothing had changed.

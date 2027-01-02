@@ -17,21 +17,28 @@ pub(super) const PLAN_WAIT: Duration = Duration::from_secs(3);
 const MORE_STEPS: &str = "and the steps that follow";
 
 /// The steps to list on the card for the call that waits for an answer: that
-/// call first, then the calls planned after it. Waits at most `wait` for a
-/// plan that is still arriving. The list only informs; nothing is approved by it.
+/// call first, then the calls planned after it. For a call that controls the
+/// computer it waits at most `wait` for a plan that is still arriving; other
+/// calls are approved on their own, so their card comes at once. The list only
+/// informs; nothing is approved by it.
 pub(super) async fn for_card<S: LedgerStore, P: AgentProvider>(
     agent: &mut AgentLoop<S, P>,
     summary: &str,
     wait: Duration,
     name_of: impl Fn(&str) -> Option<String>,
 ) -> Vec<String> {
+    let waits = agent
+        .pending_call()
+        .is_some_and(ToolCall::controls_computer);
+    let wait = if waits { wait } else { Duration::ZERO };
+    // Without a wait this still takes in what has arrived.
     let complete = tokio::time::timeout(wait, agent.planned_ahead())
         .await
         .is_ok();
     let asked = agent.pending_call().cloned();
     let calls: Vec<ToolCall> = asked.into_iter().chain(agent.queued()).collect();
     let mut steps = plain_steps(&calls, summary, name_of);
-    if !complete {
+    if waits && !complete {
         steps.push(MORE_STEPS.into());
     }
     steps
@@ -88,13 +95,14 @@ fn field_after(
 }
 
 /// Whether a name ends in words for a text field, as in "File name edit".
+/// "Budget document" and "Add field" are as often a file or a button.
 /// "Edit" alone is more often a menu or a button.
 fn is_text_field(name: &str) -> bool {
     let words = name_words(name);
     match words.as_slice() {
         [.., before, last] => match last.as_str() {
-            "edit" | "field" | "textbox" | "input" | "document" | "editor" => true,
-            "box" => matches!(before.as_str(), "text" | "search"),
+            "edit" | "textbox" | "editor" => true,
+            "box" | "field" | "input" => matches!(before.as_str(), "text" | "search"),
             _ => false,
         },
         _ => false,
@@ -317,7 +325,7 @@ fn text_for(field: Option<&str>, text: &str) -> Option<String> {
 /// Whether a field's name says that it takes a password or a code.
 fn is_private_field(name: &str) -> bool {
     /// Found anywhere in the name, with its spaces and signs left out.
-    const PARTS: [&str; 12] = [
+    const PARTS: [&str; 14] = [
         "password",
         "passcode",
         "passphrase",
@@ -330,6 +338,8 @@ fn is_private_field(name: &str) -> bool {
         "cvc",
         "گذرواژه",
         "پسورد",
+        "کلمهعبور",
+        "رمزعبور",
     ];
     /// Whole words only: "Shipping", "Footprint" and the Persian word for
     /// cryptocurrency hold some of these letters too.
@@ -618,10 +628,9 @@ mod tests {
     fn typed_text_shows_right_after_a_named_text_field_gets_the_keyboard() {
         for before in [
             vec![click_on("User name edit")],
-            vec![click_on("Address field")],
+            vec![click_on("Address text field")],
             vec![click_on("Notes text box")],
-            vec![click_on("Chat input")],
-            vec![click_on("Main document")],
+            vec![click_on("Chat text input")],
             vec![click_on("Code Editor")],
             vec![focus("Search box")],
             vec![focus("#63")],
@@ -654,6 +663,9 @@ mod tests {
             vec![click_on("User name")],
             vec![click_on("Edit")],
             vec![click_on("Edit button")],
+            vec![click_on("Budget document")],
+            vec![click_on("Add field")],
+            vec![click_on("Chat input")],
             vec![click_on("Password edit")],
             vec![focus("#12")],
             vec![click("right")],
@@ -719,6 +731,10 @@ mod tests {
             "\u{6af}\u{630}\u{631}\u{648}\u{627}\u{698}\u{647}",
             "\u{6af}\u{630}\u{631}\u{200c}\u{648}\u{627}\u{698}\u{647}",
             "\u{67e}\u{633}\u{648}\u{631}\u{62f}",
+            // Other words for a password, in two words and joined.
+            "\u{6a9}\u{644}\u{645}\u{647} \u{639}\u{628}\u{648}\u{631}",
+            "\u{6a9}\u{644}\u{645}\u{647}\u{200c}\u{639}\u{628}\u{648}\u{631}",
+            "\u{631}\u{645}\u{632}\u{639}\u{628}\u{648}\u{631}",
         ] {
             assert!(is_private_field(name), "{name:?}");
         }
@@ -744,16 +760,13 @@ mod tests {
         }
     }
 
-    async fn waiting_agent() -> (
+    async fn waiting_agent(
+        first: ToolCall,
+    ) -> (
         AgentLoop<MemoryLedgerStore, OnePlan>,
         mpsc::Sender<ToolCall>,
     ) {
         let (rest, planned) = mpsc::channel(4);
-        let first = ToolCall::ClickOn {
-            description: "Notes edit".into(),
-            button: ClickButton::Left,
-            count: ClickCount::One,
-        };
         let plan = PlannedCall::Stream(first, String::new(), PlanStream::new(planned, None));
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
         SqliteSchemaMigrator.migrate_to_latest(&mut conn).unwrap();
@@ -778,7 +791,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_slow_plan_lists_what_arrived_and_says_more_follows() {
-        let (mut agent, rest) = waiting_agent().await;
+        let (mut agent, rest) = waiting_agent(ToolCall::ClickOn {
+            description: "Notes edit".into(),
+            button: ClickButton::Left,
+            count: ClickCount::One,
+        })
+        .await;
         rest.send(ToolCall::TypeText {
             text: "hello".into(),
         })
@@ -790,5 +808,25 @@ mod tests {
         drop(rest);
         let whole = for_card(&mut agent, "Run click_on", wait, |_| None).await;
         assert_eq!(whole, ["Click “Notes edit”", "Type “hello”"]);
+    }
+
+    #[tokio::test]
+    async fn a_card_for_a_file_does_not_wait_for_the_rest_of_the_plan() {
+        let (mut agent, rest) = waiting_agent(ToolCall::TrashPath {
+            path: "old.txt".into(),
+        })
+        .await;
+        let started = std::time::Instant::now();
+        let steps = for_card(&mut agent, "Run trash_path", PLAN_WAIT, |_| None).await;
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(steps.len(), 1, "{steps:?}");
+        // What is there already is listed as before.
+        rest.send(ToolCall::TypeText {
+            text: "hello".into(),
+        })
+        .await
+        .unwrap();
+        let steps = for_card(&mut agent, "Run trash_path", PLAN_WAIT, |_| None).await;
+        assert_eq!(steps.len(), 2, "{steps:?}");
     }
 }

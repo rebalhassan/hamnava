@@ -1026,8 +1026,7 @@ impl<S: LedgerStore, P: AgentProvider> AgentLoop<S, P> {
             return Ok(None);
         }
         let prompt = self.build_prompt();
-        let mut schemas = crate::schema::schemas_for(self.role, &self.mcp_registry);
-        schemas.retain(|schema| !self.builtin_never.contains(&schema.name));
+        let schemas = crate::schema::offered(self.role, &self.mcp_registry, &self.builtin_never);
         let started = Instant::now();
         let planned = self.provider.plan(&prompt, &schemas).await?;
         let first_ms = started.elapsed().as_millis();
