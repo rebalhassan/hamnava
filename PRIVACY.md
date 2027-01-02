@@ -1,6 +1,6 @@
 # Privacy policy
 
-Last updated: 27 December 2026
+Last updated: 2 January 2027
 
 Hamnava is made by one person, Rebal Hassan. Questions and requests:
 [rebalhassan007@gmail.com](mailto:rebalhassan007@gmail.com).
@@ -16,8 +16,10 @@ Hamnava is made by one person, Rebal Hassan. Questions and requests:
 
 Your settings, memories, saved conversations and API keys. Memories are
 encrypted and keys are in your system's keychain. Saved conversations are
-ordinary files and are not encrypted. Your voice is turned into text on your
-computer; the recording is not sent anywhere.
+ordinary files and are not encrypted. A log of the agent's actions is kept in the
+same encrypted database as your memories. It includes text the agent typed or
+filled in, and names of buttons and fields it looked for or used by name. Your
+voice is turned into text on your computer; the recording is not sent anywhere.
 
 ## If you sign in for starter credits
 
@@ -29,21 +31,26 @@ I store:
   was in it
 - **sign-in records**, such as when you signed in
 
-While starter credits are on, your prompts, screenshots, recalled memories,
-answers and web searches pass through Hamnava's server on their way to the
-services below. The server does not save them.
+While starter credits are on, your prompts, screenshots, text from app windows,
+recalled memories, answers and web searches pass through Hamnava's server on
+their way to the services below. The server does not save them.
 
 ## Who else gets data
 
 | Service | What it gets | When |
 |---|---|---|
-| Your model provider, such as Anthropic | Prompts, screenshots, recalled memories, and the names and texts of the controls in the window the agent works in, but never the content of password fields | You ask something. Not with a model on your own computer. |
+| Your model provider, such as Anthropic | Prompts, screenshots, text from app windows, recalled memories | You ask something or the agent works for you. Not with a model on your own computer. |
 | ElevenLabs | The text of spoken answers | Hamnava speaks |
 | Tavily | Web searches | Hamnava searches the web |
 | Supabase | Your account data; it hosts the server and database | You sign in or use starter credits |
 | Cloudflare Turnstile | Your IP address and browser details, to block bots | You open the sign-in form |
 | Hugging Face and GitHub | Your IP address; they host the voice models | A voice model downloads, which starts by itself on first launch |
 | PostHog | Anonymous usage and error reports | Release builds, unless you turn it off |
+
+On Windows and macOS, when the agent works in an app, it sends the names and
+contents of buttons, fields and other controls in the front window to your model
+provider as text. It often does this instead of sending a screenshot. Fields that
+the app marks as password fields are not read.
 
 Websites Hamnava opens, and any connectors or MCP servers you add, get what is
 sent to them. Each service has its own privacy policy and may keep data for its
