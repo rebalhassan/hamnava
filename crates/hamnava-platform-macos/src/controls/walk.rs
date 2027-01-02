@@ -585,20 +585,12 @@ pub(super) struct Found {
     pub(super) nodes: Vec<ControlNode>,
     /// Where each control was, for describing it again.
     pub(super) places: HashMap<ControlKey, Place>,
-    /// Whether something that should be here is missing.
+    /// Whether something of the window that should be here is missing.
     pub(super) truncated: bool,
-    /// Whether the menus have more entries than [`MENU_NODES`].
+    /// Whether something of the menu bar is missing.
     pub(super) menus_cut: bool,
     /// Whether a web page with something in it is there.
     pub(super) page: bool,
-}
-
-impl Found {
-    /// Whether the read counts as not complete. The contract has one flag for a
-    /// window and its menus, so menus that were cut count too.
-    pub(super) const fn incomplete(&self) -> bool {
-        self.truncated || self.menus_cut
-    }
 }
 
 /// The element lies outside the part of the screen that could show it.
@@ -683,16 +675,8 @@ impl<'read, S: Source> Reading<'read, S> {
 
     /// Counts one more element, unless the read has to stop here.
     fn may_visit(&mut self, element: &S) -> bool {
-        if element.expired() {
-            self.found.truncated = true;
-            return false;
-        }
-        if self.visited >= self.limit {
-            if self.in_menus {
-                self.found.menus_cut = true;
-            } else {
-                self.found.truncated = true;
-            }
+        if element.expired() || self.visited >= self.limit {
+            self.missed();
             return false;
         }
         self.visited += 1;
@@ -700,8 +684,17 @@ impl<'read, S: Source> Reading<'read, S> {
     }
 
     /// Notes that something which should be here could not be read.
-    pub(super) fn missed(&mut self) {
-        self.found.truncated = true;
+    pub(super) const fn missed(&mut self) {
+        if self.in_menus {
+            self.found.menus_cut = true;
+        } else {
+            self.found.truncated = true;
+        }
+    }
+
+    /// Notes that the app did not say what its menus are.
+    pub(super) const fn missed_menus(&mut self) {
+        self.found.menus_cut = true;
     }
 
     /// Describes an element, and notes when something of it is missing.
@@ -710,7 +703,9 @@ impl<'read, S: Source> Reading<'read, S> {
             self.missed();
             return None;
         };
-        self.found.truncated |= described.as_ref().is_some_and(|described| described.lost);
+        if described.as_ref().is_some_and(|described| described.lost) {
+            self.missed();
+        }
         described
     }
 
@@ -1546,7 +1541,7 @@ mod tests {
     }
 
     #[test]
-    fn a_menu_entry_without_an_answer_leaves_the_read_incomplete() {
+    fn a_menu_entry_without_an_answer_leaves_only_the_menus_incomplete() {
         let mut odd = Rc::into_inner(menu(9, "Odd", vec![]).0).unwrap();
         odd.entry = None;
         let list = menu(6, "", vec![menu(21, "New", vec![]), Fake(Rc::new(odd))]);
@@ -1557,7 +1552,7 @@ mod tests {
         );
         let found = read_menus(&bar);
         assert_eq!(names(&found), ["", "File", "File > New"]);
-        assert!(found.truncated && !found.menus_cut);
+        assert!(found.menus_cut && !found.truncated);
     }
 
     #[test]
@@ -2266,7 +2261,8 @@ mod tests {
         bar.expired = true;
         let found = read_menus(&Fake(Rc::new(bar)));
         assert_eq!(names(&found), ["", "File", "Edit"]);
-        assert!(found.truncated, "the entries are missing");
+        assert!(found.menus_cut, "the entries are missing");
+        assert!(!found.truncated, "the window was read whole");
     }
 
     #[test]
@@ -2277,6 +2273,5 @@ mod tests {
         let file = menu(5, "File", vec![menu(6, "", many)]);
         let found = read_menus(&menu(1, "", vec![menu(2, "Apple", vec![]), file]));
         assert!(found.menus_cut && !found.truncated);
-        assert!(found.incomplete());
     }
 }

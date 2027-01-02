@@ -550,12 +550,13 @@ impl Session {
             .keep_only(&found.places.keys().cloned().collect());
         self.note_processes();
         let read_ms = millis(begun);
-        let truncated = found.incomplete();
+        let (truncated, menus_cut) = (found.truncated, found.menus_cut);
         tracing::info!(
             controls = found.nodes.len(),
             ms = read_ms,
             woke = wakes,
             truncated,
+            menus_cut,
             "window controls read"
         );
         self.known = Some(Known {
@@ -569,7 +570,7 @@ impl Session {
             nodes: found.nodes,
             read_ms,
             truncated,
-            menus_cut: false,
+            menus_cut,
         })
     }
 
@@ -604,7 +605,7 @@ impl Session {
         match bar {
             Ok(Some(bar)) => reading.menus(&bar, Place::MenuBar),
             Ok(None) => {}
-            Err(_) => reading.missed(),
+            Err(_) => reading.missed_menus(),
         }
         let found = reading.finish();
         if found.nodes.is_empty() {
@@ -657,12 +658,13 @@ impl Session {
             return Err(unavailable(OUT_OF_VIEW));
         }
         let read_ms = millis(started);
-        let truncated = found.incomplete();
+        let (truncated, menus_cut) = (found.truncated, found.menus_cut);
         tracing::info!(
             controls = found.nodes.len(),
             ms = read_ms,
             woke = false,
             truncated,
+            menus_cut,
             "part of a window read"
         );
         self.note_processes();
@@ -677,7 +679,7 @@ impl Session {
             nodes: found.nodes,
             read_ms,
             truncated,
-            menus_cut: false,
+            menus_cut,
         })
     }
 }

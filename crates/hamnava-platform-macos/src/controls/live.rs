@@ -15,10 +15,11 @@ use crate::windows_list::on_screen;
 
 fn report(what: &str, read: &WindowControls) {
     println!(
-        "{what}: {} controls in {} ms, truncated: {}",
+        "{what}: {} controls in {} ms, truncated: {}, menus cut: {}",
         read.nodes.len(),
         read.read_ms,
-        read.truncated
+        read.truncated,
+        read.menus_cut
     );
 }
 
@@ -65,7 +66,7 @@ async fn live_ci_reads_the_same_keys_twice() {
     );
     assert!(!window.is_empty() && window == keys(&second, false));
     // A slow moment can cost a read its menu entries, and it then says so.
-    if first.truncated || second.truncated {
+    if first.menus_cut || second.menus_cut {
         println!("menus not compared: a read was not complete");
     } else {
         assert!(menus == keys(&second, true), "other keys in the menus");
@@ -142,7 +143,7 @@ async fn target(
         report("the control to use is not in", &read);
         let entries = read.nodes.iter().filter(|node| node.name.contains(" > "));
         println!("menu entries in it: {}", entries.count());
-        if !read.truncated {
+        if !(read.truncated || read.menus_cut) {
             break;
         }
     }
